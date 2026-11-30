@@ -36,7 +36,37 @@ every step that validates or decides (prefill from a found agent, a starter set 
 refusing without the admin permission, nothing added before the last step). Update
 `docs/connect-an-agent.md`. Add to the review queue (it touches enrollment).
 
-## 2. Two small fixes found while looking around
+## 2. Setting up platform checks, one platform at a time
+
+Branch `codex/platform-setup`. Chris: "this needs to be easier", about the Platform checks part of
+the Settings page. Today it is a long list of separate fields, each with its own Save button,
+asking for the names of environment variables ("variable for the tenant id", "variable for the
+client id") and pointing to the deployment's file for addresses. Replace that section with one
+card per platform (Microsoft Entra Agent ID, Microsoft Foundry, Copilot Studio, ServiceNow,
+Workday):
+
+- each card shows a plain status: **Not set up**, **Missing something** (saying exactly what, in
+  words: "the Foundry client secret is not in Key Vault"), or **Working, last checked 10:42, found
+  14 agents**;
+- **Set up** opens short numbered steps for that platform: what to create on the platform (app
+  registration, permissions, integration user), with links to the platform's documentation, and
+  what goes into Key Vault or the deployment's file;
+- use one naming convention for the credential variables, the same names the Azure kit and
+  `deploy/azure/register-entra.sh` create, and fill them in by default, so an administrator
+  normally types nothing; an "Advanced" part still allows other names. Where Microsoft supports
+  it, let a Microsoft platform use the app's own managed identity so no secret is needed at all;
+  confirm per platform from Microsoft's documentation and cite it;
+- **Test connection** on each card runs one read-only check against that platform now and shows
+  the result in plain words (never a secret, a token or a raw error);
+- **Turn on** per card (one switch, one Save for the card), and how often checks run as one
+  choice at the top (every 15 minutes, hour, 4 hours, day).
+
+Keep every rule the current settings follow: credentials are variable names, never values;
+addresses that the server calls stay where `AGENTS.md` rule 5 requires (no caller-supplied URLs);
+`admin` permission; locked settings stay locked. Tests first for the status logic and the test
+button's refusals. Update `docs/platform-checks.md`. Add to the review queue.
+
+## 3. Small fixes found while looking around
 
 Branch `codex/small-fixes`.
 
@@ -47,3 +77,8 @@ Branch `codex/small-fixes`.
   administrator to run `pip install 'second-shift[factory]'`, which fails because the runtime is
   not published. Say to install it from the repository's `runtime` folder
   (`pip install './runtime[office]'`), as `pyproject.toml` and the Azure image do.
+- `tests/new/test_owner_note.py::test_spend_above_eighty_percent_only` and
+  `test_the_note_lists_every_kind_of_item_with_links` fail on 30 November 2026 on an unchanged
+  checkout. Find out whether the test or the owner note is wrong at the end of a month (UTC versus
+  the month the spend is counted in), fix the one that is wrong, and add a test pinned to a
+  month's last day and first day.
