@@ -12,7 +12,8 @@ if (-not (Test-Path $python)) {
     py -3.12 -m venv .venv
 }
 Write-Host "Installing Second Shift (the first time takes a minute or two)..."
-& $python -m pip install --quiet --disable-pip-version-check -e .
+# The agent factory runs on the Second Shift runtime, which is installed from its own folder first.
+& $python -m pip install --quiet --disable-pip-version-check -e ".\runtime[office]" -e .
 if ($LASTEXITCODE -ne 0) { throw "Installing Second Shift failed. The lines above say why." }
 
 $data = Join-Path (Get-Location) "demo-data"
