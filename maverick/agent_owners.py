@@ -112,11 +112,11 @@ def owns(row: dict, who: Identity) -> bool:
     return bool(address and who.email and address == who.email)
 
 
-def _roster() -> list[dict]:
+def _roster(*, now: float | None = None) -> list[dict]:
     from . import external_agents
 
     try:
-        return external_agents.roster()
+        return external_agents.roster(now=now)
     except Exception as exc:  # noqa: BLE001 -- an unreadable roster must not look like "owns nothing"
         log.warning("agent owners: roster unreadable (%s)", type(exc).__name__)
         raise AgentOwnersError("The list of agents could not be read.") from exc
@@ -124,19 +124,20 @@ def _roster() -> list[dict]:
 
 def owned_by(who: Identity, *, now: float | None = None) -> list[dict]:
     """Views of the agents this person owns, by name. Reads only."""
-    mine = [row for row in _roster() if owns(row, who)]
-    return _views(mine, time.time() if now is None else float(now))
+    moment = time.time() if now is None else float(now)
+    mine = [row for row in _roster(now=moment) if owns(row, who)]
+    return _views(mine, moment)
 
 
 def by_owner(*, now: float | None = None) -> dict[str, list[dict]]:
     """Views of every agent whose owner is an email address, grouped by that
     address. Agents with no usable owner address are left out. Reads only."""
+    moment = time.time() if now is None else float(now)
     groups: dict[str, list[dict]] = {}
-    for row in _roster():
+    for row in _roster(now=moment):
         address = owner_email(row)
         if address:
             groups.setdefault(address, []).append(row)
-    moment = time.time() if now is None else float(now)
     return {address: _views(rows, moment) for address, rows in sorted(groups.items())}
 
 

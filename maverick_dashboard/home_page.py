@@ -181,6 +181,8 @@ def _drift_and_models(section: dict) -> None:
 def _blocked_agents(section: dict) -> None:
     from maverick import revocation
 
+    from .identity_format import humanize
+
     if not _agents_enabled():
         return
     roster = _roster()
@@ -198,10 +200,13 @@ def _blocked_agents(section: dict) -> None:
         if not reasons:
             continue
         said = "; ".join(reasons)
+        name = humanize(agent["id"]) or str(agent["id"])
+        description = str(agent.get("description") or "").strip()
+        detail = ("It cannot do its work until this is dealt with." if agent["contained"] or is_paused
+                  else "Its spending passed the limit you set.")
         items.append({
-            "text": f"{_agent_name(agent)} is {said}.",
-            "detail": "It cannot do its work until this is dealt with." if agent["contained"] or is_paused
-                      else "Its spending passed the limit you set.",
+            "text": f"{name} is {said}.",
+            "detail": f"{detail} {description}" if description and description.casefold() != name.casefold() else detail,
             "href": f"{_AGENTS_PAGE}/{agent['id']}",
             "severity": "high" if agent["contained"] else "medium",
             "at": float(agent.get("last_run_at") or agent.get("last_seen") or 0),

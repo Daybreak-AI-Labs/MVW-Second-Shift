@@ -10,9 +10,8 @@ pushed to Foundry when an administrator allows it (``foundry_push``).
 from __future__ import annotations
 
 NOT_INSTALLED = (
-    "The agent factory is not installed on this server. An administrator can add it with "
-    "pip install 'second-shift[factory]' (or install the second-shift-runtime package); "
-    "everything else in Second Shift works without it."
+    "The agent factory is not installed on this server. From the root of the Second Shift repository, "
+    "an administrator can install it with pip install './runtime[office]'."
 )
 
 

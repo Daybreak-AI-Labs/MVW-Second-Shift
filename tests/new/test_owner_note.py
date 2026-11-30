@@ -281,6 +281,26 @@ def test_spend_above_eighty_percent_only(home):
     assert _kinds() == ["spend"]
 
 
+def test_monthly_spend_warning_uses_the_notes_utc_month(home):
+    _configure(home, 'enabled = true\ntimezone = "America/Los_Angeles"\n')
+    _quiet_agent(max_dollars=100.0)
+    last_day = datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc).timestamp()
+    first_day = last_day + 1
+    _meta("helpdesk", period="monthly", period_key="2026-11", period_spent=90.0, spent_dollars=90.0)
+
+    before = agent_owners.by_owner(now=last_day)[ME][0]
+    assert before["spend"]["spent"] == 90.0
+    assert "spend" in agent_owners.attention(before, last_day)
+    after = agent_owners.by_owner(now=first_day)[ME][0]
+    assert after["spend"]["spent"] == 0.0
+    assert "spend" not in agent_owners.attention(after, first_day)
+
+    _meta("helpdesk", period_key="2026-12", period_spent=80.0, spent_dollars=170.0)
+    current = agent_owners.by_owner(now=first_day)[ME][0]
+    assert current["spend"]["spent"] == 80.0
+    assert "spend" in agent_owners.attention(current, first_day)
+
+
 def test_key_ending_within_the_window_and_ended(home):
     from maverick import agent_trust
 

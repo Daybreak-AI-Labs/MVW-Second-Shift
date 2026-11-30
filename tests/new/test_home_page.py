@@ -187,9 +187,9 @@ def test_each_item_links_to_where_it_is_fixed(person, installation, monkeypatch)
 def test_what_needs_attention_is_named_in_plain_words(person, installation, monkeypatch):
     _everything_needing_attention(person, installation, monkeypatch)
     html = _home(person("admin"))
-    assert "is blocked for breaking rules" in html
-    assert "billing is over its budget" in html
-    assert "payroll is paused" in html
+    assert "Helpdesk is blocked for breaking rules" in html
+    assert "Billing is over its budget" in html
+    assert "Payroll is paused" in html
     assert "payroll: " in html and "export_records" in html
     assert "is on Fake but nobody added it here" in html
     assert "expiring&#39;s access ends on" in html
@@ -404,12 +404,12 @@ def test_page_reuses_a_roster_once_and_reads_another_process_update(person, inst
         return original(*args, **kwargs)
 
     monkeypatch.setattr(external_agents, "roster", counted)
-    assert "Process test agent is blocked for breaking rules" not in _home(admin)
+    assert "Process test is blocked for breaking rules" not in _home(admin)
     assert len(reads) == 1
     subprocess.run(
         [sys.executable, "-c", "from maverick.external_agents import contain; "
          "assert contain('process-test', contained_by='user:admin')"],
         check=True, timeout=15, capture_output=True,
     )
-    assert "Process test agent is blocked for breaking rules" in _home(admin)
+    assert "Process test is blocked for breaking rules" in _home(admin)
     assert len(reads) == 2
