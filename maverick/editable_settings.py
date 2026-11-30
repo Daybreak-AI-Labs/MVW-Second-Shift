@@ -327,7 +327,7 @@ def _build() -> tuple[Setting, ...]:
                 "Directory answers are kept in memory this long. 0 keeps nothing.", default=5, minimum=0,
                 maximum=60, unit="minutes"),
         # ------------------------------------------------------------------- Ekko
-        Setting("ekko.enable", "ekko", "bool", "Discover work to automate",
+        Setting("ekko.enable", "ekko", "bool", "Ekko: discover work to automate",
                 "Off, no device can be enrolled and nothing is recorded.", default=False, env=("MAVERICK_EKKO",)),
         Setting("ekko.allowed_apps", "ekko", "list_choice", "Applications that may be observed",
                 "Only these applications are recorded, and only by name. Mail, chat, CRM and similar apps can never be added.",
