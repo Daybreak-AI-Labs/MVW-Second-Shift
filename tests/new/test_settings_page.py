@@ -336,3 +336,123 @@ def test_azure_policy_always_requires_a_different_person(installation, monkeypat
     approval = SimpleNamespace(risk=risk, approvals_required=quorum, requested_by="user:alice")
     assert "someone else must approve" in separate_approver_refusal(None, approval, "user:alice")
     assert separate_approver_refusal(None, approval, "user:bob") == ""
+
+
+def test_platform_cards_show_setup_gaps_and_only_safe_history(person, installation, monkeypatch):
+    from maverick import agent_watch
+
+    deployment(installation, '[agent_watch.foundry]\nendpoints = ["https://example.services.ai.azure.com/api/projects/sales"]\n')
+    page = person("admin").get("/settings").text
+    assert "data-settings-navigation" in page
+    assert "data-platform-card" in page and page.count("Not set up") >= 1
+    assert "Missing something" in page and "Foundry client secret" in page
+
+    monkeypatch.setenv("SECOND_SHIFT_CHECK_TENANT_ID", "tenant")
+    monkeypatch.setenv("SECOND_SHIFT_CHECK_CLIENT_ID", "application")
+    monkeypatch.setenv("SECOND_SHIFT_CHECK_CLIENT_SECRET", "test-secret-should-never-appear")
+    monkeypatch.setattr(agent_watch, "_load_store", lambda: {
+        "platforms": {"foundry": {"last_success_at": 1700000000, "listed": 14}}, "unenrolled": {}, "agents": {}})
+    page = person("admin").get("/settings").text
+    assert "Working" in page and "14 agents" in page
+    assert "test-secret-should-never-appear" not in page
+
+
+def test_platform_connection_test_refuses_before_any_network_access(person, installation, monkeypatch):
+    from maverick import agent_watch
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a refused request tried to reach a platform")
+
+    monkeypatch.setattr(agent_watch, "_request", forbidden)
+    endpoint = "/api/v1/agent-watch/entra_agent_id/test"
+    assert person("view").post(endpoint, json={}).status_code == 403
+    assert person("admin").post(endpoint, json={}, headers={"Origin": "https://foreign.example"}).status_code == 403
+    assert person("admin").post("/api/v1/agent-watch/not_a_platform/test", json={}).status_code == 404
+    assert person("admin").post(endpoint, json={"endpoint": "https://foreign.example"}).status_code == 422
+    from maverick import editable_settings
+
+    layer = editable_settings.layer_path()
+    layer.parent.mkdir(parents=True, exist_ok=True)
+    layer.write_text("[bad", encoding="utf-8")
+    response = person("admin").post(endpoint, json={})
+    assert response.status_code == 503, response.text
+    assert response.json() == {"detail": "tenant isolation policy unavailable"}
+
+
+def test_platform_card_save_is_atomic_and_respects_deployment_locks(person, installation):
+    deployment(installation, '[settings]\nlocked = ["agent_watch.foundry.client_secret_env"]\n')
+    client = person("admin")
+    response = client.post(f"{API}/platform-checks/foundry", json={
+        "confirmed": True, "enabled": True, "credentials": {"client_secret_env": "OTHER_SECRET"},
+    })
+    assert response.status_code == 409
+    from maverick import agent_watch
+    assert agent_watch.settings()["platforms"] == []
+    assert not agent_watch.settings()["enable"]
+    assert not audit_rows(installation)
+
+
+def test_platform_test_uses_one_guarded_list_read_and_hides_provider_errors(person, installation, monkeypatch):
+    from maverick import agent_watch
+
+    deployment(installation, '''
+[agent_watch.foundry]
+endpoints = ["https://first.services.ai.azure.com/api/projects/sales", "https://second.services.ai.azure.com/api/projects/hr"]
+''')
+    for key in agent_watch.CREDENTIAL_VARIABLES["foundry"].values():
+        monkeypatch.setenv(key, "configured-value")
+    monkeypatch.setattr(agent_watch, "client_credentials_token", lambda *args, **kwargs: "private-bearer")
+    calls = []
+
+    def request(method, url, **kwargs):
+        calls.append((method, url, kwargs["timeout"]))
+        assert kwargs["headers"]["Authorization"] == "Bearer private-bearer"
+        if len(calls) == 1:
+            return 200, b'{"data": [], "has_more": true, "last_id": "next-page"}'
+        raise agent_watch.WatchError("private-bearer returned inside provider error")
+
+    monkeypatch.setattr(agent_watch, "_request", request)
+    client = person("admin")
+    endpoint = "/api/v1/agent-watch/foundry/test"
+    assert client.post(endpoint, json={}).json()["ok"] is True
+    assert len(calls) == 1
+    method, url, timeout = calls[0]
+    assert method == "GET"
+    assert url == "https://first.services.ai.azure.com/api/projects/sales/agents?api-version=v1&limit=1&order=asc"
+    assert 0 < timeout <= 10
+    bad = client.post(endpoint, json={})
+    assert bad.json()["ok"] is False and "private-bearer" not in bad.text
+    assert agent_watch.settings()["platforms"] == []
+    assert not audit_rows(installation)
+
+
+def test_platform_card_saves_all_fields_and_preserves_other_platforms(person, installation):
+    from maverick import agent_watch
+
+    deployment(installation, '[agent_watch]\nplatforms = ["workday"]\n')
+    client = person("admin")
+    path = f"{API}/platform-checks/foundry"
+    change = {"confirmed": True, "enabled": True, "credentials": {"tenant_id_env": "OTHER_TENANT"},
+              "use_managed_identity": True}
+    assert client.post(path, json=change).status_code == 200
+    assert agent_watch.settings()["platforms"] == ["workday", "foundry"]
+    assert agent_watch.settings()["enable"]
+    assert agent_watch.platform_settings("foundry")[0]["tenant_id_env"] == "OTHER_TENANT"
+    rows = audit_rows(installation)
+    assert len(rows) == 1 and rows[0]["setting"] == "agent_watch.foundry"
+    assert set(rows[0]["changes"]) == {
+        "agent_watch.foundry.tenant_id_env", "agent_watch.foundry.use_managed_identity",
+        "agent_watch.enable", "agent_watch.platforms",
+    }
+    assert client.post(path, json={"confirmed": True, "enabled": False}).status_code == 200
+    assert agent_watch.settings()["platforms"] == ["workday"]
+
+
+def test_platform_validation_does_not_echo_supplied_secret(person):
+    secret = "supplied-but-never-echoed"
+    client = person("admin")
+    reply = client.post(f"{API}/platform-checks/foundry",
+                        json={"confirmed": True, "credentials": {"client_secret_env": [secret]}})
+    assert reply.status_code == 422 and secret not in reply.text
+    reply = client.post("/api/v1/agent-watch/foundry/test", json={"endpoint": secret})
+    assert reply.status_code == 422 and secret not in reply.text

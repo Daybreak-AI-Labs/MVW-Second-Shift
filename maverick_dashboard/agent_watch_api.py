@@ -67,6 +67,26 @@ async def watch_sync(request: Request) -> dict:
     return await _call(agent_watch.sync)
 
 
+class ConnectionTestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@router.post("/agent-watch/{platform}/test")
+async def watch_connection_test(request: Request, platform: str, body: ConnectionTestIn) -> dict:
+    require_permission(request, "admin")
+    from .app import _require_same_origin
+
+    _require_same_origin(request)
+    from maverick import agent_watch
+
+    if platform not in agent_watch.CREDENTIAL_VARIABLES:
+        raise HTTPException(status_code=404, detail="Choose a supported platform.")
+    _require_governance_on()
+    from .platform_settings import test_result
+
+    return await run_in_threadpool(test_result, platform)
+
+
 class SwitchIn(BaseModel):
     """Which way, and that the person confirmed. Nothing else is accepted: no
     address, no platform and no platform id."""

@@ -45,51 +45,41 @@ counts only.
 
 ## Turning it on
 
-Outside-agent governance must be on. Then add to the settings file
-(`~/.maverick/config.toml`):
+1. In **Settings → Platform checks**, open **Set up** on the platform's card.
+   Follow its steps to grant access, set the credentials or select managed identity,
+   and put the platform addresses in the deployment's settings file. Outside-agent
+   governance must be on.
+2. Select **Test connection**. Second Shift signs in and reads one page of agents
+   from the first configured project, environment, or instance. The test leaves
+   discovery, enrollment, and drift records untouched. A successful test does
+   not verify every location or the additional tables that a scheduled check reads.
+3. Turn on the card and select **Save**. Enabling a card also enables scheduled
+   checks if the deployment allows it. Set the schedule at the top of the
+   section. A card shows the last scheduled check and count after a full check
+   succeeds. **Schedule controls** lets you pause all platforms or run a full
+   check now. A deployment lock takes precedence over a card or the schedule.
+
+Keep all platform addresses in the deployment's `config.toml`. For example:
 
 ```toml
-[agent_watch]
-enable = true
-platforms = ["entra_agent_id", "foundry", "copilot_studio"]
-
-[agent_watch.entra_agent_id]
-tenant_id_env = "SS_MS_TENANT_ID"
-client_id_env = "SS_MS_CLIENT_ID"
-client_secret_env = "SS_MS_CLIENT_SECRET"
-
 [agent_watch.foundry]
-tenant_id_env = "SS_MS_TENANT_ID"
-client_id_env = "SS_MS_CLIENT_ID"
-client_secret_env = "SS_MS_CLIENT_SECRET"
 endpoints = ["https://contoso-ai.services.ai.azure.com/api/projects/sales"]
 
 [agent_watch.copilot_studio]
-tenant_id_env = "SS_MS_TENANT_ID"
-client_id_env = "SS_MS_CLIENT_ID"
-client_secret_env = "SS_MS_CLIENT_SECRET"
 environments = ["https://contoso.crm4.dynamics.com"]
-```
 
-For ServiceNow and Workday, add `"servicenow"` or `"workday"` to `platforms`
-and a section for each:
-
-```toml
 [agent_watch.servicenow]
 instances = ["https://contoso.service-now.com"]
-client_id_env = "SS_SN_CLIENT_ID"
-client_secret_env = "SS_SN_CLIENT_SECRET"
 
 [agent_watch.workday]
 region = "us"
 tenant = "contoso"
-client_id_env = "SS_WD_CLIENT_ID"
-client_secret_env = "SS_WD_CLIENT_SECRET"
-refresh_token_env = "SS_WD_REFRESH_TOKEN"
 ```
 
-List only the platforms you use. The variable names above are examples; use
-any names you like.
+To configure checks entirely through deployment, also set `enable = true` and
+`platforms = ["entra_agent_id", "foundry"]` (using your platforms) in `[agent_watch]`.
+See [the Azure deployment guide](deploy-azure.md#3-register-sign-in-and-platform-checks)
+for configuring the app environment and Key Vault references during deployment.
 
 | Setting in `[agent_watch]` | Meaning | Default | Allowed |
 | --- | --- | --- | --- |
@@ -109,24 +99,40 @@ secret.
 
 ### Credentials
 
-Each Microsoft check signs in as an app registration with a client secret.
-The settings hold the NAMES of three environment variables, never the values:
-the directory (tenant) id, the application (client) id and the client secret.
-The values are read at the moment of each check, so a replaced secret is picked
-up without a restart. If your installation reads secrets from mounted files,
-the same names are looked up there first.
+Set the following default variables in the deployment environment. In Azure,
+set the identifiers in `platformSettings` and use `platformVaultReferences`
+for the client secrets and refresh token. The Entra registration script can
+request the required Graph permission, provide its tenant and client IDs, and
+store the registration's secret as `oidc-client-secret` in Key Vault. Map that
+secret to `SECOND_SHIFT_CHECK_CLIENT_SECRET` if reusing the registration for
+Entra Agent ID checks.
 
-A section that contains `client_secret = "..."` is refused. The access token
-Microsoft returns is kept in memory until two minutes before it expires and is
-never written to disk, to the log or to the saved record.
+| Platform | Deployment variables |
+| --- | --- |
+| Microsoft Entra Agent ID, Microsoft Foundry, Copilot Studio | `SECOND_SHIFT_CHECK_TENANT_ID`, `SECOND_SHIFT_CHECK_CLIENT_ID`, `SECOND_SHIFT_CHECK_CLIENT_SECRET` |
+| ServiceNow | `SECOND_SHIFT_SERVICENOW_CLIENT_ID`, `SECOND_SHIFT_SERVICENOW_CLIENT_SECRET` |
+| Workday | `SECOND_SHIFT_WORKDAY_CLIENT_ID`, `SECOND_SHIFT_WORKDAY_CLIENT_SECRET`, `SECOND_SHIFT_WORKDAY_REFRESH_TOKEN` |
 
-You can use one app registration for all three checks, or one per check.
+Choose **Set up → Advanced** to use a separate app registration or an existing
+variable name. You can also set `tenant_id_env`, `client_id_env`,
+`client_secret_env`, or `refresh_token_env` in the applicable deployment table.
+Existing custom names still work. Keep all credential values in deployment.
+The app reads those values at check time and retains tokens only in memory.
 
-The ServiceNow and Workday checks follow the same rule with their own
-credentials: the settings hold only the names of environment variables, the
-values are read at the moment of each check, and a section that contains the
-secret itself (`client_secret = "..."`, or for Workday `refresh_token = "..."`)
-is refused. What each one signs in as is described in its own section below.
+**Managed identity in Azure Container Apps.** On the Entra Agent ID or Foundry
+card, select **Use managed identity** and save. The Azure kit already attaches
+a user-assigned identity and passes its client ID to the app. For Entra Agent
+ID, assign the Microsoft Graph `AgentIdentity.Read.All` application role to
+that identity's service principal. For Foundry, grant the identity a project
+role that can list agents. The settings file equivalent is
+`use_managed_identity = true` under `[agent_watch.entra_agent_id]` or
+`[agent_watch.foundry]`. [Container Apps managed identity](https://learn.microsoft.com/en-us/azure/container-apps/managed-identity)
+· [Microsoft Graph application role assignment](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-assign-app-role-managed-identity-powershell)
+· [Entra Agent ID list permission](https://learn.microsoft.com/en-us/graph/api/agentidentity-list?view=graph-rest-1.0)
+· [Foundry roles and managed identity](https://learn.microsoft.com/en-us/azure/foundry/concepts/authentication-authorization-foundry)
+
+For Copilot Studio, this integration uses the Dataverse application-user
+setup documented for a Microsoft Entra app registration. [Dataverse OAuth](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/authenticate-oauth)
 
 ## What changed
 

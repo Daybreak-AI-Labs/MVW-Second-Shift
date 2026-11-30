@@ -1,0 +1,114 @@
+{% set schedule = platform_schedule['agent_watch.sync_minutes'] %}
+{% set master = platform_schedule['agent_watch.enable'] %}
+<div class="settings-schedule">
+  <form class="settings-row" data-key="{{ schedule.key }}" data-kind="int" data-label="{{ schedule.label }}">
+    <label for="platform-interval">{{ schedule.label }}</label>
+    <div class="settings-form-actions">
+      <select class="input" id="platform-interval" name="value" {% if schedule.locked %}disabled{% endif %}>
+        {% for value, label in [(15, 'Every 15 minutes'), (60, 'Every hour'), (240, 'Every 4 hours'), (1440, 'Every day')] %}
+        <option value="{{ value }}" {% if value == schedule.value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+        {% if schedule.value not in [15, 60, 240, 1440] %}
+        <option value="{{ schedule.value }}" selected>Every {{ schedule.value }} minutes</option>
+        {% endif %}
+      </select>
+      {% if not schedule.locked %}<button type="submit" class="btn">Save schedule</button>{% endif %}
+    </div>
+    <p class="settings-status muted">
+      <span class="badge {% if schedule.locked %}pending{% endif %}" data-settings-source>{{ 'Set by the deployment' if schedule.locked else 'Schedule' }}</span>
+      <span data-settings-source-text>{{ schedule.source_text }}</span>
+    </p>
+    <p data-settings-message role="status" hidden></p>
+  </form>
+  <details>
+    <summary>Schedule controls</summary>
+    <form class="settings-row" data-key="{{ master.key }}" data-kind="bool" data-label="{{ master.label }}">
+      <label for="platform-master">{{ master.label }}</label>
+      <div class="settings-form-actions">
+        <select class="input" id="platform-master" name="value" {% if master.locked %}disabled{% endif %}>
+          <option value="true" {% if master.value %}selected{% endif %}>On</option>
+          <option value="false" {% if not master.value %}selected{% endif %}>Paused</option>
+        </select>
+        {% if not master.locked %}<button type="submit" class="btn">Save</button>{% endif %}
+      </div>
+      <p class="settings-status muted">
+        <span class="badge {% if master.locked %}pending{% endif %}" data-settings-source>{{ 'Set by the deployment' if master.locked else 'Schedule' }}</span>
+        <span data-settings-source-text>{{ master.source_text }}</span>
+      </p>
+      <p data-settings-message role="status" hidden></p>
+    </form>
+    {% for test in section.tests %}
+    <button type="button" class="btn" data-settings-test="{{ test.url }}" data-result="settings-platform-sync">{{ test.label }}</button>
+    <p class="muted" id="settings-platform-sync" role="status" hidden></p>
+    {% endfor %}
+  </details>
+</div>
+
+<div class="settings-platform-grid" data-key="agent_watch.platforms" role="group" aria-label="Platforms to check">
+  {% for card in platform_cards %}
+  <article class="settings-platform-card" data-platform-card="{{ card.id }}" data-governance="{{ 'on' if card.governance else 'off' }}" aria-labelledby="platform-title-{{ card.id }}">
+    <form data-platform-form autocomplete="off">
+      <header class="settings-platform-header">
+        <h3 id="platform-title-{{ card.id }}">{{ card.title }}</h3>
+        <span data-platform-status class="badge {{ 'active' if card.status == 'Working' else ('pending' if card.status == 'Missing something' else '') }}">{{ card.status }}</span>
+      </header>
+      <p class="muted" data-platform-health role="status">{% if card.last_check %}Last checked {{ card.last_check }}. Found {{ card.agent_count }} {{ 'agent' if card.agent_count == 1 else 'agents' }}.{% endif %}{% if card.reason %} {{ card.reason }}{% endif %}</p>
+      <div class="settings-platform-actions">
+        <label class="settings-platform-switch">
+          <input type="checkbox" name="enabled" role="switch" aria-label="Turn on checks for {{ card.title }}" {% if card.lock %}disabled{% endif %} {% if card.enabled %}checked{% endif %}>
+          <span>Turn on</span>
+        </label>
+        <span class="muted" data-platform-schedule {% if not card.paused %}hidden{% endif %}>Scheduled checks paused</span>
+        {% if card.lock %}<span class="muted">{{ card.lock }}</span>{% endif %}
+      </div>
+      <details>
+        <summary>Set up</summary>
+        <ol class="settings-setup-steps">
+          {% for line, doc in card.steps %}
+          <li>{{ line }} <a href="{{ doc }}" target="_blank" rel="noopener noreferrer">Documentation</a></li>
+          {% endfor %}
+          {% if card.managed_identity %}
+          <li>In Azure Container Apps, attach the Second Shift managed identity and select it below. <a href="https://learn.microsoft.com/en-us/azure/container-apps/managed-identity" target="_blank" rel="noopener noreferrer">Managed identity documentation</a></li>
+          {% endif %}
+          <li>For app credentials, set these deployment variables. Use Key Vault references for secrets and refresh tokens.
+            <ul>
+              {% for field in card.credentials %}<li>{{ field.word | capitalize }} <code>{{ field.display }}</code></li>{% endfor %}
+            </ul>
+          </li>
+        </ol>
+        {% if card.managed_identity %}
+        <label class="settings-platform-switch" data-key="{{ card.managed_identity.key }}">
+          <input type="checkbox" name="use_managed_identity" {% if card.managed_identity.locked %}disabled{% endif %} {% if card.managed_identity.value %}checked{% endif %}>
+          <span>{{ card.managed_identity.label }}</span>
+        </label>
+        {% if card.managed_identity.locked %}<p class="muted">{{ card.managed_identity.source_text }}</p>{% endif %}
+        {% endif %}
+        <details class="settings-platform-advanced">
+          <summary>Advanced</summary>
+          <p class="muted">Edit variable names here. Keep their values in the deployment.</p>
+          {% for field in card.credentials %}
+          <label data-key="{{ field.key }}">
+            <span>{{ field.label }}</span>
+            <input type="text" class="input" name="{{ field.field }}" data-platform-credential value="{{ field.display }}"
+                   maxlength="64" spellcheck="false" {% if field.locked %}disabled{% endif %} required>
+            {% if field.locked %}<small class="muted">{{ field.source_text }}</small>{% endif %}
+          </label>
+          {% endfor %}
+          {% if card.switch_off %}
+          <label class="settings-platform-switch" data-key="{{ card.switch_off.key }}">
+            <input type="checkbox" name="allow_switch_off" {% if card.switch_off.locked %}disabled{% endif %} {% if card.switch_off.value %}checked{% endif %}>
+            <span>{{ card.switch_off.label }}</span>
+          </label>
+          {% if card.switch_off.locked %}<p class="muted">{{ card.switch_off.source_text }}</p>{% endif %}
+          {% endif %}
+        </details>
+      </details>
+      <div class="settings-platform-actions">
+        <button type="button" class="btn" data-platform-test {% if not card.test_available %}disabled title="{{ card.test_unavailable }}"{% endif %}>Test connection</button>
+        <button type="submit" class="btn btn--primary" data-platform-save disabled>Save</button>
+      </div>
+      <p data-platform-result role="status" hidden></p>
+    </form>
+  </article>
+  {% endfor %}
+</div>

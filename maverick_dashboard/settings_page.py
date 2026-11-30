@@ -16,6 +16,18 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from .auth import require_permission
+from .platform_settings import cards
+
+
+def _settings_view() -> dict:
+    from maverick import editable_settings
+
+    found = editable_settings.describe()
+    platform = next(section for section in found["sections"] if section["id"] == "platform_checks")
+    found["platform_cards"] = cards(platform["settings"])
+    found["platform_schedule"] = {row["key"]: row for row in platform["settings"]
+                                  if row["key"] in {"agent_watch.enable", "agent_watch.sync_minutes"}}
+    return found
 
 
 def create_settings_page_router(templates: Jinja2Templates) -> APIRouter:
@@ -24,9 +36,7 @@ def create_settings_page_router(templates: Jinja2Templates) -> APIRouter:
     @router.get("/settings", response_class=HTMLResponse, include_in_schema=False)
     async def settings_page(request: Request) -> HTMLResponse:
         require_permission(request, "admin")
-        from maverick import editable_settings
-
-        found = await run_in_threadpool(editable_settings.describe)
+        found = await run_in_threadpool(_settings_view)
         return templates.TemplateResponse(
             request, "settings.html", found, headers={"Cache-Control": "private, no-store"})
 

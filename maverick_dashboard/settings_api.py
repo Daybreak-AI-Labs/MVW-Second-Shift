@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from .auth import caller_principal, require_permission
@@ -90,3 +90,28 @@ async def reset_setting(request: Request, key: str, body: ResetIn) -> dict:
     from maverick import editable_settings
 
     return await _run(lambda: editable_settings.reset(key, actor=_actor(request)))
+
+
+class PlatformChangeIn(BaseModel):
+    """Only the supported switches and credential variable names for one card."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    enabled: StrictBool | None = None
+    use_managed_identity: StrictBool | None = None
+    allow_switch_off: StrictBool | None = None
+    credentials: dict[str, str] = Field(default_factory=dict, max_length=3)
+
+
+@router.post("/settings/platform-checks/{platform}")
+async def change_platform(request: Request, platform: str, body: PlatformChangeIn) -> dict:
+    require_permission(request, "admin")
+    _same_origin(request)
+    from maverick import editable_settings
+
+    changes = body.model_dump(exclude_none=True, exclude={"confirmed"})
+    await _run(lambda: editable_settings.change_platform(platform, changes, actor=_actor(request)))
+    from .platform_settings import cards
+
+    return await _run(lambda: cards(only=platform)[0])

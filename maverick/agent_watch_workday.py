@@ -132,6 +132,10 @@ class WorkdayWatcher:
                              "this check cannot tell apart, so nothing from it was used.")
         return found
 
+    def test_connection(self) -> None:
+        agent_watch.Reader().first_page(_DEFINITIONS_URL.format(region=self._region), bearer=self._token(),
+                                        items="data", headers={"wd-agent-tenant-alias": self._tenant})
+
     def _token(self) -> str:
         """A bearer token for this run. The three values are read now, so a
         replaced secret or refresh token is picked up without a restart."""

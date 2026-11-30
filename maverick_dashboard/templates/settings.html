@@ -4,24 +4,43 @@
   {#- Only administrators open this page. Every label, value and explanation is escaped by the template
       engine. A credential setting shows a variable NAME and whether that variable is set, never a value. -#}
   <h1 class="page-title">Settings</h1>
-  <p class="page-subtitle">The everyday settings of Second Shift. A change is confirmed, written to the audit log and applies at once unless a line says otherwise. A setting your deployment controls is shown here but can only be changed there.</p>
+  <p class="page-subtitle">Manage your workspace, policies, and integrations.</p>
 
   {% if layer_problem %}
   <div class="panel" role="alert"><p style="margin: 0;"><span class="badge failure">Settings not applied</span> {{ layer_problem }}</p></div>
   {% endif %}
 
-  <nav class="panel" aria-label="Sections of this page">
-    <p style="margin: 0;">
-      {% for section in sections %}<a href="#section-{{ section.id }}">{{ section.title }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
-    </p>
+  <div class="settings-workspace" data-settings-workspace>
+  <nav class="panel settings-navigation" aria-label="Settings sections" data-settings-navigation>
+    <div class="settings-navigation-select">
+      <label for="settings-section-select">Settings section</label>
+      <select class="input" id="settings-section-select">
+        {% for section in sections %}<option value="section-{{ section.id }}">{{ section.title }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="settings-navigation-list">
+      {% for group, ids in [('Governance', ['approvals', 'drift', 'keys', 'models']),
+                            ('Integrations', ['platform_checks', 'copilot_gate', 'entra', 'teams']),
+                            ('Workspace', ['alerts', 'owner_note', 'factory', 'ekko'])] %}
+      <h2>{{ group }}</h2>
+      <ul>
+        {% for id in ids %}
+        {% set nav_section = sections | selectattr('id', 'equalto', id) | first %}
+        <li><a href="#section-{{ id }}" data-settings-section="{{ id }}">{{ nav_section.title }}</a></li>
+        {% endfor %}
+      </ul>
+      {% endfor %}
+    </div>
   </nav>
-
+  <div class="settings-content">
   {% for section in sections %}
-  <section class="panel" id="section-{{ section.id }}" aria-labelledby="heading-{{ section.id }}">
-    <h2 id="heading-{{ section.id }}" style="margin-top: 0;">{{ section.title }}</h2>
+  <section class="panel" id="section-{{ section.id }}" data-settings-panel aria-labelledby="heading-{{ section.id }}">
+    <h2 id="heading-{{ section.id }}" tabindex="-1" style="margin-top: 0;">{{ section.title }}</h2>
     <p class="muted">{{ section.about }}</p>
 
-    {% if not section.installed %}
+    {% if section.id == 'platform_checks' %}
+    {% include "_platform_settings.html" %}
+    {% elif not section.installed %}
     <p role="status"><span class="badge pending">Not installed</span> {{ section.not_installed }}</p>
     {% else %}
 
@@ -109,6 +128,8 @@
     {% endif %}
   </section>
   {% endfor %}
+  </div>
+  </div>
 
 <script nonce="{{ csp_script_nonce }}">
 (function () {
@@ -177,6 +198,7 @@
       }
       say(form, "Saved. " + (row.note || (row.restart ? "Restart Second Shift to apply it." : "It applies now.")), false);
       window.mvToast("Saved.", {});
+      form.dispatchEvent(new CustomEvent("settings:saved", { bubbles: true, detail: row }));
     } catch (e) {
       say(form, e.message || "The change was not saved.", true);
       window.mvToast(e.message || "The change was not saved.", { error: true });
@@ -217,4 +239,5 @@
   });
 })();
 </script>
+<script defer nonce="{{ csp_script_nonce }}" src="{{ asset('second-shift-settings.js') }}"></script>
 {% endblock %}

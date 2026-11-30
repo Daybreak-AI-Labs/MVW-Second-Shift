@@ -864,3 +864,38 @@ def test_copilot_studio_describes_the_times_and_state_it_reads(microsoft):
     assert agent.details["fields"] == {
         "name": "HR helper", "state": "enabled", "status_code": "1",
         "published": "2026-10-30T08:15:00Z", "modified": "2026-11-02T09:00:00Z"}
+
+
+def test_managed_identity_uses_only_the_container_apps_listener_and_selected_audience(monkeypatch):
+    import httpx
+
+    from maverick.agent_watch import WatchError
+    from maverick.agent_watch_microsoft import _FOUNDRY_SCOPE, _managed_token
+    from maverick.tools import _ssrf
+
+    monkeypatch.setenv("IDENTITY_ENDPOINT", "http://localhost:42356/msi/token")
+    monkeypatch.setenv("IDENTITY_HEADER", "private-identity-header")
+    monkeypatch.setenv("AZURE_CLIENT_ID", "11111111-2222-3333-4444-555555555555")
+    visits = []
+
+    def safe_client(url, *, timeout, follow_redirects):
+        assert _ssrf._scoped_private_hosts.get() == frozenset({"127.0.0.1"})
+        assert 0 < timeout <= 5 and not follow_redirects
+        visits.append(url)
+        return httpx.Client(transport=httpx.MockTransport(respond))
+
+    def respond(request):
+        assert request.method == "GET"
+        assert request.headers["X-IDENTITY-HEADER"] == "private-identity-header"
+        assert request.url.params["resource"] == "https://ai.azure.com"
+        assert request.url.params["client_id"] == "11111111-2222-3333-4444-555555555555"
+        return httpx.Response(200, json={"access_token": "private-token"})
+
+    monkeypatch.setattr(_ssrf, "safe_client", safe_client)
+    assert _managed_token(_FOUNDRY_SCOPE) == "private-token"
+    assert len(visits) == 1 and visits[0].startswith("http://127.0.0.1:42356/msi/token?")
+    assert not _ssrf._scoped_private_hosts.get()
+    monkeypatch.setenv("IDENTITY_ENDPOINT", "https://example.com/private-address")
+    with pytest.raises(WatchError, match="Azure could not sign in"):
+        _managed_token(_FOUNDRY_SCOPE)
+    assert len(visits) == 1
