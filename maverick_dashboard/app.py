@@ -1516,7 +1516,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """422 for browser nav becomes 400 with the branded error page."""
     path = route_path(request)
-    if path == "/webhook/teams" or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/")):
+    if (path == "/webhook/teams" or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
+                                                     "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
         from .request_validation import fixed_validation_errors
 
         return JSONResponse({"detail": fixed_validation_errors(exc)}, status_code=422,

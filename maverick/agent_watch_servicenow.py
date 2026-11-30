@@ -156,6 +156,11 @@ class ServiceNowWatcher:
                 for agent in agents)
         return found
 
+    def test_connection(self) -> None:
+        host = self._instances[0]
+        url = _LIST.format(host=host, table=_AGENTS[0], fields="sys_id")
+        agent_watch.Reader().first_page(f"{url}&sysparm_offset=0", bearer=self._token(host), items="result")
+
     def _token(self, host: str) -> str:
         """A bearer token for one instance. The two values are read now, so a
         replaced secret is picked up without a restart."""

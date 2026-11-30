@@ -40,13 +40,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 from . import agent_watch, agent_watch_changes
 from .agent_watch import (
@@ -79,10 +80,13 @@ class _Credentials:
     tenant_env: str
     client_env: str
     secret_env: str
+    managed_identity: bool = False
 
     def token(self, scope: str) -> str:
         """A bearer token for ``scope``. The three values are read now, so a
         rotated secret is picked up without a restart."""
+        if self.managed_identity:
+            return _managed_token(scope)
         tenant, client, secret = (
             agent_watch.secret_named(variable, f"{key} in {self.section}")
             for key, variable in zip(_CREDENTIAL_KEYS,
@@ -99,20 +103,72 @@ class _Credentials:
             _TOKEN_URL.format(tenant=tenant), client_id=client, client_secret=secret, scope=scope)
 
 
-def _credentials(settings: dict, section: str, *, also: tuple[str, ...] = ()) -> _Credentials:
+def managed_identity_ready() -> bool:
+    """Container Apps supplies both values to the container with the attached identity."""
+    return bool(os.getenv("IDENTITY_ENDPOINT") and os.getenv("IDENTITY_HEADER")
+                and _GUID.fullmatch(os.getenv("AZURE_CLIENT_ID", "")))
+
+
+def _managed_token(scope: str) -> str:
+    """Request the assigned Container Apps identity on the trusted local token listener.
+
+    See https://learn.microsoft.com/en-us/azure/container-apps/managed-identity.
+    The listener and header come from the deployment environment. The scoped loopback
+    pin is active only while requesting a token here.
+    """
+    from .tools import _ssrf
+
+    if not managed_identity_ready() or scope not in (_GRAPH_SCOPE, _FOUNDRY_SCOPE):
+        raise WatchConfigError("Attach the Second Shift managed identity in Azure Container Apps.")
+    try:
+        endpoint = urlsplit(os.environ["IDENTITY_ENDPOINT"])
+        if (endpoint.scheme != "http" or endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or not endpoint.port or endpoint.username or endpoint.password
+                or endpoint.query or endpoint.fragment):
+            raise ValueError("invalid identity listener")
+        host = "127.0.0.1" if endpoint.hostname == "localhost" else endpoint.hostname
+        address = f"[{host}]" if ":" in host else host
+        query = urlencode({"api-version": "2019-08-01", "resource": scope.removesuffix("/.default"),
+                           "client_id": os.environ["AZURE_CLIENT_ID"]})
+        url = urlunsplit(("http", f"{address}:{endpoint.port}", endpoint.path, query, ""))
+        timeout = min(5, agent_watch.limits().timeout_seconds)
+        stop_at = agent_watch._monotonic() + timeout
+        override = _ssrf._scoped_private_hosts.set(frozenset({host}))
+        try:
+            with _ssrf.safe_client(url, timeout=timeout, follow_redirects=False) as client:
+                with client.stream("GET", url, headers={"X-IDENTITY-HEADER": os.environ["IDENTITY_HEADER"]}) as response:
+                    if response.status_code != 200:
+                        raise ValueError("identity sign-in refused")
+                    body = agent_watch._bounded_body(response, 64 * 1024, stop_at, strict=True)
+        finally:
+            _ssrf._scoped_private_hosts.reset(override)
+        token = agent_watch._sign_in_answer(body).get("access_token")
+        if isinstance(token, str) and agent_watch._TOKEN_TEXT.fullmatch(token):
+            return token
+    except Exception:  # the platform header, endpoint and reply must never appear in an error
+        pass
+    raise WatchError("Azure could not sign in with the Second Shift managed identity.")
+
+
+def _credentials(settings: dict, section: str, *, also: tuple[str, ...] = (),
+                 allow_identity: bool = False) -> _Credentials:
     """The credential settings of one watcher's table, which may hold only
     those and the keys in ``also``."""
     if "client_secret" in settings:
         raise WatchConfigError(
             f"{section} must not hold the client secret itself. Put it in an environment "
             "variable and give that variable's name in client_secret_env.")
-    found = _Credentials(section, *(agent_watch.env_name(settings, key, section)
-                                    for key in _CREDENTIAL_KEYS))
+    allowed = (*also, "use_managed_identity") if allow_identity else also
+    use_identity = settings.get("use_managed_identity", False)
+    if not isinstance(use_identity, bool):
+        raise WatchConfigError("The platform sign-in setting must be a choice of credentials or managed identity.")
     for key in settings:
-        if key not in _CREDENTIAL_KEYS and key not in also:
+        if key not in _CREDENTIAL_KEYS and key not in allowed:
             named = f": {key}" if isinstance(key, str) and _PLAIN_KEY.fullmatch(key) else ""
             raise WatchConfigError(f"{section} has a setting this check does not know{named}.")
-    return found
+    if use_identity:
+        return _Credentials(section, "", "", "", managed_identity=True)
+    return _Credentials(section, *(agent_watch.env_name(settings, key, section) for key in _CREDENTIAL_KEYS))
 
 
 def _places(settings: dict, key: str, section: str, pattern: re.Pattern[str], form: str,
@@ -214,7 +270,7 @@ class EntraAgentIdWatcher:
 
     def __init__(self, settings: dict) -> None:
         section = f"[agent_watch.{self.name}]"
-        self._credentials = _credentials(settings, section, also=("allow_switch_off",))
+        self._credentials = _credentials(settings, section, also=("allow_switch_off",), allow_identity=True)
         allowed = settings.get("allow_switch_off", False)
         if not isinstance(allowed, bool):
             raise WatchConfigError(f"allow_switch_off in {section} must be true or false.")
@@ -257,6 +313,10 @@ class EntraAgentIdWatcher:
         rows = agent_watch.Reader().records(_GRAPH_AGENT_IDENTITIES, bearer=token, items="value",
                                             next_url=agent_watch.odata_next)
         return [self._identity(row) for row in rows]
+
+    def test_connection(self) -> None:
+        agent_watch.Reader().first_page(_GRAPH_AGENT_IDENTITIES, bearer=self._credentials.token(_GRAPH_SCOPE),
+                                        items="value")
 
     def _identity(self, row: dict) -> ObservedAgent:
         enabled = _optional(row, "accountEnabled", bool)
@@ -336,7 +396,7 @@ class FoundryWatcher:
 
     def __init__(self, settings: dict) -> None:
         section = f"[agent_watch.{self.name}]"
-        self._credentials = _credentials(settings, section, also=("endpoints",))
+        self._credentials = _credentials(settings, section, also=("endpoints",), allow_identity=True)
         self._projects = _places(settings, "endpoints", section, _FOUNDRY_ENDPOINT, _FOUNDRY_FORM,
                                  _foundry_project)
 
@@ -350,6 +410,11 @@ class FoundryWatcher:
                 rows = reader.records(url, bearer=token, items="data", next_url=_after(url))
                 found.extend(self._agent(row, label) for row in rows)
         return found
+
+    def test_connection(self) -> None:
+        _label, base = self._projects[0]
+        url = f"{base}/agents?api-version=v1&limit=1&order=asc"
+        agent_watch.Reader().first_page(url, bearer=self._credentials.token(_FOUNDRY_SCOPE), items="data")
 
     def _agent(self, row: dict, label: str) -> ObservedAgent:
         name = row.get("name")
@@ -526,6 +591,12 @@ class CopilotStudioWatcher:
                                       next_url=agent_watch.odata_next, headers=_DATAVERSE_HEADERS)
                 found.extend(self._bot(row, host) for row in rows)
         return found
+
+    def test_connection(self) -> None:
+        host = self._environments[0]
+        agent_watch.Reader().first_page(f"https://{host}{_BOTS_QUERY}", items="value",
+                                        bearer=self._credentials.token(f"https://{host}/.default"),
+                                        headers=_DATAVERSE_HEADERS)
 
     def _bot(self, row: dict, host: str) -> ObservedAgent:
         state = _optional(row, "statecode", int)

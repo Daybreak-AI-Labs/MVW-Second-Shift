@@ -208,6 +208,11 @@ def _platform_settings() -> list[Setting]:
                 f"{name}: variable for the {_CREDENTIAL_WORDS[key]}",
                 f"The name of the environment variable that holds the {_CREDENTIAL_WORDS[key]} {name} is checked with.",
                 default=""))
+    for platform in sorted(agent_watch.MANAGED_IDENTITY_PLATFORMS):
+        out.append(Setting(f"agent_watch.{platform}.use_managed_identity", "platform_checks", "bool",
+                           f"{_PLATFORMS[platform][0]}: use managed identity",
+                           "Sign in with the managed identity attached to Second Shift in Azure Container Apps.",
+                           default=False))
     out.append(Setting(
         "agent_watch.entra_agent_id.allow_switch_off", "platform_checks", "bool",
         "Allow switching an agent off on Microsoft Entra Agent ID",
@@ -744,6 +749,9 @@ def _clamp(setting: Setting, raw: Any) -> tuple[bool, Any]:
         high = setting.maximum if setting.maximum is not None else raw
         value = max(low, min(high, raw))
         return True, int(value) if setting.kind == "int" else float(value)
+    if setting.section == "platform_checks" and setting.kind == "env_name":
+        from .agent_watch import _ENV_NAME as PLATFORM_ENV_NAME
+        return (True, raw) if isinstance(raw, str) and PLATFORM_ENV_NAME.fullmatch(raw) else (False, None)
     if setting.kind in ("text", "guid", "env_name"):
         # A value the deployment wrote is shown as it is; only the page's own writes are held to the pattern.
         return (True, raw.strip()) if isinstance(raw, str) and len(raw) <= 2000 else (False, None)
@@ -992,6 +1000,65 @@ def change(key: str, raw: Any, *, actor: str) -> dict:
                                                and setting.empty_stored_as is not None) else value
     _write(setting, stored, remove=False, actor=actor, old=current["value"])
     return setting_view(key)
+
+
+def change_platform(name: str, changes: dict, *, actor: str) -> None:
+    """Save a platform card as one audited edit, merging its switch with the current list."""
+    from . import agent_watch
+    from .config import reset_config_cache
+    from .file_lock import atomic_write_text, cross_process_lock, ensure_private_directory
+
+    keys = agent_watch.CREDENTIAL_VARIABLES.get(name)
+    if keys is None:
+        raise SettingRefused("Choose a supported platform.", 404)
+    credentials = changes.get("credentials", {})
+    if set(credentials) - keys.keys():
+        raise SettingRefused("Use the credential fields for this platform.", 422)
+    fields = {f"agent_watch.{name}.{key}": value for key, value in credentials.items()}
+    for key in ("use_managed_identity", "allow_switch_off"):
+        if key in changes:
+            full_key = f"agent_watch.{name}.{key}"
+            if full_key not in ALLOWED_KEYS:
+                raise SettingRefused("This option is unavailable for this platform.", 422)
+            fields[full_key] = changes[key]
+
+    path = layer_path()
+    ensure_private_directory(path.parent)
+    with cross_process_lock(path):
+        tree = _read_layer_strict(path)
+        cfg = agent_watch.settings()
+        if cfg["problems"] or not cfg["platforms_readable"]:
+            raise SettingRefused("Check the platform settings in the deployment file before making changes.", 409)
+        platforms = cfg["platforms"]
+        if "enabled" in changes and changes["enabled"] != (name in platforms):
+            if changes["enabled"]:
+                platforms = [*platforms, name]
+                if not cfg["enable"]:
+                    fields["agent_watch.enable"] = True
+            else:
+                platforms = [item for item in platforms if item != name]
+            fields["agent_watch.platforms"] = platforms
+
+        updates = {}
+        for key, raw in fields.items():
+            setting = get(key)
+            current = _check_changeable(setting)
+            value = validate(setting, raw)
+            if current["value"] != value:
+                updates[key] = {"old": current["value"], "new": value}
+                _set_path(tree, setting.path, value)
+        if not updates:
+            return
+        _audit("setting_changed", setting=f"agent_watch.{name}", changes=updates, actor=actor, source="settings page")
+        try:
+            atomic_write_text(path, dumps(tree))
+        except Exception as exc:  # noqa: BLE001
+            try:
+                _audit("setting_change_failed", setting=f"agent_watch.{name}", actor=actor)
+            except SettingRefused:
+                pass
+            raise SettingRefused("The change could not be saved. Nothing was changed.", 503) from exc
+    reset_config_cache()
 
 
 def reset(key: str, *, actor: str) -> dict:

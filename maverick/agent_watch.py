@@ -56,6 +56,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -272,6 +273,37 @@ def secret_named(variable: str, setting: str) -> str:
     return value.strip()
 
 
+_MICROSOFT_VARIABLES = {
+    "tenant_id_env": "SECOND_SHIFT_CHECK_TENANT_ID",
+    "client_id_env": "SECOND_SHIFT_CHECK_CLIENT_ID",
+    "client_secret_env": "SECOND_SHIFT_CHECK_CLIENT_SECRET",
+}
+CREDENTIAL_VARIABLES = {
+    "entra_agent_id": _MICROSOFT_VARIABLES,
+    "foundry": _MICROSOFT_VARIABLES,
+    "copilot_studio": _MICROSOFT_VARIABLES,
+    "servicenow": {
+        "client_id_env": "SECOND_SHIFT_SERVICENOW_CLIENT_ID",
+        "client_secret_env": "SECOND_SHIFT_SERVICENOW_CLIENT_SECRET",
+    },
+    "workday": {
+        "client_id_env": "SECOND_SHIFT_WORKDAY_CLIENT_ID",
+        "client_secret_env": "SECOND_SHIFT_WORKDAY_CLIENT_SECRET",
+        "refresh_token_env": "SECOND_SHIFT_WORKDAY_REFRESH_TOKEN",
+    },
+}
+MANAGED_IDENTITY_PLATFORMS = frozenset({"entra_agent_id", "foundry"})
+
+
+def platform_settings(name: str) -> tuple[dict, bool]:
+    """Configured table with default credential names, and whether it was explicitly set."""
+    section, problems = _section()
+    table = section.get(name, {})
+    if problems or not isinstance(table, dict):
+        raise WatchConfigError(f"[agent_watch.{name}] must be a settings table.")
+    return {**CREDENTIAL_VARIABLES.get(name, {}), **table}, name in section
+
+
 def settings() -> dict:
     """The validated ``[agent_watch]`` section.
 
@@ -363,11 +395,18 @@ class Limits:
     run_seconds: float = 300.0
 
 
+_testing_connection: ContextVar[bool] = ContextVar("agent_watch_connection_test", default=False)
+
+
 def limits() -> Limits:
     """The run bounds from ``[agent_watch]`` (``timeout_seconds``,
     ``max_pages``, ``max_agents``)."""
     cfg = settings()
     timeout = float(cfg["timeout_seconds"])
+    if _testing_connection.get():
+        timeout = min(10.0, timeout)
+        return Limits(timeout_seconds=timeout, max_pages=1,
+                      max_records=cfg["max_agents"], run_seconds=timeout)
     return Limits(timeout_seconds=timeout, max_pages=cfg["max_pages"],
                   max_records=cfg["max_agents"], run_seconds=timeout * _RUN_TIMEOUTS)
 
@@ -412,6 +451,15 @@ class Reader:
             _forget_token(bearer)
         raise WatchError(_status_message(status))
 
+    def first_page(self, url: str, *, bearer: str, items: str,
+                   headers: Mapping[str, str] | None = None) -> tuple[dict, list[dict]]:
+        """One guarded list read. The connection test does not follow pagination."""
+        page = self.get(url, bearer=bearer, headers=headers)
+        batch = page.get(items)
+        if not isinstance(batch, list) or not all(isinstance(row, dict) for row in batch):
+            raise unexpected_answer()
+        return page, batch
+
     def records(self, url: str, *, bearer: str, items: str,
                 next_url: Callable[[dict, str], str | None],
                 headers: Mapping[str, str] | None = None) -> Iterator[dict]:
@@ -428,10 +476,7 @@ class Reader:
                 raise WatchError("The platform's list kept pointing back to a page already read "
                                  "(a repeat), so the check stopped and nothing from it was used.")
             visited.add(current)
-            page = self.get(current, bearer=bearer, headers=headers)
-            batch = page.get(items)
-            if not isinstance(batch, list) or not all(isinstance(row, dict) for row in batch):
-                raise unexpected_answer()
+            page, batch = self.first_page(current, bearer=bearer, items=items, headers=headers)
             self._records += len(batch)
             if self._records > self._limits.max_records:
                 raise WatchError(
@@ -869,6 +914,25 @@ def _run(name: str, cap: int) -> tuple[list[ObservedAgent] | None, str]:
         return None, _UNEXPECTED_FAILURE
 
 
+def test_connection(name: str) -> None:
+    """Test one built-in platform using deployment settings, without saving observations."""
+    from .control_plane_lease import try_dashboard_operation
+
+    if name not in CREDENTIAL_VARIABLES:
+        raise WatchConfigError("Choose one of the supported platforms.")
+    with try_dashboard_operation(_sync_lock, "platform-check") as acquired:
+        if not acquired:
+            raise WatchError(_BUSY_REASON)
+        _load_store()
+        _enrolled_refs()
+        watcher = _build(name)
+        test = _testing_connection.set(True)
+        try:
+            watcher.test_connection()  # built-ins define a one-page probe
+        finally:
+            _testing_connection.reset(test)
+
+
 def _build(name: str) -> Watcher:
     """The watcher for a configured platform, made from its settings table."""
     _load_watchers()
@@ -876,9 +940,7 @@ def _build(name: str) -> Watcher:
     if factory is None:
         known = ", ".join(sorted(_FACTORIES)) or "none"
         raise WatchConfigError(f"There is no platform check called {name}. Available: {known}.")
-    table = _section()[0].get(name, {})
-    if not isinstance(table, dict):
-        raise WatchConfigError(f"[agent_watch.{name}] must be a settings table.")
+    table, _configured = platform_settings(name)
     try:
         return factory(copy.deepcopy(table))
     except WatchConfigError:
