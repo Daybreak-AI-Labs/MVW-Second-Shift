@@ -3449,22 +3449,24 @@ def _audit_execution(agent_id: str, connector: str, op: str, outcome: str,
 
 
 def roster(*, registry: dict[str, Any] | None = None,
-           strict: bool = True) -> list[dict]:
+           strict: bool = True, now: float | None = None) -> list[dict]:
     """Enrolled agents joined across the trust plane and the sidecar (never
     including token values — only which surfaces hold one).
 
     The roster is an operator authority, so its default is strict: an unreadable
     sidecar raises instead of returning a reassuring empty enrollment list.
+    Use the caller's snapshot time for the current UTC budget period and dates.
     """
     from .agent_trust import load_registry
     from .config import get_external_agents
 
     legacy_allowed = get_external_agents()["allow_legacy_signatures"]
     registry = load_registry(strict=strict) if registry is None else registry
+    moment = time.time() if now is None else now
     out = []
     for agent_id, meta in sorted(_load_sidecar(strict=strict).items()):
         agent = registry.get(agent_id)
-        active, rule = agent.is_active() if agent else (False, "missing_trust")
+        active, rule = agent.is_active(now=moment) if agent else (False, "missing_trust")
         out.append({
             "id": agent_id,
             "platform": meta.get("platform", "custom"),
@@ -3482,7 +3484,7 @@ def roster(*, registry: dict[str, Any] | None = None,
             "max_dollars": agent.max_dollars if agent else None,
             "spent_dollars": round(float(meta.get("spent_dollars") or 0.0), 4),
             "period": meta.get("period", "total"),
-            "period_spent": round(_period_spent(meta), 4),
+            "period_spent": round(_period_spent(meta, moment), 4),
             "over_budget": bool(meta.get("over_budget")),
             "contained": bool(meta.get("contained")),
             "wall_violations": int(meta.get("wall_violations") or 0),
@@ -3497,7 +3499,7 @@ def roster(*, registry: dict[str, Any] | None = None,
             "pending_executions": sum(
                 1 for e in (meta.get("executions") or {}).values()
                 if isinstance(e, dict) and e.get("status") == "pending"
-                and time.time() - float(e.get("created_at") or 0)
+                and moment - float(e.get("created_at") or 0)
                 <= _EXECUTION_TTL_SECONDS),
             "legacy_signatures": bool(legacy_allowed and agent and (agent.pubkey or agent.hmac_secret_ref)
                                       and agent.allow_legacy_signatures),

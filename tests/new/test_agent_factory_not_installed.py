@@ -1,6 +1,7 @@
 """Without the runtime the factory says so plainly and the rest of Second Shift still works. This file never skips."""
 from __future__ import annotations
 
+import html
 import json
 import sys
 
@@ -32,7 +33,8 @@ def client(tmp_path, monkeypatch):
 def test_the_factory_pages_say_it_is_not_installed(client):
     for path in ("/factory", "/factory/new"):
         page = client.get(path)
-        assert page.status_code == 200 and "not installed" in page.text and "second-shift[factory]" in page.text, path
+        assert page.status_code == 200 and "not installed" in page.text, path
+        assert "pip install './runtime[office]'" in html.unescape(page.text), path
     assert client.get("/factory/FAC-anything").status_code == 503
     assert "not installed" in client.get("/factory/FAC-anything").json()["detail"]
 
@@ -44,6 +46,7 @@ def test_the_api_says_the_same_in_plain_words(client):
                                ("post", "/api/v1/factory/agents", {"brief": {"purpose": "x"}, "parts": {}})):
         out = getattr(client, method)(path, **({"json": body} if body else {}))
         assert out.status_code == 503 and "not installed" in out.json()["detail"], path
+        assert "pip install './runtime[office]'" in out.json()["detail"], path
 
 
 def test_everything_else_still_works_and_the_server_never_needs_the_runtime(client):
