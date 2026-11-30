@@ -19,7 +19,12 @@
   }
   window.xaCall = call;
   function label(b) { return b.getAttribute("data-xa-label") || "this agent"; }
-  document.querySelectorAll("[data-xa-mint]").forEach(function (b) {
+  var copyBtn = document.getElementById("xa-token-copy");
+  if (copyBtn) copyBtn.addEventListener("click", function () {
+    window.mvCopy(document.getElementById("xa-token").textContent);
+  });
+  function bind(root) {
+  root.querySelectorAll("[data-xa-mint]").forEach(function (b) {
     b.addEventListener("click", async function () {
       var id = b.getAttribute("data-xa-mint");
       if (!(await window.mvConfirm("Create a new access key for " + label(b) + "? Any older key stops working straight away.", { okText: "Create key" }))) return;
@@ -35,11 +40,7 @@
       }
     });
   });
-  var copyBtn = document.getElementById("xa-token-copy");
-  if (copyBtn) copyBtn.addEventListener("click", function () {
-    window.mvCopy(document.getElementById("xa-token").textContent);
-  });
-  document.querySelectorAll("[data-xa-release]").forEach(function (b) {
+  root.querySelectorAll("[data-xa-release]").forEach(function (b) {
     b.addEventListener("click", async function () {
       var id = b.getAttribute("data-xa-release");
       if (!(await window.mvConfirm("Let " + label(b) + " work again? It was blocked after repeated rule breaks; its record of those is cleared.", { okText: "Let it work again" }))) return;
@@ -48,7 +49,7 @@
            "It can work again.", true, "release the agent");
     });
   });
-  document.querySelectorAll("[data-xa-reset-budget]").forEach(function (b) {
+  root.querySelectorAll("[data-xa-reset-budget]").forEach(function (b) {
     b.addEventListener("click", async function () {
       var id = b.getAttribute("data-xa-reset-budget");
       if (!(await window.mvConfirm("Start " + label(b) + "’s spending count again from zero? Its all-time total is kept.", { okText: "Reset spending" }))) return;
@@ -57,7 +58,7 @@
            "Spending count reset.", true, "reset the spending count");
     });
   });
-  document.querySelectorAll("[data-xa-revoke]").forEach(function (b) {
+  root.querySelectorAll("[data-xa-revoke]").forEach(function (b) {
     b.addEventListener("click", async function () {
       var id = b.getAttribute("data-xa-revoke");
       if (!(await window.mvConfirm("Block all access for " + label(b) + "? Every access key stops working on its next use.", { okText: "Block all access" }))) return;
@@ -67,7 +68,7 @@
       }, "Access blocked.", true, "block access");
     });
   });
-  document.querySelectorAll("[data-xa-remove]").forEach(function (b) {
+  root.querySelectorAll("[data-xa-remove]").forEach(function (b) {
     b.addEventListener("click", async function () {
       var id = b.getAttribute("data-xa-remove");
       // One action with a way back: removed when the Undo time is up.
@@ -83,5 +84,8 @@
       });
     });
   });
+  }
+  window.xaBindActions = bind;
+  bind(document);
 })();
 </script>

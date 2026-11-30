@@ -8,8 +8,7 @@
   var periodIn = document.getElementById("xa-budget-period"), periodPicked = false;
   if (periodIn) periodIn.addEventListener("change", function () { periodPicked = true; });
   function existingAgent(id) {
-    return Array.prototype.some.call(document.querySelectorAll("[data-xa-reset-budget]"),
-      function (el) { return el.getAttribute("data-xa-reset-budget") === id; });
+    return setup.ids.includes(id);
   }
   if (nameIn) nameIn.addEventListener("input", function () {
     idIn.value = slug(nameIn.value);
@@ -65,17 +64,34 @@
   // Owner picker: only on the page when the Entra directory is on. Typing an email still works.
   var ownerIn = document.getElementById("xa-owner"), ownerList = document.getElementById("xa-owner-list");
   var ownerOid = document.getElementById("xa-owner-oid"), ownerNote = document.getElementById("xa-owner-note");
+  var resetOwnerResults = function () {};
   if (ownerIn && ownerList && ownerOid) {
     var ownerTimer = null, ownerSeq = 0;
     var closeList = function () { ownerList.hidden = true; ownerList.textContent = ""; ownerIn.setAttribute("aria-expanded", "false"); };
     var say = function (text) { if (ownerNote) ownerNote.textContent = text; };
+    resetOwnerResults = function () { clearTimeout(ownerTimer); ++ownerSeq; closeList(); };
+    ownerList.addEventListener("keydown", function (event) {
+      var options = Array.from(ownerList.querySelectorAll("button"));
+      if (event.key === "Escape") { closeList(); ownerIn.focus(); }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        var offset = event.key === "ArrowDown" ? 1 : -1;
+        options[(options.indexOf(document.activeElement) + offset + options.length) % options.length]?.focus();
+      }
+    });
+    ownerIn.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { clearTimeout(ownerTimer); ++ownerSeq; closeList(); }
+      if (event.key === "ArrowDown" && !ownerList.hidden) {
+        event.preventDefault(); ownerList.querySelector("button")?.focus();
+      }
+    });
     ownerIn.addEventListener("input", function () {
       ownerOid.value = "";  // typing again drops a person chosen before
       clearTimeout(ownerTimer);
+      var mine = ++ownerSeq;
       var text = ownerIn.value.trim();
       if (text.length < 2) { closeList(); return; }
       ownerTimer = setTimeout(async function () {
-        var mine = ++ownerSeq;
         try {
           var out = await window.mvFetchJSON("/api/v1/directory/people?q=" + encodeURIComponent(text), {}, "search your directory");
           if (mine !== ownerSeq) return;
@@ -100,49 +116,290 @@
       }, 300);
     });
   }
-  // A starter rule set fills the limits; the person can change any of them before saving.
-  var starterIn = document.getElementById("xa-starter"), starters = {};
-  try { starters = JSON.parse(document.getElementById("xa-starters").textContent); } catch (e) { starters = {}; }
-  if (starterIn && form) starterIn.addEventListener("change", function () {
-    var st = starters[starterIn.value], note = document.getElementById("xa-starter-note");
-    if (!st) return;
-    var v = st.values;
-    form.elements.max_risk.value = v.max_risk || "";
-    form.elements.approval_at.value = v.approval_at || "";
-    form.elements.max_dollars.value = v.max_dollars == null ? "" : v.max_dollars;
-    form.elements.budget_period.value = v.budget_period || "monthly"; periodPicked = true;
-    form.elements.expires_days.value = v.expires_days == null ? "" : String(v.expires_days);
-    if (note) note.textContent = st.summary + " Change any limit below before you save. These are starting points chosen by the developers, not your policy; an administrator should review them.";
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("#xa-filters select")) event.target.form.submit();
   });
-  if (form) form.addEventListener("submit", function (ev) {
-    ev.preventDefault();
-    var body = fields(form);
-    if (!body.id) { window.mvToast("Give the agent a name.", { error: true }); return; }
-    body.starter = starterIn && starterIn.value ? starterIn.value : null;
-    window.xaCall("/api/v1/external-agents", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }, "Agent added.", false, "add the agent").then(function (out) {
-      // Straight on to connecting it: the guide opens on the same page.
-      if (out) window.location.assign("/external-agents?connect=" + encodeURIComponent(body.id) + "#xa-connect");
+  if (!form) return;
+
+  function byId(id) { return document.getElementById(id); }
+  var setup = JSON.parse(byId("xa-enrollment-data").textContent);
+  var starters = JSON.parse(byId("xa-starters").textContent);
+  var starterIn = byId("xa-starter");
+  var f = form.elements, heading = byId("xa-step-heading"), status = byId("xa-enrollment-status");
+  var back = byId("xa-back"), next = byId("xa-next"), submit = byId("xa-submit");
+  var result = byId("xa-enrollment-result"), controls = byId("xa-add-controls");
+  var search = byId("xa-found-search"), foundList = byId("xa-found-list");
+  var bulkRules = byId("xa-bulk-rules"), bulkList = byId("xa-bulk-list");
+  var headings = {
+    platform: "Where does it run?", agent: "Which agent?", rules: "How careful should Second Shift be?",
+    owner: "Who answers for it?", advanced: "Set the limits", review: "Check and add", bulk: "Add all found agents",
+  };
+  var steps = ["platform", "agent", "rules", "owner", "review"];
+  var step = "platform", chosen = null, manual = false, advanced = false, busy = false;
+
+  function show(to, focus = true) {
+    step = to;
+    form.querySelectorAll("[data-xa-stage]").forEach(function (stage) { stage.hidden = stage.dataset.xaStage !== to; });
+    form.querySelector('[data-xa-fields="agent"]').hidden = to !== "advanced" && !(to === "agent" && (manual || chosen));
+    form.querySelector('[data-xa-fields="owner"]').hidden = !["owner", "advanced"].includes(to);
+    form.querySelector('[data-xa-fields="limits"]').hidden = to !== "advanced";
+    form.querySelector("[data-xa-advanced-platform]").hidden = to !== "advanced";
+    heading.textContent = headings[to];
+    var index = to === "advanced" ? 2 : steps.indexOf(to);
+    byId("xa-step-number").textContent = index < 0 ? "" : "Step " + (index + 1) + " of " + steps.length;
+    back.hidden = to === "platform";
+    next.hidden = !["agent", "owner", "advanced"].includes(to) || (to === "agent" && !manual && !chosen);
+    submit.hidden = !["review", "bulk"].includes(to);
+    submit.textContent = to === "bulk" ? "Add all found agents" : "Add agent";
+    submit.disabled = to === "bulk" && (!bulkRules.value || !setup.found.length);
+    var bulkStart = form.querySelector("[data-xa-start-bulk]");
+    if (bulkStart) bulkStart.hidden = !setup.found.length;
+    status.textContent = "";
+    if (to === "review") review();
+    if (focus) heading.focus();
+  }
+
+  function choose(entry) {
+    resetOwnerResults();
+    chosen = entry;
+    manual = !entry;
+    f.display_name.value = entry ? entry.name : "";
+    f.id.value = slug(f.display_name.value);
+    f.description.value = entry ? entry.description : "";
+    f.external_ref.value = entry ? entry.external_ref : "";
+    f.owner.value = entry ? entry.owner : "";
+    f.owner_object_id.value = "";
+    f.department.value = "";
+  }
+
+  function foundAgents() {
+    return setup.found.filter(function (item) { return item.platform === f.platform.value; });
+  }
+
+  function listFound() {
+    var available = foundAgents();
+    var query = search.value.trim().toLowerCase();
+    byId("xa-found").hidden = !available.length;
+    byId("xa-check-hint").hidden = available.length > 0 || setup.checks.includes(f.platform.value) ||
+      !["foundry", "copilot", "servicenow", "workday"].includes(f.platform.value);
+    foundList.replaceChildren();
+    var matches = available.filter(function (agent) {
+      return (agent.name + " " + agent.external_ref + " " + agent.description).toLowerCase().includes(query);
     });
+    matches.forEach(function (agent) {
+      var li = document.createElement("li"), button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn xa-enrollment__choice";
+      button.textContent = agent.name;
+      if (available.some(function (other) { return other !== agent && other.name === agent.name; })) {
+        button.textContent += " · " + agent.external_ref;
+      }
+      button.setAttribute("aria-pressed", String(chosen === agent));
+      button.addEventListener("click", function () {
+        choose(agent); show("agent", false); listFound(); f.display_name.focus();
+      });
+      li.append(button);
+      foundList.append(li);
+    });
+    byId("xa-found-status").textContent = matches.length ? matches.length + " found." : "No agents match your search.";
+  }
+
+  function platform(value, entry = null) {
+    if (entry || value !== f.platform.value || (!chosen && !manual)) {
+      f.platform.value = value;
+      choose(entry);
+      manual = !entry && !foundAgents().length;
+    }
+    search.value = "";
+    listFound();
+    show("agent");
+  }
+
+  function applyStarter() {
+    var starter = starters[starterIn.value];
+    if (!starter) return;
+    var values = starter.values;
+    f.max_risk.value = values.max_risk || "";
+    f.approval_at.value = values.approval_at || "";
+    f.max_dollars.value = values.max_dollars ?? "";
+    f.budget_period.value = values.budget_period || "monthly";
+    periodPicked = true;
+    f.expires_days.value = values.expires_days ?? "";
+    byId("xa-starter-note").textContent = starter.summary;
+  }
+
+  function agentValid() {
+    f.display_name.setCustomValidity(slug(f.display_name.value) ? "" : "Enter a name with a letter or number from A to Z or 0 to 9.");
+    return f.display_name.reportValidity();
+  }
+
+  function ownerValid() {
+    var email = f.owner.value.trim();
+    f.owner.setCustomValidity(!email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? "" : "Enter the owner's email address.");
+    return f.owner.reportValidity();
+  }
+
+  function addDetail(list, name, value) {
+    var label = document.createElement("dt"), detail = document.createElement("dd");
+    label.textContent = name; detail.textContent = value;
+    list.append(label, detail);
+  }
+
+  function review() {
+    var body = fields(form), list = byId("xa-review");
+    list.replaceChildren();
+    addDetail(list, "Name", f.display_name.value.trim());
+    addDetail(list, "Platform", f.platform.selectedOptions[0].textContent);
+    addDetail(list, "What it does", body.description);
+    addDetail(list, "Owner", body.owner || "No owner entered");
+    addDetail(list, "Department", body.department || "No department entered");
+    if (body.external_ref) addDetail(list, "Platform record", body.external_ref);
+    addDetail(list, "Riskiest action", body.max_risk || "No limit set here");
+    addDetail(list, "Approval", body.approval_at ? body.approval_at + " risk or higher" : "As your organisation decides");
+    addDetail(list, "Spending limit", body.max_dollars == null ? "No limit set here" :
+      "$" + body.max_dollars.toFixed(2) + (body.budget_period === "total" ? " total" : " per month"));
+    addDetail(list, "Access keys expire", body.expires_days == null ? "No expiry set here" : "After " + body.expires_days + " days");
+    if (body.allow_tools.length) addDetail(list, "Allowed actions", body.allow_tools.join(", "));
+    if (existingAgent(body.id)) status.textContent = "An agent with this name is already here. Adding it updates its limits and keeps its history.";
+  }
+
+  function enroll(body) {
+    return window.xaCall("/api/v1/external-agents", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }, "", false, "add the agent");
+  }
+
+  async function refreshRoster() {
+    try {
+      var response = await fetch(location.pathname + location.search, {cache: "no-store"});
+      if (!response.ok) return;
+      var roster = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("xa-roster");
+      if (!roster) return;
+      byId("xa-roster").replaceWith(roster);
+      window.xaBindActions(roster);
+    } catch (error) {
+      // Enrollment has already been confirmed. Keep its result visible.
+    }
+  }
+
+  function connectButton(agent, label) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn--ghost";
+    button.textContent = "Connect " + label;
+    button.addEventListener("click", function () {
+      window.xaOpenConnect(agent.id, label, agent.platform, agent.connection_gate, true);
+    });
+    return button;
+  }
+
+  function added(agent, label) {
+    setup.ids.push(agent.id);
+    result.hidden = false;
+    result.append(connectButton(agent, label));
+  }
+
+  function bulkReview() {
+    bulkList.replaceChildren();
+    setup.found.forEach(function (entry) {
+      var item = document.createElement("li");
+      item.textContent = entry.name + " · " + entry.external_ref + (entry.owner ? " · " + entry.owner : "");
+      bulkList.append(item);
+    });
+    submit.disabled = !bulkRules.value || !setup.found.length;
+  }
+
+  async function submitBatch() {
+    var total = setup.found.length, saved = 0;
+    for (var entry of [...setup.found]) {
+      // A separate id for each discovery, even if two platforms use the same name.
+      var suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), function (n) {
+        return n.toString(16).padStart(2, "0");
+      }).join("");
+      var agent = await enroll({
+        id: (slug(entry.name).slice(0, 47).replace(/-+$/, "") || "agent") + "-" + suffix,
+        platform: entry.platform, external_ref: entry.external_ref, description: entry.description || entry.name,
+        owner: entry.owner, starter: bulkRules.value,
+      });
+      if (!agent || !agent.id) break;
+      setup.found.splice(setup.found.indexOf(entry), 1);
+      added(agent, entry.name);
+      status.textContent = "Added " + (++saved) + " of " + total + " agents.";
+    }
+    bulkReview();
+    status.textContent = "Added " + saved + " of " + total + " agents." +
+      (saved < total ? " Review the remaining agents before trying again." : "");
+    if (saved) await refreshRoster();
+  }
+
+  form.addEventListener("click", function (event) {
+    var tile = event.target.closest("[data-xa-platform-choice]"), rule = event.target.closest("[data-xa-rule]");
+    if (tile) platform(tile.dataset.xaPlatformChoice);
+    if (rule) {
+      starterIn.value = rule.dataset.xaRule;
+      advanced = !starterIn.value;
+      if (advanced) show("advanced");
+      else { applyStarter(); show("owner"); }
+    }
+    if (event.target.closest("[data-xa-start-bulk]")) { show("bulk"); bulkReview(); }
   });
-  // "Add this agent" on a Watched row fills the form without leaving the page; the link works without script too.
-  document.addEventListener("click", function (event) {
-    var link = event.target.closest ? event.target.closest("[data-pc-add]") : null;
-    if (!link) return;
-    var name = document.getElementById("xa-name"), ref = document.getElementById("xa-external-ref");
-    var platform = document.querySelector('#xa-add select[name="platform"]');
-    if (!name || !ref) return;
+  starterIn.addEventListener("change", applyStarter);
+  f.platform.addEventListener("change", function () {
+    if (chosen && chosen.platform !== f.platform.value) { chosen = null; f.external_ref.value = ""; }
+  });
+  search.addEventListener("input", listFound);
+  byId("xa-enter-manually").addEventListener("click", function () {
+    choose(null); show("agent", false); listFound(); f.display_name.focus();
+  });
+  if (bulkRules) bulkRules.addEventListener("change", function () {
+    byId("xa-bulk-rule-summary").textContent = starters[bulkRules.value]?.summary || "";
+    bulkReview();
+  });
+  next.addEventListener("click", function () {
+    if (step === "agent" && agentValid()) show("rules");
+    if (step === "owner" && ownerValid()) show("review");
+    if (step === "advanced" && agentValid() && ownerValid() && f.max_dollars.reportValidity()) show("review");
+  });
+  back.addEventListener("click", function () {
+    show({agent: "platform", rules: "agent", advanced: "rules", owner: "rules",
+          review: advanced ? "advanced" : "owner", bulk: "platform"}[step]);
+  });
+  form.addEventListener("submit", async function (event) {
     event.preventDefault();
-    name.value = link.getAttribute("data-name") || "";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-    ref.value = link.getAttribute("data-ref") || "";
-    if (platform && link.getAttribute("data-platform")) platform.value = link.getAttribute("data-platform");
-    document.getElementById("xa-add").scrollIntoView({ behavior: "smooth", block: "start" });
-    name.focus();
+    if (busy || !["review", "bulk"].includes(step) || submit.disabled) return;
+    busy = true;
+    var body = step === "review" ? fields(form) : null;
+    controls.disabled = true;
+    try {
+      if (step === "bulk") {
+        await submitBatch();
+        return;
+      }
+      body.starter = starterIn.value || null;
+      var label = f.display_name.value.trim();
+      var agent = await enroll(body);
+      if (!agent || !agent.id) { status.textContent = "The agent could not be added. Check the message and try again."; return; }
+      setup.found = setup.found.filter(function (entry) { return entry.external_ref !== body.external_ref; });
+      added(agent, label);
+      choose(null); advanced = false;
+      show("platform", false);
+      window.xaOpenConnect(agent.id, label, agent.platform, agent.connection_gate, true);
+      await refreshRoster();
+    } finally {
+      controls.disabled = false;
+      busy = false;
+    }
   });
-  Array.prototype.forEach.call(document.querySelectorAll("#xa-filters select"), function (sel) {
-    sel.addEventListener("change", function () { sel.form.submit(); });
+
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest("[data-pc-add]");
+    if (!link) return;
+    var entry = setup.found.find(function (item) { return item.external_ref === link.dataset.ref; });
+    if (!entry) return;
+    event.preventDefault();
+    platform(entry.platform, entry);
   });
+  var prefill = setup.found.find(function (entry) { return entry.external_ref === setup.prefill; });
+  if (prefill) platform(prefill.platform, prefill);
+  else show("platform", location.hash === "#xa-add");
 })();

@@ -2241,3 +2241,43 @@ body.glass-on:not(.theme-hicontrast) .settings-index { backdrop-filter: blur(22p
     body.glass-on:not(.theme-hicontrast) .sidebar nav a[aria-current="page"] { background: var(--panel); }
   }
 }
+
+/* Outside-agent enrollment */
+.xa-enrollment [hidden] { display: none !important; }
+.xa-enrollment__fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.xa-enrollment h2, .xa-enrollment h3 { margin-block-start: 0; }
+.xa-enrollment__choices, .xa-enrollment__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-3);
+  margin-block-end: var(--space-3);
+}
+.xa-enrollment__choices { list-style: none; padding: 0; }
+.xa-enrollment [data-xa-stage="platform"] .xa-enrollment__choices {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+.xa-enrollment__choice {
+  display: grid;
+  gap: var(--space-1);
+  align-content: center;
+  min-height: 44px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.xa-enrollment__choice[aria-pressed="true"] { outline: 2px solid var(--accent); }
+.xa-enrollment__choices li > button { width: 100%; }
+.xa-enrollment__actions, #xa-enrollment-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+.xa-enrollment__summary {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) minmax(0, 2fr);
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
+}
+.xa-enrollment__summary dt { font-weight: 600; }
+.xa-enrollment__summary dd { margin: 0; overflow-wrap: anywhere; }

@@ -1853,10 +1853,25 @@ def external_agents_page(
     roster = outside_roster.build(agents, found, level=level, platform=platform)
     for row in roster["rows"]:
         row["gate"] = connect_guide.gate_for(row["platform_key"], str(row.get("external_ref") or ""))
-    prefill = next((entry for entry in found if entry["external_ref"] == add), None)
     connect_agent = next((dict(a, gate=connect_guide.gate_for(a["platform"], str(a.get("external_ref") or "")))
                           for a in agents if a["id"] == connect), None)
     can_manage = enabled and has_permission(request, "admin")
+    enrollment = None
+    prefill = None
+    enrollment_refs: set[str] = set()
+    if can_manage:
+        check_status = (checks or {}).get("status", {})
+        running = {row["name"] for row in check_status.get("platforms", [])} if check_status.get("enabled") else set()
+        available = [entry for entry in found if entry["platform"] in running]
+        enrollment_refs = {entry["external_ref"] for entry in available}
+        selected = next((entry for entry in available if entry["external_ref"] == add), None)
+        prefill = outside_roster.enrollment_fields(selected) if selected else None
+        enrollment = {
+            "found": [outside_roster.enrollment_fields(entry) for entry in available],
+            "prefill": add if prefill else "",
+            "checks": sorted({outside_roster.CHECK_PLATFORMS.get(name, "custom") for name in running}),
+            "ids": [agent["id"] for agent in agents],
+        }
     return templates.TemplateResponse(
         request,
         "external_agents.html",
@@ -1870,8 +1885,9 @@ def external_agents_page(
             "level_filter": level if level in outside_roster.LEVELS else "",
             "platform_filter": platform if platform in {p["key"] for p in roster["platforms"]} else "",
             "prefill": prefill,
+            "enrollment": enrollment,
+            "enrollment_refs": enrollment_refs,
             "connect_agent": connect_agent,
-            "prefill_platform": outside_roster.CHECK_PLATFORMS.get(prefill["platform"], "") if prefill else "",
             "starters": starter_rules.STARTERS,
             "guides": connect_guide.all_guides(),
             "platforms": xa.PLATFORMS,

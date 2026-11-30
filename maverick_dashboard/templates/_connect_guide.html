@@ -60,9 +60,14 @@
   }
   async function check(first) {
     if (!current) return;
+    var id = current;
     var info;
     try { info = await window.mvFetchJSON("/api/v1/external-agents/" + encodeURIComponent(current) + "/connection", { headers: { Accept: "application/json" } }, "check the connection"); }
-    catch (e) { stop(); say(e.message + " Press Check again to try once more."); againBtn.hidden = false; return; }
+    catch (e) {
+      if (id === current) { stop(); say(e.message + " Press Check again to try once more."); againBtn.hidden = false; }
+      return;
+    }
+    if (id !== current) return;
     if (first) {
       baseline = info.level === "connected" ? (info.last_heard_at || 0) : null;
       if (baseline !== null) say("Second Shift last heard from it on " + when(info.last_heard_at) + ". Waiting for a new call.");
@@ -87,7 +92,8 @@
         (platform !== "copilot" || el.getAttribute("data-gate") === (gate || "none"));
       el.hidden = !match;
       if (match) document.getElementById("xa-connect-platform").textContent = el.querySelector("h3").textContent;
-      var box = el.querySelector("[data-xa-guide-keybox]"); if (box) box.hidden = true;
+      var box = el.querySelector("[data-xa-guide-keybox]");
+      if (box) { box.hidden = true; box.querySelector("[data-xa-guide-token]").textContent = ""; }
     });
     if (!panel.querySelector('[data-guide-for="' + platform + '"]:not([hidden])')) {
       var other = panel.querySelector('[data-guide-for="custom"]'); if (other) other.hidden = false;
@@ -96,11 +102,10 @@
     panel.hidden = false; panel.focus(); panel.scrollIntoView({ behavior: "smooth", block: "start" });
     begin();
   }
-  document.querySelectorAll("[data-xa-connect]").forEach(function (b) {
-    b.addEventListener("click", function () {
-      open(b.getAttribute("data-xa-connect"), b.getAttribute("data-xa-label"), b.getAttribute("data-xa-platform"),
-           b.getAttribute("data-xa-gate"), false);
-    });
+  window.xaOpenConnect = open;
+  document.addEventListener("click", function (event) {
+    var b = event.target.closest("[data-xa-connect]");
+    if (b) open(b.dataset.xaConnect, b.dataset.xaLabel, b.dataset.xaPlatform, b.dataset.xaGate, false);
   });
   againBtn.addEventListener("click", begin);
   document.getElementById("xa-connect-close").addEventListener("click", function () {
@@ -113,12 +118,14 @@
     var copy = event.target.closest ? event.target.closest("[data-xa-guide-copy]") : null;
     if (copy) { window.mvCopy(copy.parentNode.querySelector("[data-xa-guide-token]").textContent); return; }
     if (!key || key.disabled || !current) return;
+    var id = current;
     var out;
     try {
       out = await window.mvFetchJSON("/api/v1/external-agents/" + encodeURIComponent(current) + "/credentials", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ surface: "rest" }),
       }, "create the access key");
     } catch (e) { window.mvToast(e.message, { error: true }); return; }
+    if (id !== current) return;
     var box = key.parentNode.querySelector("[data-xa-guide-keybox]");
     box.querySelector("[data-xa-guide-token]").textContent = out.token;
     box.hidden = false;

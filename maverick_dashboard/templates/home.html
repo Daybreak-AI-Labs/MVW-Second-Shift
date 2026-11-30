@@ -14,7 +14,7 @@
       {% else %}<span class="badge pending">Some things could not be read</span>{% endif %}
       <div class="home-hero__actions">
         {% if home.can_approve %}<a class="btn btn--primary" href="/approvals">Approvals</a>{% endif %}
-        {% if can_open_page('/external-agents') %}<a class="btn{% if not home.can_approve %} btn--primary{% endif %}" href="/external-agents">Outside agents</a>{% endif %}
+        {% if can_open_page('/external-agents') %}<a class="btn{% if not home.can_approve %} btn--primary{% endif %}" href="{{ home.agents_href }}">Outside agents</a>{% endif %}
         {% if home.can_audit %}<a class="btn btn--ghost" href="/audit">Audit trail</a>{% endif %}
       </div>
     </div>

@@ -1,0 +1,153 @@
+{% if external_agents_can_manage %}
+<section class="panel xa-enrollment" aria-labelledby="xa-enrollment-title">
+  <h2 id="xa-enrollment-title">Add an outside agent</h2>
+  <form id="xa-add" novalidate>
+    <fieldset id="xa-add-controls" class="xa-enrollment__fields">
+      <legend class="sr-only">Add an outside agent</legend>
+      <p class="muted" id="xa-step-number"></p>
+      <h3 id="xa-step-heading" tabindex="-1">Where does it run?</h3>
+      <div data-xa-stage="platform">
+        <div class="xa-enrollment__choices">
+          {% for key, label in platforms.items() %}
+          <button type="button" class="btn xa-enrollment__choice" data-xa-platform-choice="{{ key }}">{{ label if key != 'custom' else 'Something else' }}</button>
+          {% endfor %}
+        </div>
+        {% if enrollment.found %}<button type="button" class="btn btn--ghost" data-xa-start-bulk>Add all found agents</button>{% endif %}
+      </div>
+      <div data-xa-stage="agent" hidden>
+        <div id="xa-found" hidden>
+          <label>Search found agents <input class="input" type="search" id="xa-found-search"></label>
+          <p class="muted" role="status" id="xa-found-status"></p>
+          <ul class="xa-enrollment__choices" id="xa-found-list" aria-label="Found agents"></ul>
+          <button type="button" class="btn btn--ghost" id="xa-enter-manually">Enter details manually</button>
+        </div>
+        <p id="xa-check-hint" class="muted" hidden>To find agents automatically, <a href="/settings#section-platform_checks">set up platform checks</a>.</p>
+      </div>
+      <div data-xa-fields="agent" class="xa-enrollment__grid" hidden>
+      <label>Name
+        <input class="input" name="display_name" id="xa-name" required maxlength="64" placeholder="Invoice helper"{% if prefill %} value="{{ prefill.name }}"{% endif %}>
+        <input type="hidden" name="id" id="xa-id">
+      </label>
+      <label data-xa-advanced-platform hidden>Platform
+        <select class="select" name="platform">
+          {% for key, label in platforms.items() %}
+          <option value="{{ key }}"{% if prefill and key == prefill.platform %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>What it does
+        <input class="input" name="description" maxlength="500" placeholder="Answers supplier invoice questions"{% if prefill %} value="{{ prefill.description }}"{% endif %}>
+      </label>
+      </div>
+      <div data-xa-stage="rules" hidden>
+        <div class="xa-enrollment__choices">
+          {% for key, st in starters.items() %}
+          <button type="button" class="btn xa-enrollment__choice" data-xa-rule="{{ key }}">
+            <strong>{{ st.label }}</strong>
+            <span>Allows {{ st.values.max_risk }} risk or lower. A person reviews {{ st.values.approval_at }} risk or higher.</span>
+            <span>{{ st.values.max_dollars | money }} per month. Keys expire after {{ st.values.expires_days }} days.</span>
+          </button>
+          {% endfor %}
+        </div>
+        <p class="muted">Your organisation’s rules can require earlier approval.</p>
+        <button type="button" class="btn btn--ghost" data-xa-rule="">I will set the limits myself</button>
+      </div>
+      <div data-xa-fields="owner" class="xa-enrollment__grid" hidden>
+      <label>Owner <span class="muted">(who answers for it)</span>
+        <input class="input" name="owner" id="xa-owner"{% if prefill %} value="{{ prefill.owner }}"{% endif %} maxlength="200" placeholder="{% if owner_search %}Type a name or email{% else %}name@example.com{% endif %}"{% if owner_search %} autocomplete="off" role="combobox" aria-expanded="false" aria-controls="xa-owner-list" aria-describedby="xa-owner-note"{% endif %}>
+        <input type="hidden" name="owner_object_id" id="xa-owner-oid">
+      </label>
+      {% if owner_search %}
+      <div style="grid-column: 1 / -1; margin-top: -0.5rem;">
+        <ul id="xa-owner-list" role="listbox" class="muted" aria-label="People found" hidden style="list-style: none; margin: 0; padding: 0;"></ul>
+        <p id="xa-owner-note" class="muted" role="status" aria-live="polite">Type at least two letters to find a person in your directory. You can also type an email.</p>
+      </div>
+      {% endif %}
+      <label>Department
+        <input class="input" name="department" id="xa-department" maxlength="100">
+      </label>
+      </div>
+      <div data-xa-fields="limits" class="xa-enrollment__grid" hidden>
+      <label style="grid-column: 1 / -1;">Start from a set of rules <span class="muted">(optional; you can change every limit below before saving)</span>
+        <select class="select" name="starter" id="xa-starter">
+          <option value="">I will set the limits myself</option>
+          {% for key, st in starters.items() %}
+          <option value="{{ key }}">{{ st.label }}</option>
+          {% endfor %}
+        </select>
+        <span class="muted" id="xa-starter-note" style="display:block; font-size: var(--text-sm);" aria-live="polite">These are starting points chosen by the developers of Second Shift, not your policy. An administrator should review them.</span>
+      </label>
+      <label>Record on its platform <span class="muted">(optional)</span>
+        <input class="input" name="external_ref" id="xa-external-ref" maxlength="300" placeholder="foundry:resource/project/agent-name" aria-describedby="xa-external-ref-help"{% if prefill %} value="{{ prefill.external_ref }}"{% endif %}>
+      </label>
+      <label>Riskiest action allowed
+        <select class="select" name="max_risk">
+          <option value="">No limit</option>
+          <option value="low" selected>Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label>A person must approve actions rated
+        <select class="select" name="approval_at" id="xa-approval-at">
+          <option value="">As your organisation decides</option>
+          <option value="low">Low or higher</option>
+          <option value="medium">Medium or higher</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label>Spending limit ($)
+        <input class="input" name="max_dollars" type="number" min="0" step="0.01" placeholder="50.00">
+      </label>
+      <label>Spending limit applies
+        <select class="select" name="budget_period" id="xa-budget-period">
+          <option value="" hidden>Keep the current setting</option>
+          <option value="monthly" selected>Per month (starts again each month)</option>
+          <option value="total">In total</option>
+        </select>
+      </label>
+      <label>Access keys expire after
+        <select class="select" name="expires_days">
+          <option value="30">30 days</option>
+          <option value="90" selected>90 days</option>
+          <option value="180">180 days</option>
+          <option value="365">1 year</option>
+          <option value="">Never</option>
+        </select>
+      </label>
+      <div style="grid-column: 1 / -1;">
+        <div class="muted" id="xa-tools-label" style="margin-bottom: var(--space-2);">Actions it may use, and how risky you rate each one (your rating always wins over what the agent reports)</div>
+        <div id="xa-tools" aria-labelledby="xa-tools-label"></div>
+        <button type="button" class="btn btn--ghost" id="xa-tools-add">Add an action</button>
+      </div>
+        <p class="muted" id="xa-external-ref-help">The platform record links the agent to what its platform reports. The platform checks guide lists the format for each platform.</p>
+      </div>
+      <div data-xa-stage="review" hidden>
+        <dl class="xa-enrollment__summary" id="xa-review"></dl>
+      </div>
+      {% if enrollment.found %}
+      <div data-xa-stage="bulk" id="xa-bulk" hidden>
+        <p>Review these agents before adding them. All will start with the same rules.</p>
+        <ul id="xa-bulk-list"></ul>
+        <label>Starter rules
+          <select class="select" id="xa-bulk-rules">
+            <option value="">Choose a set of rules</option>
+            {% for key, st in starters.items() %}<option value="{{ key }}">{{ st.label }}</option>{% endfor %}
+          </select>
+        </label>
+        <p id="xa-bulk-rule-summary" class="muted"></p>
+      </div>
+      {% endif %}
+      <p role="status" id="xa-enrollment-status"></p>
+      <div id="xa-enrollment-result" hidden></div>
+      <div class="xa-enrollment__actions">
+        <button type="button" class="btn btn--ghost" id="xa-back" hidden>Back</button>
+        <button type="button" class="btn btn--primary" id="xa-next" hidden>Continue</button>
+        <button type="submit" class="btn btn--primary" id="xa-submit" hidden>Add agent</button>
+      </div>
+    </fieldset>
+  </form>
+  <script type="application/json" id="xa-enrollment-data">{{ enrollment | tojson }}</script>
+  <script type="application/json" id="xa-starters">{{ starters | tojson }}</script>
+</section>
+{% endif %}

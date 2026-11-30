@@ -361,8 +361,11 @@ class FoundryWatcher:
         if not version or not isinstance(definition, dict):
             raise agent_watch.unexpected_answer()
         state = row.get("state")
+        metadata = latest.get("metadata")
         return ObservedAgent(
             platform=self.name, external_id=f"{label}/{name}", name=name, version=version,
+            description=latest.get("description") or "",
+            owner=metadata.get("owner_email", "") if isinstance(metadata, dict) else "",
             updated_at=_unix_time(latest.get("created_at")),
             state=state if state in ("enabled", "disabled") else "",
             fingerprint=agent_watch.fingerprint({"version": version, **_defined(definition)}),
