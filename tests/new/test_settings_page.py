@@ -355,6 +355,8 @@ def test_platform_cards_show_setup_gaps_and_only_safe_history(person, installati
     page = person("admin").get("/settings").text
     assert "Working" in page and "14 agents" in page
     assert "test-secret-should-never-appear" not in page
+    copilot = page.split('data-platform-card="copilot_studio"', 1)[1].split("</article>", 1)[0]
+    assert "Not set up" in copilot and "Missing something" not in copilot
 
 
 def test_platform_connection_test_refuses_before_any_network_access(person, installation, monkeypatch):

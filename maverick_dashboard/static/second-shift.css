@@ -2407,6 +2407,7 @@ body.glass-on:not(.theme-hicontrast) .settings-platform-card {
 
 @media (max-width: 760px) {
   .settings-workspace { grid-template-columns: minmax(0, 1fr); }
+  .settings-content > section { scroll-margin-top: 8rem; }
   .settings-navigation { position: static; max-height: none; }
   .settings-workspace--interactive .settings-navigation-list { display: none; }
   .settings-workspace--interactive .settings-navigation-select { display: grid; gap: var(--space-1); }

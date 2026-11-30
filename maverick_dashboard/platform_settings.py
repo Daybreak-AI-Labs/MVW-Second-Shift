@@ -67,6 +67,9 @@ def _connection_setup(name: str) -> tuple[bool, str]:
         table, explicit = agent_watch.platform_settings(name)
     except agent_watch.WatchConfigError:
         return True, _CONFIG_DETAILS[name]
+    # Shared Microsoft credentials may be in use for another integration. An
+    # address-based Microsoft platform needs its own deployment table first.
+    shared_credentials = name in ("foundry", "copilot_studio")
     if table.get("use_managed_identity") is True and name in agent_watch.MANAGED_IDENTITY_PLATFORMS:
         from maverick.agent_watch_microsoft import managed_identity_ready
 
@@ -87,11 +90,12 @@ def _connection_setup(name: str) -> tuple[bool, str]:
         if missing:
             who = _SHORT_NAMES[name]
             fields = ", ".join(f"the {who} {word}" for word in missing)
-            return explicit or present, f"Set {fields} in Key Vault or the deployment environment."
+            configured = explicit or (present and not shared_credentials)
+            return configured, f"Set {fields} in Key Vault or the deployment environment."
     try:
         agent_watch._build(name)
     except agent_watch.WatchError:
-        return True, _CONFIG_DETAILS[name]
+        return explicit or not shared_credentials, _CONFIG_DETAILS[name]
     return True, ""
 
 
