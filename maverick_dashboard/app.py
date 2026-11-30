@@ -1857,6 +1857,16 @@ def external_agents_page(
     connect_agent = next((dict(a, gate=connect_guide.gate_for(a["platform"], str(a.get("external_ref") or "")))
                           for a in agents if a["id"] == connect), None)
     can_manage = enabled and has_permission(request, "admin")
+    enrollment = None
+    if can_manage:
+        check_status = (checks or {}).get("status", {})
+        enrollment = {
+            "found": [outside_roster.enrollment_fields(entry) for entry in found],
+            "prefill": add if prefill else "",
+            "checks": [outside_roster.CHECK_PLATFORMS.get(row["name"], "custom")
+                       for row in check_status.get("platforms", [])] if check_status.get("enabled") else [],
+            "ids": [agent["id"] for agent in agents],
+        }
     return templates.TemplateResponse(
         request,
         "external_agents.html",
@@ -1869,9 +1879,9 @@ def external_agents_page(
             "roster": roster,
             "level_filter": level if level in outside_roster.LEVELS else "",
             "platform_filter": platform if platform in {p["key"] for p in roster["platforms"]} else "",
-            "prefill": prefill,
+            "prefill": outside_roster.enrollment_fields(prefill) if can_manage and prefill else None,
+            "enrollment": enrollment,
             "connect_agent": connect_agent,
-            "prefill_platform": outside_roster.CHECK_PLATFORMS.get(prefill["platform"], "") if prefill else "",
             "starters": starter_rules.STARTERS,
             "guides": connect_guide.all_guides(),
             "platforms": xa.PLATFORMS,

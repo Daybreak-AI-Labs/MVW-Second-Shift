@@ -242,6 +242,38 @@ def test_an_unknown_prefill_is_ignored(client):
     assert page.status_code == 200 and "<script>x</script>" not in page.text
 
 
+def test_guided_add_prefills_only_a_current_discovery_and_get_never_enrolls(client, monkeypatch):
+    found = {"platform": "foundry", "external_id": "project/refunds", "external_ref": "foundry:project/refunds",
+             "name": "Refund helper", "description": "Checks refund requests", "owner": "ops@example.com"}
+    monkeypatch.setattr(watch, "dashboard_snapshot", lambda: ({"platforms": [], "not_enrolled_count": 1}, [found]))
+    page = client.get("/external-agents?add=foundry:project/refunds").text
+    data = json.loads(re.search(r'id="xa-enrollment-data"[^>]*>(.*?)</script>', page, re.S)[1])
+    assert data["found"][0] == {"name": "Refund helper", "description": "Checks refund requests",
+                              "owner": "ops@example.com", "platform": "foundry", "external_ref": "foundry:project/refunds"}
+    assert 'value="Checks refund requests"' in page and 'value="ops@example.com"' in page
+    assert page.index("Where does it run?") < page.index('id="xa-roster"')
+    assert xa.roster() == []
+
+
+def test_bulk_add_uses_the_same_admin_gate_for_each_agent(client, monkeypatch):
+    from fastapi import HTTPException
+
+    from maverick_dashboard import api
+    from maverick_dashboard import app as dashboard
+
+    def forbid(_request, permission):
+        assert permission == "admin"
+        raise HTTPException(403)
+
+    monkeypatch.setattr(dashboard, "has_permission", lambda *_: False)
+    monkeypatch.setattr(api, "require_permission", forbid)
+    assert 'id="xa-bulk"' not in client.get("/external-agents").text
+    for agent_id in ("refunds", "invoices"):
+        assert client.post("/api/v1/external-agents", json={"id": agent_id, "platform": "foundry",
+                                                                  "starter": "internal_helper"}).status_code == 403
+    assert xa.roster() == []
+
+
 # --- escaping ----------------------------------------------------------------------
 
 def test_platform_provided_names_are_escaped(client):

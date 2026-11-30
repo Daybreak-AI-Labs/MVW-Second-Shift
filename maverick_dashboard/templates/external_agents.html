@@ -11,6 +11,8 @@
                  detail='Lets AI agents from other products work under your rules and budgets.') }}
   {% endif %}
 
+  {% include "_add_agent.html" %}
+
   <div class="panel">
     <p style="margin: 0;">
       {% if enabled %}<span class="badge active">Connection open</span>
@@ -28,7 +30,7 @@
   <div class="panel">
     <h2 style="margin-top:0">Connect your platform</h2>
     <ol style="margin:0 0 var(--space-3); padding-left:1.2rem;">
-      <li>Add the agent below. The limits you set are what it must work within.</li>
+      <li>Add the agent above. The limits you set are what it must work within.</li>
       <li>Create its access key with <strong>Create access key</strong> — it is shown once. Paste it into the place your platform keeps secrets, never into the agent’s instructions.</li>
       {% if enabled %}
       <li>Give your platform Second Shift’s connection file: <a class="btn btn--ghost" href="/api/v1/external/openapi.json" download="second-shift-connection.json">Download the connection file</a>. It is an OpenAPI description, for platforms that can import one. The agent then checks with Second Shift before risky actions and reports each finished task.</li>
@@ -82,7 +84,7 @@
           <td><span class="badge">{{ a.platform_label }}</span></td>
           <td colspan="6" class="muted">{% if a.state %}{{ a.state | humanize }} on its platform{% else %}State on its platform not reported{% endif %}{% if a.last_seen_at %}, last seen {{ a.last_seen_at | datetime }}{% endif %}. It works outside your rules until you add it.</td>
           <td class="mv-row__actions">
-            <a class="btn btn--ghost" href="/external-agents?add={{ a.external_ref | urlencode }}#xa-add" data-pc-add data-name="{{ a.name }}" data-ref="{{ a.external_ref }}" data-platform="{{ a.add_as }}"{% if not external_agents_can_manage %} aria-disabled="true"{% endif %}>Add this agent</a>
+            {% if external_agents_can_manage %}<a class="btn btn--ghost" href="/external-agents?add={{ a.external_ref | urlencode }}#xa-add" data-pc-add data-ref="{{ a.external_ref }}">Add this agent</a>{% endif %}
           </td>
         </tr>
         {% else %}
@@ -135,8 +137,8 @@
     {% else %}
     <div class="mv-empty">
       <p class="mv-empty__title">No outside agents yet</p>
-      <p class="mv-empty__body">Bring an agent from another platform under your rules. Add it below and create its access key, and its work starts showing up here. Agents your platform checks find will be listed here too.</p>
-      <a class="btn btn--primary" href="#xa-add">Add an outside agent</a>
+      <p class="mv-empty__body">Bring an agent from another platform under your rules. Add it above and create its access key, and its work starts showing up here. Agents your platform checks find will be listed here too.</p>
+      {% if external_agents_can_manage %}<a class="btn btn--primary" href="#xa-add">Add an outside agent</a>{% endif %}
     </div>
     {% endif %}
   </div>
@@ -147,107 +149,7 @@
 
   {% if platform_checks_shown %}{% include "_platform_checks_panel.html" %}{% endif %}
 
-  <div class="section-head"><h2>Add an outside agent</h2></div>
-  <div class="panel">
-    {% if not external_agents_can_manage %}<p class="muted" style="margin: 0 0 var(--space-3); font-size: var(--text-sm);">{% if enabled %}Only an administrator can add an agent.{% else %}Outside agents is turned off, so agents cannot be added or changed.{% endif %}</p>{% endif %}
-    <form id="xa-add">
-      <fieldset id="xa-add-controls" data-feature-enabled="{{ 'true' if external_agents_can_manage else 'false' }}"{% if not external_agents_can_manage %} disabled aria-disabled="true"{% endif %} style="display:grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--space-3); border:0; margin:0; padding:0; min-width:0;">
-      <legend class="sr-only">Add an outside agent</legend>
-      <label style="grid-column: 1 / -1;">Start from a set of rules <span class="muted">(optional; you can change every limit below before saving)</span>
-        <select class="select" name="starter" id="xa-starter">
-          <option value="">I will set the limits myself</option>
-          {% for key, st in starters.items() %}
-          <option value="{{ key }}">{{ st.label }}</option>
-          {% endfor %}
-        </select>
-        <span class="muted" id="xa-starter-note" style="display:block; font-size: var(--text-sm);" aria-live="polite">These are starting points chosen by the developers of Second Shift, not your policy. An administrator should review them.</span>
-      </label>
-      <label>Name
-        <input class="input" name="display_name" id="xa-name" required maxlength="64" placeholder="Invoice helper"{% if prefill %} value="{{ prefill.name or prefill.external_id }}"{% endif %}>
-        <input type="hidden" name="id" id="xa-id">
-      </label>
-      <label>Platform
-        <select class="select" name="platform">
-          {% for key, label in platforms.items() %}
-          <option value="{{ key }}"{% if key == prefill_platform %} selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>What it does
-        <input class="input" name="description" maxlength="500" placeholder="Answers supplier invoice questions">
-      </label>
-      <label>Owner <span class="muted">(who answers for it)</span>
-        <input class="input" name="owner" id="xa-owner" maxlength="200" placeholder="{% if owner_search %}Type a name or email{% else %}name@example.com{% endif %}"{% if owner_search %} autocomplete="off" role="combobox" aria-expanded="false" aria-controls="xa-owner-list" aria-describedby="xa-owner-note"{% endif %}>
-        <input type="hidden" name="owner_object_id" id="xa-owner-oid">
-      </label>
-      {% if owner_search %}
-      <div style="grid-column: 1 / -1; margin-top: -0.5rem;">
-        <ul id="xa-owner-list" role="listbox" class="muted" aria-label="People found" hidden style="list-style: none; margin: 0; padding: 0;"></ul>
-        <p id="xa-owner-note" class="muted" role="status" aria-live="polite">Type at least two letters to find a person in your directory. You can also type an email.</p>
-      </div>
-      {% endif %}
-      <label>Department
-        <input class="input" name="department" id="xa-department" maxlength="100">
-      </label>
-      <label>Record on its platform <span class="muted">(optional)</span>
-        <input class="input" name="external_ref" id="xa-external-ref" maxlength="300" placeholder="foundry:resource/project/agent-name" aria-describedby="xa-external-ref-help"{% if prefill %} value="{{ prefill.external_ref }}"{% endif %}>
-      </label>
-      <label>Riskiest action allowed
-        <select class="select" name="max_risk">
-          <option value="">No limit</option>
-          <option value="low" selected>Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-        </select>
-      </label>
-      <label>A person must approve actions rated
-        <select class="select" name="approval_at" id="xa-approval-at">
-          <option value="">As your organisation decides</option>
-          <option value="low">Low or higher</option>
-          <option value="medium">Medium or higher</option>
-          <option value="high">High</option>
-        </select>
-      </label>
-      <label>Spending limit ($)
-        <input class="input" name="max_dollars" type="number" min="0" step="0.01" placeholder="50.00">
-      </label>
-      <label>Spending limit applies
-        <select class="select" name="budget_period" id="xa-budget-period">
-          <option value="" hidden>Keep the current setting</option>
-          <option value="monthly" selected>Per month (starts again each month)</option>
-          <option value="total">In total</option>
-        </select>
-      </label>
-      <label>Access keys expire after
-        <select class="select" name="expires_days">
-          <option value="30">30 days</option>
-          <option value="90" selected>90 days</option>
-          <option value="180">180 days</option>
-          <option value="365">1 year</option>
-          <option value="">Never</option>
-        </select>
-      </label>
-      <div style="grid-column: 1 / -1;">
-        <div class="muted" id="xa-tools-label" style="margin-bottom: var(--space-2);">Actions it may use, and how risky you rate each one (your rating always wins over what the agent reports)</div>
-        <div id="xa-tools" aria-labelledby="xa-tools-label"></div>
-        <button type="button" class="btn btn--ghost" id="xa-tools-add">Add an action</button>
-      </div>
-      <div style="align-self: end;">
-        <button type="submit" class="btn btn--primary">Add agent</button>
-      </div>
-      </fieldset>
-    </form>
-    <p class="muted" style="font-size: var(--text-sm); margin: var(--space-3) 0 0;">
-      Adding an agent with a name that already exists updates its limits and keeps its history.
-    </p>
-    <p class="muted" id="xa-external-ref-help" style="font-size: var(--text-sm); margin: var(--space-2) 0 0;">
-      The record on its platform links this agent to what the platform itself reports about it,
-      so a change made there shows up here even if the agent says nothing. Leave it blank if you do not have it;
-      the form of the reference for each platform is in the platform checks guide.
-    </p>
-  </div>
   {% if outside_agent_tabs %}</div>{% endif %}
 
-<script type="application/json" id="xa-starters">{{ starters | tojson }}</script>
 <script defer nonce="{{ csp_script_nonce }}" src="/static/second-shift-outside-agents.js"></script>
 {% endblock %}

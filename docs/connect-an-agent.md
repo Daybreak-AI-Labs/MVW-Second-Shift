@@ -23,6 +23,22 @@ one level or one platform; the counts at the top always cover everyone.
 
 ## The guided path
 
+In **Outside agents**, choose where the agent runs. Search for it in the list of
+agents Second Shift found there, or enter its details manually. Choosing a
+discovery fills in its name and the platform record, plus the description and
+owner address when the platform supplies them. Review those details, choose a
+starter rule set or set your own limits, then check the owner and department.
+Nothing is enrolled until you confirm with **Add agent**.
+
+For Foundry, Second Shift uses the latest agent version's description and
+reads the optional owner email from a metadata entry named `owner_email`.
+[Foundry agent versions](https://ai.azure.com/api-reference/llm/agents/list-agents.md)
+
+Administrators can choose **Add all found agents**, review the displayed list,
+and apply one starter rule set. These are the discoveries shown on the page.
+If an enrollment fails, the page keeps the remaining agents available to review
+and retry. Each added agent has its own connection guide.
+
 After you add an agent (or press **Connect it** on its row) the page opens
 three steps without leaving the page:
 

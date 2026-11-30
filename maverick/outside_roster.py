@@ -25,6 +25,14 @@ CHECK_PLATFORMS = {"foundry": "foundry", "copilot_studio": "copilot",
                    "servicenow": "servicenow", "workday": "workday"}
 
 
+def enrollment_fields(entry: dict) -> dict[str, str]:
+    """Project a discovered agent into the administrator's add form."""
+    return {"name": (entry.get("name") or entry.get("external_id") or "")[:64],
+            "description": entry.get("description") or "", "owner": entry.get("owner") or "",
+            "platform": CHECK_PLATFORMS.get(entry.get("platform"), "custom"),
+            "external_ref": entry["external_ref"]}
+
+
 def _heard_at(row: dict) -> float | None:
     """When Second Shift last heard from an enrolled agent, or ``None``."""
     stamps = [row.get("last_seen"), row.get("last_run_at")]

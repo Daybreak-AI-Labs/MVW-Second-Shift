@@ -282,7 +282,7 @@ def _keys(section: dict) -> None:
             "severity": "high" if gone or ends - now <= 3 * 86400 else "medium",
             "at": now - float(ends),  # among equals, the soonest to end comes first
         })
-    section.update(lines=_order(items)[:SHOWN], count=len(items), watching="when access keys end")
+    section.update(lines=_order(items)[:SHOWN], count=len(items), watching="when access keys end", no_agents=not roster)
 
 
 def _alerts(section: dict) -> None:
@@ -338,6 +338,9 @@ def build(request: Request) -> dict[str, Any]:
     needing = sum(s["count"] for s in sections)
     failed = [s["error"] for s in sections if s["error"]]
     watching = [s["watching"] for s in sections if s["watching"]]
+    agents_href = _AGENTS_PAGE
+    if any(s.get("no_agents") and not s["error"] for s in sections):
+        agents_href += "#xa-add"
     return {
         "sections": sections,
         "attention": needing,
@@ -346,4 +349,5 @@ def build(request: Request) -> dict[str, Any]:
         "all_clear": needing == 0 and not failed,
         "can_audit": _allowed(request, "audit"),
         "can_approve": any(s["key"] == "approvals" for s in sections),
+        "agents_href": agents_href,
     }

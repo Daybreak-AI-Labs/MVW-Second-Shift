@@ -946,8 +946,8 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
     """Enroll an agent built on another platform (admin): trust entry +
     fleet-memory roster + platform metadata in one call."""
     require_permission(request, "admin")
+    from maverick import connect_guide, starter_rules
     from maverick import external_agents as xa
-    from maverick import starter_rules
 
     limits = {
         key: getattr(payload, key)
@@ -982,7 +982,7 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
         )
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return out
+    return {**out, "connection_gate": connect_guide.gate_for(payload.platform, payload.external_ref or "")}
 
 
 @router.post("/external-agents/{agent_id}/release")

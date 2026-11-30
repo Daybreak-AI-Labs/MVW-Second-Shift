@@ -170,6 +170,8 @@ class ObservedAgent:
     fingerprint: str = ""
     binding_strength: str = OBSERVED_SNAPSHOT
     details: dict = field(default_factory=dict, compare=False)
+    description: str = field(default="", compare=False)
+    owner: str = field(default="", compare=False)
 
 
 class Watcher(Protocol):
@@ -988,10 +990,25 @@ def _not_enrolled(before: dict, others: list[ObservedAgent], moment: float) -> d
     entries = {}
     for agent in others:
         first = _stamp(_dict(before.get(agent.external_id)).get("first_seen_at")) or moment
-        entries[agent.external_id] = {**_described(agent), "first_seen_at": first,
+        entries[agent.external_id] = {**_described(agent), **_enrollment_metadata(agent.description, agent.owner), "first_seen_at": first,
                                       "last_seen_at": moment}
     ordered = sorted(entries.items(), key=lambda item: (item[1]["first_seen_at"], item[0]))
     return dict(ordered[:_MAX_UNENROLLED])
+
+
+def _enrollment_metadata(description: Any, owner: Any) -> dict[str, str]:
+    """Only keep short display text and an email the platform identifies as the owner."""
+    from .secrets import scrub
+
+    fields = {}
+    if isinstance(description, str) and len(description) <= 500:
+        clean = _text(description, 500)
+        if clean and scrub(clean) == clean:
+            fields["description"] = clean
+    if isinstance(owner, str) and len(owner) <= 200 and re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", owner):
+        if not _looks_secret(owner) and scrub(owner) == owner:
+            fields["owner"] = owner
+    return fields
 
 
 def _summary(results: dict[str, dict], moment: float) -> dict:
@@ -1101,7 +1118,8 @@ def _unenrolled(cfg: dict, store: dict) -> list[dict]:
                          "version": _text(entry.get("version")),
                          "updated_at": _text(entry.get("updated_at")),
                          "first_seen_at": _stamp(entry.get("first_seen_at")),
-                         "last_seen_at": _stamp(entry.get("last_seen_at"))})
+                         "last_seen_at": _stamp(entry.get("last_seen_at")),
+                         **_enrollment_metadata(entry.get("description"), entry.get("owner"))})
     return sorted(rows, key=lambda row: (row["platform"], row["name"].casefold(), row["external_id"]))
 
 
