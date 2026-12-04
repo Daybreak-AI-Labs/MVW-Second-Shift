@@ -2268,6 +2268,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Second Shift web app")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--per-worker-listeners", action="store_true",
+                        help="Try a separate listening socket for each worker on Linux.")
     args = parser.parse_args()
 
     if not _is_loopback_host(args.host) and not _dashboard_token():
@@ -2292,6 +2294,15 @@ def main() -> None:
 
     count = worker_count()
     with supervisor(count):
+        if args.per_worker_listeners:
+            from .worker_listener import WorkerListenerError, serve
+
+            try:
+                serve("maverick_dashboard.app:app", host=args.host, port=args.port,
+                      count=count, log_level="info", **proxy_kwargs)
+            except WorkerListenerError as exc:
+                raise SystemExit(str(exc)) from None
+            return
         target = app if count == 1 else "maverick_dashboard.app:app"
         uvicorn.run(target, host=args.host, port=args.port, log_level="info", workers=count, **proxy_kwargs)
 

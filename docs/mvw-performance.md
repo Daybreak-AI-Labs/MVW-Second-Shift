@@ -509,3 +509,40 @@ closed the workers' sockets. The stock parent returned exit code zero for
 the worker startup failure. Before adoption, verify failure reporting,
 timer ownership, deployment address and proxy behavior, and the sustained
 workload with the deployment resource limits in effect.
+
+### Opt-in listeners on the dashboard launcher
+
+The per-worker listener option runs through the same dashboard command and
+deployment lease as the shared listener. The matched PostgreSQL trials
+started both modes through the real launcher. Each used 20,000 synthetic
+people, four ready workers, a pool size of eight and eight page slots per
+worker. TCP_NODELAY was disabled on accepted sockets in both modes.
+PostgreSQL, the launcher and the load generator shared four CPUs.
+[Local trial setup](deploy-azure.md#try-the-per-worker-listener-on-a-local-deployment).
+
+| Local workload | Shared listener | Per-worker listeners |
+| --- | ---: | ---: |
+| 100 arrivals, slowest page p95 | 1,311 ms | 1,296 ms |
+| 100 arrivals, pages under two seconds | 100 / 100 | 100 / 100 |
+| 500 arrivals with 25 live agents, slowest page p95 across two runs | 11,250–11,703 ms | 8,113–8,371 ms |
+| Same mixed burst, pages under two seconds | 67–70 / 500 | 64–68 / 500 |
+| Busiest worker in a mixed burst | 297–346 pages | 131–136 pages |
+| 500 active people and 100 agents, slowest page p95 | 126 ms | 85 ms |
+| Same steady workload, pages under one second | 2,000 / 2,000 | 2,000 / 2,000 |
+| Same steady workload, agent screen p95 | 163 ms | 95 ms |
+| Same steady workload, agent run report p95 | 279 ms | 157 ms |
+| Same steady workload, Teams decision p95 | 848 ms | 538 ms |
+| Serial workload, slowest page p95 | 92 ms | 92 ms |
+| Serial workload, agent screen p95 | 152 ms | 148 ms |
+| Serial workload, agent run report p95 | 132 ms | 168 ms |
+| Serial workload, Teams decision p95 | 309 ms | 352 ms |
+
+The mixed bursts alternated launch mode. All four runs completed 25 live
+agent workflows and a Teams decision. The results show a shorter queue tail
+from more even worker assignment. The two-second counts for the mixed burst
+varied across runs. Each 120-second steady run completed every page, 400
+screens, 400 run reports and ten Teams decisions with zero errors. The
+serial run in each mode took four samples of each action. Every page,
+agent screen and run report finished under 200 ms. All four Teams decisions
+in each mode exceeded 200 ms. Release verification needs to repeat the
+measurements with the deployment's separate resource limits.

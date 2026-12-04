@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import os
+import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty
+from types import ModuleType
 
 import pytest
 
@@ -30,6 +33,71 @@ def _hold_slots(root, count, notices):
     for value in held:
         if value is not None:
             value.release()
+
+
+@pytest.mark.parametrize("mode", ["shared", "per-worker", "startup-failure", "missing-credential"])
+def test_listener_cli_keeps_the_supervisor_and_peer_policy(monkeypatch, mode):
+    import uvicorn
+
+    from maverick import logging_config, proxy_auth
+    from maverick_dashboard import app as dashboard
+    from maverick_dashboard import worker_coordination
+
+    events = []
+
+    @contextmanager
+    def supervisor(workers):
+        events.append(("enter", workers))
+        try:
+            yield
+        finally:
+            events.append(("exit", workers))
+
+    def check_launch(target, *, host, port, proxy_headers, log_level):
+        assert target == "maverick_dashboard.app:app"
+        assert (host, port) == ("127.0.0.1", 8123)
+        assert proxy_headers is False and log_level == "info"
+
+    def shared(target, *, workers, **options):
+        check_launch(target, **options)
+        events.append(("shared", workers))
+
+    class ListenerError(RuntimeError):
+        pass
+
+    def per_worker(target, *, count, **options):
+        check_launch(target, **options)
+        events.append(("per-worker", count))
+        if mode == "startup-failure":
+            raise ListenerError("A worker could not start its listener.")
+
+    host = "0.0.0.0" if mode == "missing-credential" else "127.0.0.1"
+    argv = ["second-shift", "--host", host, "--port", "8123"]
+    if mode != "shared":
+        argv.append("--per-worker-listeners")
+    listener = ModuleType("maverick_dashboard.worker_listener")
+    listener.WorkerListenerError = ListenerError
+    listener.serve = per_worker
+    monkeypatch.setitem(sys.modules, listener.__name__, listener)
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(dashboard, "_dashboard_token", lambda: "")
+    monkeypatch.setattr(logging_config, "configure_logging", lambda: None)
+    monkeypatch.setattr(proxy_auth, "uvicorn_launch_kwargs", lambda: {"proxy_headers": False})
+    monkeypatch.setattr(worker_coordination, "worker_count", lambda: 4)
+    monkeypatch.setattr(worker_coordination, "supervisor", supervisor)
+    monkeypatch.setattr(uvicorn, "run", shared)
+
+    if mode == "missing-credential":
+        with pytest.raises(SystemExit, match="Refusing to bind"):
+            dashboard.main()
+        assert events == []
+        return
+    if mode == "startup-failure":
+        with pytest.raises(SystemExit, match="A worker could not start its listener"):
+            dashboard.main()
+    else:
+        dashboard.main()
+    assert events == [("enter", 4), ("shared" if mode == "shared" else "per-worker", 4), ("exit", 4)]
 
 
 def test_only_one_process_runs_the_timers_and_another_takes_over(tmp_path):

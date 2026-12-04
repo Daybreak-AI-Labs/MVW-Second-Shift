@@ -600,6 +600,28 @@ python -m tools.mvw_benchmark --cpus 4 --memory-gib 8 --workers 4 --pool-size 8 
 
 [Browser and agent run](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45551358398/job/138993038063) · [Recorder hour](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45547283337/job/138979818081) · [Comparison tables](mvw-performance.md)
 
+### Try the per-worker listener on a local deployment
+
+The dashboard can give each worker its own TCP listener on the same port.
+This mode is opt-in for numeric IPv4 addresses on Linux with PostgreSQL,
+2–8 workers and Uvicorn 0.54.x. Start a local test deployment with its own
+data folder and PostgreSQL data using:
+
+```bash
+SECOND_SHIFT_DASHBOARD_WORKERS=4 python -m maverick_dashboard.app \
+  --host 127.0.0.1 --port 8766 --per-worker-listeners
+```
+
+Use an isolated service account and network namespace for this mode.
+Linux allows a process with the same effective user ID to join a group
+of sockets on the same address and port. Workers start listening after
+app startup succeeds, and the launcher reports a fatal worker startup
+failure with a nonzero exit status.
+
+The Azure kit uses the shared listener. Verify the speed gates under the
+deployment's resource limits before enabling the option there.
+[Round 4 speed gates](../handoff/codex-round-4.md).
+
 ## Local verification
 
 ```bash
