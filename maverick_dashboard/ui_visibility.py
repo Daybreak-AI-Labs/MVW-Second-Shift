@@ -473,10 +473,14 @@ _DISPLAY_OVERRIDES: ContextVar[list[dict[str, dict[str, bool]]] | None] = Contex
     "second_shift_display_visibility", default=None)
 
 
+class VisibilityStoreError(OSError):
+    """The current page visibility rules could not be read."""
+
+
 @contextmanager
-def display_visibility_reads():
-    """Use one visibility read for admission and navigation on a read-only page."""
-    token = _DISPLAY_OVERRIDES.set([])
+def display_visibility_reads(*, strict: bool = False):
+    """Use one visibility read, optionally refusing an unreadable saved policy."""
+    token = _DISPLAY_OVERRIDES.set([_read_overrides(strict=True)] if strict else [])
     try:
         yield
     finally:
@@ -503,7 +507,7 @@ def overrides() -> dict[str, dict[str, bool]]:
     return snapshot[0]
 
 
-def _read_overrides() -> dict[str, dict[str, bool]]:
+def _read_overrides(*, strict: bool = False) -> dict[str, dict[str, bool]]:
     from maverick.record_documents import at
 
     try:
@@ -511,14 +515,24 @@ def _read_overrides() -> dict[str, dict[str, bool]]:
         if text is None:
             return {}
         data = json.loads(text)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise VisibilityStoreError("Page permissions could not be read.") from exc
         return {}
     if not isinstance(data, dict):
+        if strict:
+            raise VisibilityStoreError("Page permissions could not be read.")
         return {}
     out: dict[str, dict[str, bool]] = {}
     for path, cells in data.items():
-        if path not in _PAGES_BY_PATH or not isinstance(cells, dict):
+        if path not in _PAGES_BY_PATH:
             continue
+        if not isinstance(cells, dict):
+            if strict:
+                raise VisibilityStoreError("Page permissions could not be read.")
+            continue
+        if strict and any(not isinstance(value, bool) for value in cells.values()):
+            raise VisibilityStoreError("Page permissions could not be read.")
         clean = {role: v for role, v in cells.items() if rbac.is_known_role(role) and isinstance(v, bool)}
         if clean:
             out[path] = clean

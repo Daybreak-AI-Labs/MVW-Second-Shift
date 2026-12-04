@@ -91,7 +91,7 @@
         {% set _name = a.description or (a.id | humanize) %}
         <tr data-level="{{ a.level }}">
           <td>{% if a.level == 'connected' %}<span class="badge active">Connected</span>{% else %}<span class="badge" title="Added here, not heard from yet">Added</span>{% endif %}</td>
-          <td><a href="/external-agents/{{ a.id }}"><strong>{{ _name }}</strong></a>{% if a.description %}<br><span class="muted" style="font-size: var(--text-sm)">{{ a.id }}</span>{% endif %}</td>
+          <td><a href="/external-agents/{{ a.id }}"><strong>{{ _name }}</strong></a>{% if a.id != _name %}<br><span class="muted" style="font-size: var(--text-sm)">{{ a.id }}</span>{% endif %}</td>
           <td><span class="badge">{{ a.platform_label }}</span></td>
           <td>{{ (a.owner | identity).name if a.owner else '—' }}</td>
           <td>{{ (a.max_risk | humanize) if a.max_risk else 'No limit' }}</td>

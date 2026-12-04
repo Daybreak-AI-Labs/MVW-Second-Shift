@@ -1,0 +1,167 @@
+"""The dashboard Copilot only reads an exact enrolled agent for the signed-in caller."""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from maverick import external_agents, record_documents, revocation
+from maverick_dashboard import ui_visibility
+from tests.new import signin_kit
+
+LOOKUP = "/api/v1/workspace-copilot/agent"
+CONTROLS = "/api/v1/agent-control-plane/principals"
+
+
+@pytest.fixture(scope="module")
+def signing_key():
+    return signin_kit.new_key()
+
+
+@pytest.fixture
+def person(tmp_path, monkeypatch, request, signing_key):
+    from maverick_dashboard.app import app
+
+    stop = signin_kit.start(tmp_path, monkeypatch, request, signing_key)
+    try:
+        external_agents.enroll("helpdesk", "custom", description="Help desk", owner="owner@example.test")
+        external_agents.enroll("helpdesk-staging", "custom", description="Help desk")
+        yield lambda role: signin_kit.client_for(app, signing_key, role)
+    finally:
+        stop()
+
+
+def lookup(client, agent_id="helpdesk"):
+    return client.get(LOOKUP, params={"agent_id": agent_id})
+
+
+def test_exact_record_and_native_pause_resume_share_authority(person):
+    responder = person("responder")
+    result = lookup(responder)
+    assert result.status_code == 200, result.text
+    assert result.headers["Cache-Control"] == "private, no-store"
+    saved = result.json()
+    revision = saved.pop("revision")
+    assert re.fullmatch(r"[a-f0-9]{64}", revision)
+    assert saved == {
+        "id": "helpdesk",
+        "label": "Helpdesk",
+        "description": "Help desk",
+        "platform": "Custom / other runtime",
+        "href": "/external-agents/helpdesk",
+        "control": {"principal": "agent:helpdesk", "paused": False, "can_pause": True, "can_resume": False},
+    }
+    principal = {"principal": "agent:helpdesk"}
+    paused = responder.post(f"{CONTROLS}/suspend", json={**principal, "reason": "Scheduled maintenance"})
+    assert paused.status_code == 200 and paused.json()["ok"], paused.text
+    paused_result = lookup(responder).json()
+    assert paused_result["control"] == {**principal, "paused": True, "can_pause": False, "can_resume": True}
+    assert paused_result["revision"] == revision
+    resumed = responder.post(f"{CONTROLS}/resume", json=principal)
+    assert resumed.status_code == 200 and resumed.json()["ok"], resumed.text
+    assert lookup(responder).json()["control"] == result.json()["control"]
+    assert lookup(responder, "helpdesk-staging").json()["control"]["paused"] is False
+
+
+def test_viewer_can_open_record_without_controls(person):
+    viewer = person("viewer")
+    result = lookup(viewer)
+    assert result.status_code == 200 and result.json()["control"] is None
+    assert viewer.get(result.json()["href"]).status_code == 200
+    assert viewer.post(f"{CONTROLS}/suspend", json={"principal": "agent:helpdesk", "reason": "Maintenance"}).status_code == 403
+
+
+def test_page_visibility_overrides_apply_to_lookup_and_control(person):
+    options = {"/external-agents": {"viewer": False}, "/agent-control-plane": {"responder": False}}
+    record_documents.at(ui_visibility.store_path()).write_text(json.dumps(options))
+    viewer, responder = person("viewer"), person("responder")
+    assert viewer.get("/external-agents/helpdesk").status_code == 403
+    assert lookup(viewer).status_code == 403
+    assert responder.get("/agent-control-plane").status_code == 403
+    assert lookup(responder).json()["control"] is None
+
+
+def test_ambiguous_invalid_and_unknown_lookup_never_matches(person):
+    viewer = person("viewer")
+    assert viewer.get(LOOKUP).status_code == 422
+    assert viewer.get(LOOKUP, params=[("agent_id", "helpdesk"), ("agent_id", "helpdesk-staging")]).status_code == 422
+    for value in ("HELpdesk", " helpdesk ", "helpdesk/staging", "x" * 65):
+        response = lookup(viewer, value)
+        assert response.status_code == 422
+        assert value not in response.text
+    for value in ("help", "unknown-agent"):
+        assert lookup(viewer, value).status_code == 404
+
+
+def test_disabled_control_plane_and_security_containment_offer_no_write(person, monkeypatch):
+    responder = person("responder")
+    revocation.shared().revoke("agent:helpdesk", reason="Security isolation", protected=True)
+    assert lookup(responder).json()["control"] is None
+    monkeypatch.setenv("MAVERICK_CONTROL_PLANE", "0")
+    assert lookup(responder, "helpdesk-staging").json()["control"] is None
+
+
+def test_unreadable_enrollment_fails_closed_without_raw_error(person, monkeypatch):
+    def unavailable(**kwargs):
+        raise OSError("do not expose this internal exception")
+
+    monkeypatch.setattr(external_agents, "_load_sidecar", unavailable)
+    response = lookup(person("responder"))
+    assert response.status_code == 503
+    assert "internal exception" not in response.text
+
+
+def test_corrupt_saved_sidecar_fails_closed(person):
+    record_documents.at(external_agents.registry_path()).write_text("{malformed")
+    response = lookup(person("responder"))
+    assert response.status_code == 503
+    assert "malformed" not in response.text
+
+
+def test_deployment_pinned_revocation_cannot_be_resumed_from_copilot(person, tmp_path):
+    signin_kit.configure(tmp_path, '[[agent_trust.agents]]\nid = "helpdesk"\nrevoked = true\n')
+    control = lookup(person("responder")).json()["control"]
+    assert control == {
+        "principal": "agent:helpdesk", "paused": True, "can_pause": False, "can_resume": False,
+    }
+
+
+def test_free_text_projection_omits_secret_and_owner(person):
+    example_key = "sk-proj-" + "this-is-an-example-key-for-tests"
+    external_agents.enroll("redact-demo", "custom", description=f"Demo {example_key}", owner="hidden@example.test")
+    response = lookup(person("viewer"), "redact-demo")
+    assert response.status_code == 200
+    assert "Demo" in response.json()["description"]
+    assert example_key not in response.text and "hidden@example.test" not in response.text
+
+
+def test_replaced_enrollment_changes_the_revision(person):
+    responder = person("responder")
+    before = lookup(responder).json()
+    assert external_agents.unenroll("helpdesk")
+    external_agents.enroll("helpdesk", "custom", description="Help desk")
+    after = lookup(responder).json()
+    assert before["id"] == after["id"]
+    assert before["revision"] != after["revision"]
+
+
+def test_legacy_enrollment_without_a_revision_still_has_a_read_path(person):
+    responder = person("responder")
+    sidecar = external_agents._load_sidecar(strict=True)
+    sidecar["helpdesk"].pop("enrolled_at")
+    external_agents._save_sidecar(sidecar)
+    result = lookup(responder)
+    assert result.status_code == 200
+    assert result.json()["control"] is None
+    assert result.json()["revision"] == lookup(responder).json()["revision"]
+
+
+@pytest.mark.parametrize("invalid", ['{malformed', '[]', '{"/external-agents":{"viewer":"hidden"}}'])
+def test_unreadable_visibility_refuses_lookup_without_changing_manual_page_defaults(person, invalid):
+    record_documents.at(ui_visibility.store_path()).write_text(invalid)
+    viewer = person("viewer")
+    assert viewer.get("/external-agents/helpdesk").status_code == 200
+    response = lookup(viewer)
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Page permissions could not be read. Try again."

@@ -1,0 +1,176 @@
+# Second Shift workflow backlog
+
+This is the working backlog for the Second Shift project. The shipped product,
+repository tests, and prior handoffs are the starting specification. A separate
+reference product has not been named. Keep the shared glass design and give each
+screen a clear primary action. The Copilot panel should stay compact on the right
+and use the same permissions, inputs and validation as the manual workflow.
+
+Work first on exact enrolled-agent lookup and confirmed pause and resume. Then
+verify the related governance flows by role. Ekko remains in the backlog at
+lower priority. External access, deployments and material scope decisions
+require authorization. Evaluate a separate AI asset inventory as a scope
+decision before adding functionality beyond the existing roster and model register.
+
+## Evidence and status
+
+Every item needs three kinds of evidence before it can be marked verified.
+
+1. Run relevant automated tests and cover the failure and retry paths.
+2. Walk the workflow in the local browser with the roles that use it. Record
+   manual and applicable Copilot results separately.
+3. Check a clean startup or release build and confirm persisted data and
+   completed actions survive a restart where applicable.
+
+For each check, record the version tested, the role or backend, and the result.
+Store links or exact test commands in this backlog. Prior PRs and reports
+establish a baseline. They do not establish coverage for the current build.
+Priority goes from P0 for the first workflow to P3 for deferred work.
+An access-gated item stays open until an authorized environment is available.
+
+## Current slice
+
+### SS-01 · P0 · Find the exact enrolled agent
+
+- **Outcome** — An authorized user can find the intended agent when display
+  names overlap and open its detail page.
+- **Acceptance** — Manual navigation and Copilot match the stable enrolled
+  identifier, present the display label and identifier, and link to the exact
+  authorized record. An unknown or inaccessible identifier cannot produce a
+  record or an action. Recover cleanly after a failed request.
+- **Manual coverage** — Verified. Outside agents and its detail page expose
+  the stable identifier even for an agent with no description.
+- **Copilot coverage** — Verified for exact enrolled-agent IDs. The browser
+  opened the matching scorecard when two agents had the same description.
+  A missing record, a read failure and a hidden route could not produce
+  actions. A new find request recovered after a simulated read failure.
+- **Evidence** — [Lookup and authorization tests](../tests/new/test_workspace_copilot.py).
+  The signed viewer browser session and saved agent records survived process
+  restart. The sample app also passed desktop and mobile lookup and focus
+  checks.
+
+### SS-02 · P0 · Pause or resume an enrolled agent
+
+- **Outcome** — A responder can pause the intended agent and resume its work
+  without changing a different record.
+- **Acceptance** — Show the exact enrolled identifier, current state and
+  proposed change before a write. Cancel leaves the record unchanged. Confirm
+  uses the existing validation, role checks and audit. A stale, denied or
+  failed request gives a clear result and cannot silently repeat the write.
+  The resulting state is visible on reload and after restart.
+- **Manual coverage** — Verified as a responder through Agent controls with
+  the native pause and resume endpoints.
+- **Copilot coverage** — Verified. A missing reason, cancellation and a
+  changed enrollment revision sent no write. The confirmed request used
+  the same native endpoint and exact principal as the manual path. A
+  simulated interrupted write required a fresh lookup before retry.
+- **Evidence** — [Native action and role tests](../tests/new/test_workspace_copilot.py).
+  The signed responder browser checked a native pause, a Copilot pause,
+  and a Copilot resume across fresh process starts. The Copilot path
+  requires the native audit receipt before showing a confirmed result.
+- **Remaining** — Bind the reviewed enrollment revision inside the native
+  write boundary to cover an agent replacement between the final browser
+  read and the mutation. Verify the concurrent replacement case.
+
+### SS-03 · P0 · Verify permissions through both entry points
+
+- **Outcome** — A person can see and act on exactly the records allowed by
+  their assigned role.
+- **Acceptance** — An administrator can manage the workspace, a responder can
+  act on agents, an approver can decide eligible requests and a viewer can
+  read the permitted pages without write actions. A restricted lookup or
+  action fails closed. A revoked permission applies even when a confirmation
+  panel is already open. Exercise failure handling and the backend-specific
+  emergency-stop permissions.
+- **Manual coverage** — Sign-in and role gates are implemented. Recheck the
+  four roles above and the auditor, operator and governance lead where their
+  permissions differ.
+- **Copilot coverage** — A signed viewer could read an allowed agent and
+  received 403 when calling native pause directly. Hiding Outside agents
+  denied both exact detail and Copilot lookup. A signed responder could
+  use the native and Copilot controls. The other workflow and role
+  comparisons remain open.
+- **Evidence** — [Roles guide](sign-in-roles.md) ·
+  [Copilot role and refusal tests](../tests/new/test_workspace_copilot.py).
+  Current local browser runs used synthetic registered viewer and
+  responder sessions for Agent controls, and administrator, approver,
+  viewer and responder sessions for Approvals.
+
+### SS-04 · P0 · Start and resume a testable local preview
+
+- **Outcome** — A user can open a working local app with sample agents and
+  requests and repeat the same workflow after restart.
+- **Acceptance** — A clean startup becomes ready and loads clearly
+  identified sample data. Saved records and completed
+  test actions remain visible after restart. Trial instructions identify the
+  roles and sample records needed for each path.
+- **Manual coverage** — Preview started and basic navigation was exercised.
+- **Copilot coverage** — Verified against the saved sample records after
+  restarting the preview.
+- **Evidence** — Both health endpoints returned 200 from a clean sample
+  startup. The preview loaded six demo agents and four approval requests.
+  Manual navigation, approval cancellation and responsive Settings worked.
+  Separate signed-role starts also preserved completed pause and resume
+  actions. The Cloud workspace keeps the sample app on loopback port 3000.
+
+## Try the local preview
+
+1. In the Cloud desktop browser, go to `http://127.0.0.1:3000/`.
+2. Open **Copilot** in the bottom right. Enter `resort-concierge` and select
+   **Find agent**. **Open agent** opens the same scorecard as Outside agents.
+3. Enter a reason and select **Pause agent**. First cancel the confirmation
+   to see the unchanged state. Confirm if you want to try the write on the
+   sample agent, then use **Resume agent** to restore it.
+
+The loopback preview uses synthetic data. The separate browser role check
+uses signed viewer and responder test sessions.
+
+## Core governance verification
+
+| Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
+| --- | --- | --- | --- | --- |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Guided enrollment, bulk review, connection kit and key lifecycle implemented. | Pending. Find the enrolled record and guide the user through the same validated steps. Preserve access key visibility rules. | [PR #29](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/29) · [Connect an agent](connect-an-agent.md). The PR verified the guided browser flow. Current role, restart and Copilot checks are pending. |
+| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Pending. Start with exact card navigation. Complete decisions through the existing authorization and an exact change confirmation. | Local Chromium distinguished same-title requests with different targets, confirmed one approval and one rejection, refused viewer and responder decisions, and preserved decisions and signed audit after restart. Opposing concurrent votes recorded one outcome and one matching audit decision. |
+| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). Current role-based browser and restart evidence is pending. |
+| **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
+| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
+| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
+| **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
+
+The manual approval dialog currently repeats the action title but leaves the
+exact target on the originating card. Repeat the request identifier and target
+inside the confirmation before expanding decision coverage in SS-06. Bind the
+exact pending card, actor, decision round and review state under the native vote
+guard before enabling Copilot approval decisions.
+For an audit-pending or interrupted reply, reconcile the existing decision
+receipt before allowing another submission.
+
+## Release, load and external verification
+
+| Item and priority | User outcome and acceptance | Coverage | Evidence and status |
+| --- | --- | --- | --- |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot latency under the same conditions is pending once its workflows are available. | Three prior hosted runs passed the gates. Earlier hardware and mixed runs showed misses, and 500 simultaneous arrivals reached page p95 of 4,987 ms in the documented release run. Target-hardware evidence is pending. [Round 4 targets](../handoff/codex-round-4.md) · [Load results](deploy-azure.md#local-load-check) · [Comparisons](mvw-performance.md) |
+| **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
+| **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
+| **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
+| **SS-16 · P2 · Verify live platform checks and incident delivery** | Verify discovery and setup in Entra Agent ID, Foundry, Copilot Studio, ServiceNow and Workday. Confirm the documented identity and credential modes and provider permission and response contracts. Verify Copilot Studio gate identity, bound decisions and timeout behavior. Confirm ServiceNow open, retry and resolve without duplicate incidents. | Mock provider tests exist. Track the actual provider workflow and panel coverage separately. | Access-gated. Requires authorized test projects, environments and vendor tenants. [Platform checks](platform-checks.md#limits) · [Copilot Studio gate](copilot-studio-gate.md#limits) · [ServiceNow incidents](servicenow-incidents.md#requests-and-verification) · [Agent connections](connect-an-agent.md#what-to-do-on-each-platform) |
+| **SS-17 · P3 · Verify live factory exports and runtime** | Deploy and verify the generated Azure and AWS artifacts and the Foundry version and skills flow in authorized test environments. Exercise real model calls, Brave Search and guarded TLS fetches where configured. Record permissions, connectivity, allowed retries and provider errors. | Local browser export and build are in SS-10. Track any applicable Copilot display and navigation separately. | Access-gated. [Factory verification gaps](agent-factory.md#what-was-not-tested) · [Runtime verification gaps](../runtime/README.md#what-was-not-tested-against-real-services) |
+| **SS-18 · P3 · Verify recorder devices and sustained load** | Prove consent and pause on authorized Windows and macOS test machines with native app detection, network failures, sleep and wake, restart and packaging. Re-run 2,000 recorders for one hour, reconcile scheduled polls and hand-overs, and report capacity refusals and successful delivery. | Local simulated recorder, privacy and failure tests exist. Copilot does not take part in recording. | Deferred. Earlier hour totals disagree with the configured poll cadence and the follow-up still showed capacity limits. [Load evidence](deploy-azure.md#local-load-check) · [Recorder verification gaps](../recorder/README.md#what-was-run-and-what-was-not) |
+| **SS-19 · P3 · Confirm the separate AI asset inventory scope** | Determine whether users need a separate cross-platform inventory beyond Outside agents and Models. If included, define records, permissions and workflows before implementation. | The existing roster and model register cover their documented records. Copilot requirements depend on the scope decision. | Scope decision pending. The [pre-goal README](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/blob/7f048df796391f6dcf1882ea0daa484ac248968f/README.md#status) listed a future AI asset inventory. |
+
+## First local verification pass
+
+On `codex/workflow-coverage` from `7f048df`, both Python postures used
+PostgreSQL 16 and each finished with 4,663 passed and 63 skipped. Ruff, the
+JavaScript syntax check and `git diff --check` passed. The focused check
+covering Copilot, narrow roles, served routes and the Agent controls page
+passed 278 tests. Chromium checked the six-agent preview, and separate
+signed-role fixtures exercised refusals, retries and process restarts.
+
+## Previous work carried forward
+
+Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
+Their remaining verification appears above. Review the original
+[Round 3 handoff](../handoff/codex-round-3.md),
+[Round 4 handoff](../handoff/codex-round-4.md), and
+[Round 5 handoff](../handoff/codex-round-5.md) for the original scope.

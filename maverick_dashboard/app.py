@@ -692,6 +692,9 @@ app.include_router(agent_watch_router)
 from .m365_copilot_api import router as m365_copilot_router  # noqa: E402
 
 app.include_router(m365_copilot_router)
+from .workspace_copilot import router as workspace_copilot_router  # noqa: E402
+
+app.include_router(workspace_copilot_router)
 from .directory_api import router as directory_router  # noqa: E402
 
 app.include_router(directory_router)

@@ -3,6 +3,8 @@
 Governance for AI agents that run on other platforms, an agent factory, and
 work discovery (Ekko).
 
+[Workflow backlog and verification](docs/backlog.md)
+
 ## Status
 
 Early. What works today:
@@ -45,15 +47,14 @@ Early. What works today:
   emergency stop). See [docs/sign-in-roles.md](docs/sign-in-roles.md).
 - **Emergency stop.** While it is on, an outside agent is told no before it
   acts, told to stop at its next heartbeat, and cannot start live work.
-- **Ekko work discovery, without its page.** The content-free desktop
-  recorder, its store and repeated-work discovery, and the server API for a
-  person's own consent and enrollment, sessions, importing an activity file,
-  suggestions, private plans and erasure (`/api/v1/ekko/`). Off until
-  `[ekko] enable` is set. The page, and recordings arriving from a person's
-  computer on their own, are not here yet.
-
-Not here yet: the agent factory, the AI asset inventory, and the Ekko page
-and its recorder hand-over.
+- **Dashboard Copilot.** Find an enrolled agent by exact ID and open its
+  scorecard. Responders with access to Agent controls can review and confirm
+  a pause or resume through the same controls used on that page.
+- **Agent factory.** Draft, test, review and release agents when the Second
+  Shift runtime is installed. [Agent factory guide](docs/agent-factory.md)
+- **Ekko work discovery.** The desktop recorder and Ekko page support
+  consent, enrollment, activity hand-over, suggestions, private plans and
+  erasure. Off until `[ekko] enable` is set. [Ekko guide](docs/ekko.md)
 
 Proven against a live PostgreSQL 16 server: the Postgres tests, the whole suite
 with the database connected, and the app itself (start, enroll, run report,
@@ -65,11 +66,10 @@ With PostgreSQL as the database, the app's own records (enrolled agents, the
 trust registry, signed-request replay checks, revocations, drift, platform
 checks, Copilot Studio gate tickets, Teams cards and links, reminders, owner
 notes, alert deliveries, ServiceNow incidents, sign-in roles and signed-out
-sessions) are rows in the `second_shift_records` table. Without it they are
-files in the data folder. Still run one instance of the app, on storage that
-persists: the settings saved from the Settings page, the signed audit log, the
-emergency-stop file, browser sessions and Ekko's stores stay in the data folder,
-and more than one instance has not been tested.
+sessions) are rows in the `second_shift_records` table. Browser sessions and
+Ekko stores also use PostgreSQL when it is configured. Keep one app replica
+and persist its data folder for file-backed records such as Settings and the
+signed audit log. [Azure deployment guide](docs/deploy-azure.md)
 
 ## Run
 

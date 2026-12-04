@@ -1,0 +1,110 @@
+"""Read the exact enrolled outside agent for the dashboard Copilot."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+
+from fastapi import APIRouter, HTTPException, Request, Response
+
+from maverick import agent_control_plane as control_plane
+from maverick import agent_trust, external_agents
+from maverick.config import config_source_errors, load_config, single_read
+from maverick.safety.secret_detector import redact
+
+from .auth import has_permission, require_page_permission
+from .identity_format import humanize
+from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+router = APIRouter(prefix="/api/v1/workspace-copilot", tags=["workspace-copilot"])
+_PRIVATE = {"Cache-Control": "private, no-store"}
+
+
+def _configured_as_revoked(config: dict, agent_id: str) -> bool:
+    """The native trust registry keeps a deployment's explicit revocation."""
+    configured = (config.get("agent_trust") or {}).get("agents") or []
+    return any(isinstance(entry, dict) and entry.get("revoked") is True
+               and (entry.get("id") or entry.get("origin") or "").strip() == agent_id
+               for entry in configured)
+
+
+def _controls(request: Request, agent_id: str, enrollment: dict) -> dict | None:
+    from .api import halt_status
+    from .app import page_visible
+
+    try:
+        if (not has_permission(request, "respond")
+                or not page_visible(request, "/agent-control-plane")
+                or not control_plane.enabled(strict=True)
+                or enrollment.get("contained")):
+            return None
+        trust_config = load_config()
+        agent = agent_trust.load_registry_strict(trust_config).get(agent_id)
+        if agent is None:
+            return None
+        principal = control_plane.EXTERNAL_PREFIX + agent_id
+        revocation = control_plane._revocations().get(principal)
+        if revocation is not None and revocation.protected:
+            return None
+        # The manual console also waits for a readable halt authority before
+        # enabling its agent controls.
+        halt_status(request)
+        paused = revocation is not None or agent.revoked
+        return {
+            "principal": principal,
+            "paused": paused,
+            "can_pause": not paused,
+            "can_resume": paused and not _configured_as_revoked(trust_config, agent_id),
+        }
+    except Exception:  # noqa: BLE001 -- uncertainty disables the optional actions
+        return None
+
+
+@router.get("/agent")
+def exact_agent(request: Request, response: Response) -> dict:
+    from .app import require_page_visible
+
+    with single_read(fresh=True):
+        require_page_permission(request, "/external-agents")
+        try:
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/external-agents")
+                return _lookup_agent(request, response)
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+
+
+def _lookup_agent(request: Request, response: Response) -> dict:
+    load_config()
+    if config_source_errors():
+        raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE)
+    if not external_agents.enabled():
+        raise HTTPException(404, "Outside agents is turned off.", headers=_PRIVATE)
+    values = request.query_params.getlist("agent_id")
+    if len(values) != 1 or not agent_trust.valid_agent_id(values[0]):
+        raise HTTPException(422, "Enter one exact agent ID from Outside agents.", headers=_PRIVATE)
+    agent_id = values[0]
+    try:
+        enrollment = external_agents._load_sidecar(strict=True).get(agent_id)
+    except (external_agents.ExternalAgentsDependencyError, OSError, ValueError) as exc:
+        raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE) from exc
+    if enrollment is None:
+        raise HTTPException(404, "No enrolled outside agent has that exact ID.", headers=_PRIVATE)
+
+    raw_description = enrollment.get("description") or ""
+    try:
+        description = redact(" ".join(raw_description.split()))[0][:500] if isinstance(raw_description, str) else ""
+    except Exception:  # noqa: BLE001 -- do not echo description text when it cannot be checked
+        description = ""
+    enrolled_at = enrollment.get("enrolled_at")
+    has_enrollment_time = type(enrolled_at) in {float, int} and 0 < enrolled_at < 253402300800
+    revision = sha256(f"{agent_id}:{enrolled_at if has_enrollment_time else 'legacy'}".encode()).hexdigest()
+    response.headers.update(_PRIVATE)
+    return {
+        "id": agent_id,
+        "revision": revision,
+        "label": humanize(agent_id) or agent_id,
+        "description": description,
+        "platform": external_agents.PLATFORMS.get(str(enrollment.get("platform")), "Custom / other runtime"),
+        "href": f"/external-agents/{agent_id}",
+        "control": _controls(request, agent_id, enrollment) if has_enrollment_time else None,
+    }

@@ -1,0 +1,36 @@
+<button type="button" class="mv-copilot__fab" id="workspace-copilot-launch"
+        aria-label="Copilot" aria-expanded="false" aria-controls="workspace-copilot-panel">
+  <svg aria-hidden="true"><use href="#i-chat"></use></svg>
+  <span class="mv-copilot__fab-label">Copilot</span>
+</button>
+<aside class="mv-copilot workspace-copilot__panel" id="workspace-copilot-panel"
+       aria-labelledby="workspace-copilot-title" hidden>
+  <div class="workspace-copilot__header">
+    <h2 id="workspace-copilot-title">Copilot</h2>
+    <button type="button" class="btn btn--ghost" id="workspace-copilot-close" aria-label="Close Copilot">Close</button>
+  </div>
+  <form id="workspace-copilot-find" autocomplete="off">
+    <label for="workspace-copilot-id">Agent ID</label>
+    <div class="workspace-copilot__find">
+      <input class="input" id="workspace-copilot-id" maxlength="64" required
+             spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
+      <button class="btn btn--primary" type="submit">Find agent</button>
+    </div>
+    <small class="muted" id="workspace-copilot-id-help">Use the ID shown in <a href="/external-agents">Outside agents</a>.</small>
+  </form>
+  <p class="workspace-copilot__status muted" id="workspace-copilot-status" role="status" hidden></p>
+  <section id="workspace-copilot-record" class="workspace-copilot__record" aria-labelledby="workspace-copilot-name" hidden>
+    <h3 id="workspace-copilot-name"></h3>
+    <p class="muted" id="workspace-copilot-identity"></p>
+    <p id="workspace-copilot-description"></p>
+    <p id="workspace-copilot-agent-state" hidden></p>
+    <a class="btn" id="workspace-copilot-open">Open agent</a>
+    <div id="workspace-copilot-controls" class="workspace-copilot__controls" hidden>
+      <label id="workspace-copilot-reason-label" for="workspace-copilot-reason" hidden>Reason for pausing
+        <input class="input" id="workspace-copilot-reason" maxlength="500">
+      </label>
+      <button type="button" class="btn btn--primary" id="workspace-copilot-pause" hidden>Pause agent</button>
+      <button type="button" class="btn btn--primary" id="workspace-copilot-resume" hidden>Resume agent</button>
+    </div>
+  </section>
+</aside>

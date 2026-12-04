@@ -540,8 +540,9 @@ about what an agent did.
   and `<region>.agent.workday.com`. A resource reachable only through a
   private endpoint is refused unless you have allowed private addresses for
   fetches.
-- **Client secrets only.** Certificates and managed identities are not
-  supported for sign-in. (The Workday check also needs a refresh token.)
+- **Sign-in methods.** Entra Agent ID and Foundry can use the Second Shift
+  user-assigned identity in Azure Container Apps. Other checks use client
+  secrets, and Workday also needs a refresh token. See [Credentials](#credentials).
 - **ServiceNow and Workday have not been run against a live instance or
   tenant either.** Both follow the vendors' published pages (listed below),
   and both have points the pages leave open; each section above says which

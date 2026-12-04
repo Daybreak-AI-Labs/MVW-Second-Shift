@@ -98,7 +98,12 @@
       </div>
     </form>
   </dialog>
+  {% set _can_use_copilot = can_open_page is defined and can_open_page('/external-agents') %}
+  {% if _can_use_copilot %}{% include "_workspace_copilot.html" %}{% endif %}
   <script src="{{ asset('second-shift-ui.js') }}"></script>
+  {% if _can_use_copilot %}
+  <script defer src="{{ asset('second-shift-workspace-copilot.js') }}"></script>
+  {% endif %}
   {% if _session %}<script src="{{ asset('second-shift-session.js') }}" defer></script>{% endif %}
   {% block scripts_extra %}{% endblock %}
 </body>
