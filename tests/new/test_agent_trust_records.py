@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from maverick import agent_trust, record_documents
+from maverick import agent_trust, external_agents, record_documents
 from tests.new.conftest import saved_records
 
 
@@ -46,6 +46,60 @@ def test_with_postgres_an_unreadable_trust_record_is_refused(records_in_postgres
         agent_trust.load_registry_strict()
     with pytest.raises(agent_trust.AgentTrustError):
         agent_trust.put_agent(_entry())
+
+
+def test_postgres_roster_reads_both_records_together_each_time(records_in_postgres, monkeypatch):
+    import psycopg
+
+    agent_trust.put_agent(_entry())
+    sidecar = record_documents.at(external_agents.registry_path())
+    sidecar.write_text(json.dumps({"vega": {"owner": "Before", "platform": "custom"}}))
+    tracked = (agent_trust.managed_path(), sidecar.path)
+    reads = []
+    read_texts = record_documents.read_texts
+    read_text = record_documents.RecordDocument.read_text
+
+    def batch(*paths):
+        if any(path in tracked for path in paths):
+            reads.append(tuple(paths))
+        return read_texts(*paths)
+
+    def single(document):
+        if document.path in tracked:
+            reads.append((document.path,))
+        return read_text(document)
+
+    monkeypatch.setattr(record_documents, "read_texts", batch)
+    monkeypatch.setattr(record_documents.RecordDocument, "read_text", single)
+
+    first, = external_agents.roster()
+    assert (first["owner"], first["active"]) == ("Before", True)
+    assert len(reads) == 1 and set(reads[0]) == set(tracked)
+
+    with psycopg.connect(records_in_postgres) as connection:
+        connection.execute("UPDATE second_shift_records SET body = %s WHERE key = 'agent_trust.json'",
+                           (json.dumps([{**_entry(), "revoked": True}]),))
+        connection.execute("UPDATE second_shift_records SET body = %s WHERE key = 'external_agents.json'",
+                           (json.dumps({"vega": {"owner": "After", "platform": "custom"}}),))
+
+    second, = external_agents.roster()
+    assert (second["owner"], second["active"]) == ("After", False)
+    assert len(reads) == 2 and set(reads[1]) == set(tracked)
+
+
+@pytest.mark.parametrize("record", ["agent_trust.json", "external_agents.json"])
+def test_postgres_roster_refuses_invalid_saved_record(records_in_postgres, record):
+    import psycopg
+
+    agent_trust.put_agent(_entry())
+    record_documents.at(external_agents.registry_path()).write_text(json.dumps({"vega": {}}))
+    with psycopg.connect(records_in_postgres) as connection:
+        connection.execute("UPDATE second_shift_records SET body = %s WHERE key = %s", ("{not json", record))
+
+    exception = (agent_trust.AgentTrustError if record == "agent_trust.json"
+                 else external_agents.ExternalAgentsDependencyError)
+    with pytest.raises(exception):
+        external_agents.roster()
 
 
 def _issuance(number):

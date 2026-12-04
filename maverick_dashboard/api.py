@@ -941,14 +941,15 @@ async def trust_agent_revoke(request: Request, agent_id: str, payload: TrustRevo
 
 
 @router.get("/external-agents")
-async def external_agents_list(request: Request) -> dict:
+def external_agents_list(request: Request) -> dict:
     """The bring-your-own-agent roster: platform provenance, ownership,
     ceilings, lifecycle, reported spend, and which credential surfaces each
     agent holds (never token values)."""
     require_page_permission(request, "/external-agents")
     from maverick import external_agents as xa
 
-    return {"enabled": xa.enabled(), "status": xa.status(), "agents": xa.roster()}
+    agents = xa.roster()
+    return {"enabled": xa.enabled(), "status": xa.status(rows=agents), "agents": agents}
 
 
 def _check_external_discovery(payload: ExternalAgentIn, sidecar: dict[str, dict]) -> None:
@@ -1277,18 +1278,14 @@ async def external_agent_unenroll(request: Request, agent_id: str) -> None:
 
 @router.get("/approvals")
 def list_approvals(request: Request, response: Response) -> dict:
-    """Actions waiting for a person's decision.
-
-    The queue has no per-user owner, so listing it requires the ``approve``
-    permission: the same gate as approving and rejecting.
-    """
+    """List waiting requests the caller has permission to read."""
     require_permission(request, "approve")
     response.headers["Cache-Control"] = "private, no-store"
     w = _world()
-    from .content_access import can_read_approval
+    from .content_access import readable_approvals
 
     rows = list(w.pending_approvals())
-    readable = [a for a in rows if can_read_approval(request, a, w)]
+    readable = readable_approvals(request, rows, w)
     return {"approvals": [_approval_api_row(a) for a in readable],
             "private_count": len(rows) - len(readable)}
 
@@ -1299,9 +1296,9 @@ def approvals_waiting_count(request: Request, response: Response) -> dict:
     require_permission(request, "approve")
     response.headers["Cache-Control"] = "private, no-store"
     w = _world()
-    from .content_access import can_read_approval
+    from .content_access import readable_approvals
 
-    return {"waiting": sum(1 for a in w.pending_approvals() if can_read_approval(request, a, w))}
+    return {"waiting": len(readable_approvals(request, w.pending_approvals(), w))}
 
 
 def _approval_api_row(approval) -> dict:

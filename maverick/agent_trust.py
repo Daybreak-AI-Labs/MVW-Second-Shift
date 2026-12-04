@@ -57,6 +57,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -608,6 +609,15 @@ def load_registry(
     Operator roster callers pass ``strict=True`` so an authority outage cannot
     masquerade as a healthy deployment with zero external agents.
     """
+    return _registry(cfg, strict=strict, read_managed=_load_managed)
+
+
+def registry_from_managed_record(text: str | None) -> dict[str, TrustedAgent]:
+    """Resolve current trust for a roster using its saved record snapshot."""
+    return _registry(None, strict=True, read_managed=lambda: _decode_managed(text))
+
+
+def _registry(cfg: dict | None, *, strict: bool, read_managed: Callable[[], list[dict]]) -> dict[str, TrustedAgent]:
     cfg = _registry_config(cfg, strict=strict)
     if cfg is None:
         return {}
@@ -630,7 +640,7 @@ def load_registry(
     # managed entries add to / override the hand-edited config ones, so
     # `maverick trust` add/rotate/revoke take effect without editing TOML.
     try:
-        managed = _load_managed()
+        managed = read_managed()
         staged = {item["id"] for item in managed if _enrollment_is_pending(item)}
     except AgentTrustError as e:
         # The overlay may contain a revocation or stricter replacement for a
@@ -685,8 +695,6 @@ def managed_path():
 
 
 def _load_managed() -> list[dict]:
-    import json
-
     from .file_lock import ensure_private_directory, ensure_private_file
     from .paths import maverick_home
     from .record_documents import at, using_postgres
@@ -700,30 +708,39 @@ def _load_managed() -> list[dict]:
                 return []
             ensure_private_file(p)
         raw = at(p).read_text()
-        if raw is None:
-            return []
-        if len(raw) > _MAX_MANAGED_SIZE:
-            raise AgentTrustError("managed registry exceeds the size limit")
+    except AgentTrustError:
+        raise
+    except (OSError, UnicodeError, ValueError) as e:
+        raise AgentTrustError("managed registry is unreadable or invalid") from e
+    return _decode_managed(raw)
 
-        def _reject_constant(value: str):
-            raise ValueError(f"non-finite number {value!r}")
 
-        def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-            out: dict[str, object] = {}
-            for key, value in pairs:
-                if key in out:
-                    raise ValueError(f"duplicate key {key!r}")
-                out[key] = value
-            return out
+def _decode_managed(raw: str | None) -> list[dict]:
+    import json
 
+    if raw is None:
+        return []
+    if len(raw) > _MAX_MANAGED_SIZE:
+        raise AgentTrustError("managed registry exceeds the size limit")
+
+    def _reject_constant(value: str):
+        raise ValueError(f"non-finite number {value!r}")
+
+    def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"duplicate key {key!r}")
+            out[key] = value
+        return out
+
+    try:
         data = json.loads(
             raw,
             parse_constant=_reject_constant,
             object_pairs_hook=_object,
         )
-    except AgentTrustError:
-        raise
-    except (OSError, UnicodeError, ValueError) as e:
+    except (UnicodeError, ValueError) as e:
         raise AgentTrustError("managed registry is unreadable or invalid") from e
     if not isinstance(data, list):
         raise AgentTrustError("managed registry root must be a list")

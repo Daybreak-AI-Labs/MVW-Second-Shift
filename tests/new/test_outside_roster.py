@@ -87,6 +87,24 @@ def test_enrolled_without_calls_is_added(home):
     assert _level("quiet") == "added"
 
 
+def test_roster_api_counts_the_same_snapshot_it_returns(client, monkeypatch):
+    _add("quiet")
+    original = xa.roster
+    reads = []
+
+    def read_once():
+        reads.append(True)
+        return original() if len(reads) == 1 else []
+
+    monkeypatch.setattr(xa, "roster", read_once)
+    response = client.get("/api/v1/external-agents")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"]["enrolled"] == len(body["agents"]) == 1
+    assert [row["id"] for row in body["agents"]] == ["quiet"]
+    assert len(reads) == 1
+
+
 def test_enrolled_with_a_screening_call_is_connected(home):
     _add("caller")
     xa.note_seen("caller", kind="screen")

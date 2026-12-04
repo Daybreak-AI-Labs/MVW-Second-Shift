@@ -373,6 +373,38 @@ def test_who_may_see_and_count_the_requests_that_wait(person, signed_in, agent):
         assert "approvals" not in listed.text and "waiting" not in counted.text
 
 
+def test_approval_list_and_count_check_the_common_role_once_per_request(world, signed_in, monkeypatch):
+    from maverick_dashboard import auth
+
+    visible = {world.create_approval(f"external:helpdesk:review_{index}", provenance="external_agents",
+                                     requested_by="agent:helpdesk") for index in range(5)}
+    visible.add(world.create_approval("Own review", requested_by="user:approver"))
+    world.create_approval("Private review", requested_by="user:operator")
+    client = signed_in("approver")
+    approve_checks = []
+    actual = auth.has_permission
+
+    def track(request, permission, **kwargs):
+        if permission == "approve":
+            approve_checks.append(request.url.path)
+        return actual(request, permission, **kwargs)
+
+    monkeypatch.setattr(auth, "has_permission", track)
+    path = "/api/v1/approvals"
+    listed = client.get(path)
+    assert listed.status_code == 200, listed.text
+    assert {row["id"] for row in listed.json()["approvals"]} == visible
+    assert listed.json()["private_count"] == 1
+    # The route gate, the shared governance check and the other person's private card.
+    assert approve_checks == [path] * 3
+    approve_checks.clear()
+    count_path = f"{path}/waiting-count"
+    counted = client.get(count_path)
+    assert counted.status_code == 200, counted.text
+    assert counted.json() == {"waiting": len(visible)}
+    assert approve_checks == [count_path] * 3
+
+
 @pytest.mark.parametrize("person", EVERYONE)
 def test_who_may_approve(person, signed_in, agent):
     parked = _park(agent)
@@ -524,7 +556,19 @@ def test_a_responder_is_not_someone_else_who_could_approve(world, signed_in, mon
     shared, binding = _own_high_risk_request(world, "approver")
     state = approver.get(f"/api/v1/approvals/{shared}/state").json()
     assert state["self_approval_counts"] is False and state["own_request_note"]
-    page = approver.get("/approvals").text
+    from maverick_dashboard import approval_decisions
+
+    checks = []
+    actual = approval_decisions.other_eligible_approvers
+
+    def track(world, approval, requester):
+        checks.append(approval.id)
+        return actual(world, approval, requester)
+
+    with monkeypatch.context() as render:
+        render.setattr(approval_decisions, "other_eligible_approvers", track)
+        page = approver.get("/approvals").text
+    assert checks == [shared]
     assert state["own_request_note"] in page  # the page says why its Approve button is off
     refused = approver.post(f"/api/v1/approvals/{shared}/approve", json={"acknowledged": True}, headers=binding)
     assert refused.status_code == 403 and world.get_approval(shared).status == "pending"

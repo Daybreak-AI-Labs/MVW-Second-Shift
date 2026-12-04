@@ -264,15 +264,7 @@ def _load_sidecar(*, strict: bool = False) -> dict[str, dict]:
     from .record_documents import at
 
     try:
-        text = at(registry_path()).read_text()
-        if text is None:
-            return {}
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise ValueError("sidecar root must be an object")
-        if strict and any(not isinstance(value, dict) for value in data.values()):
-            raise ValueError("sidecar contains a non-object enrollment")
-        return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        return _decode_sidecar(at(registry_path()).read_text(), strict=strict)
     except (OSError, UnicodeError, ValueError) as e:
         # Metadata loss must not widen trust (identity still gates), but it
         # must not pass silently either -- the spend meters live here.
@@ -283,6 +275,17 @@ def _load_sidecar(*, strict: bool = False) -> dict[str, dict]:
         log.warning("external_agents: sidecar unreadable (%s); treating as "
                     "empty", e)
         return {}
+
+
+def _decode_sidecar(text: str | None, *, strict: bool) -> dict[str, dict]:
+    if text is None:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("sidecar root must be an object")
+    if strict and any(not isinstance(value, dict) for value in data.values()):
+        raise ValueError("sidecar contains a non-object enrollment")
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
 
 
 def _save_sidecar(entries: dict[str, dict]) -> None:
@@ -3858,6 +3861,18 @@ def _audit_execution(agent_id: str, connector: str, op: str, outcome: str,
                 **extra)
 
 
+def _read_postgres_roster() -> tuple[dict, dict[str, dict]]:
+    from .agent_trust import managed_path, registry_from_managed_record
+    from .record_documents import read_texts
+
+    try:
+        trust_text, sidecar_text = read_texts(managed_path(), registry_path())
+        sidecar = _decode_sidecar(sidecar_text, strict=True)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ExternalAgentsDependencyError("external-agent enrollment authority is unavailable") from exc
+    return registry_from_managed_record(trust_text), sidecar
+
+
 def roster(*, registry: dict[str, Any] | None = None,
            strict: bool = True, now: float | None = None) -> list[dict]:
     """Enrolled agents joined across the trust plane and the sidecar (never
@@ -3869,12 +3884,17 @@ def roster(*, registry: dict[str, Any] | None = None,
     """
     from .agent_trust import load_registry
     from .config import get_external_agents
+    from .record_documents import using_postgres
 
     legacy_allowed = get_external_agents()["allow_legacy_signatures"]
-    registry = load_registry(strict=strict) if registry is None else registry
+    if registry is None and strict and using_postgres():
+        registry, sidecar = _read_postgres_roster()
+    else:
+        registry = load_registry(strict=strict) if registry is None else registry
+        sidecar = _load_sidecar(strict=strict)
     moment = time.time() if now is None else now
     out = []
-    for agent_id, meta in sorted(_load_sidecar(strict=strict).items()):
+    for agent_id, meta in sorted(sidecar.items()):
         agent = registry.get(agent_id)
         if agent is None and meta.get("reviewed_discovery") is True:
             continue

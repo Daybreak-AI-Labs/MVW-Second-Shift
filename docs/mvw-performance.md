@@ -393,3 +393,64 @@ seconds. Screening, approval polling and heartbeat p95 rose in that burst.
 The single Teams sample per run cannot establish a percentile.
 [100-person comparison](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45590301770/job/139122590551) ·
 [500-person comparison](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45590301770/job/139122590124)
+
+### Shared-workspace PostgreSQL diagnostics
+
+The stock release benchmark checks that Docker enforces separate limits.
+It refused to run in the Cloud workspace, where the app, PostgreSQL and
+the load generator share a four-CPU and 16 GiB limit on an Intel Xeon
+Platinum 8573C. The diagnostic reused the same HTTP workload, 20,000
+synthetic accounts, four app workers, pool size eight and PostgreSQL 16 on
+loopback. The Round 4 release gates still need verification with the
+deployment resource limits in effect.
+
+On `a708205`, a 100-arrival phase trace with 25 enrolled agents measured
+884 ms median in the page queue, 330 ms median from admission through
+response start, and 0.42 ms median for response delivery. Queue p95 was
+1,810 ms and delivery p95 was 7.8 ms. The p95 share of server time spent
+delivering responses was below one percent. This pass reduced work inside
+the existing admission limit.
+
+Home and Outside agents read the PostgreSQL trust registry and roster in
+one statement. The roster API counts the same records it returns. Approval
+cards reuse the caller's own-request policy result for the explanation
+and progress text. Approval list and count endpoints use the existing
+batch permission check for governance records and individual checks for
+private approvals.
+
+| Shared-workspace workload | Baseline | With fewer repeated reads |
+| --- | ---: | ---: |
+| Slowest serial page or agent call | 132 ms | 146 ms |
+| Slowest serial Teams decision | 276 ms | 341 ms |
+| 100 simultaneous arrivals, slowest page p95 | 2,224 ms | 2,135 ms |
+| 100 simultaneous arrivals, pages under two seconds | 89 / 100 | 93 / 100 |
+| 500 active people and 100 agents, slowest page p95 | 154 ms | 133 ms |
+| 500 active people and 100 agents, pages under one second | 2,000 / 2,000 | 2,000 / 2,000 |
+| 500 simultaneous arrivals, slowest page p95 | 7,570 ms | 7,329 ms |
+| 500 simultaneous arrivals, pages under two seconds | 112 / 500 | 127 / 500 |
+
+Both runs completed every page and Teams request in the table. Each run
+used four serial samples per operation. In the separate 100-agent gateway
+burst, the baseline recorded 12 capacity errors and the candidate recorded
+14 after retries. The 100-arrival and serial Teams checks still missed
+their limits in the shared workspace.
+
+In a separate 500-arrival mixed burst with 25 live agents, the slowest page
+p95 went from 10,629 to 10,034 ms. Pages under two seconds went from 43 to
+30 out of 500. Both runs completed all 25 live agent workflows and the
+single Teams decision with zero request failures.
+
+A separate 100-arrival probe held the software revision and 25-agent
+fixture constant. With eight render slots per worker, 83 pages finished
+under two seconds and the highest page p95 was 2,286 ms. With four slots,
+100 pages finished under two seconds and the highest page p95 was
+1,692 ms. The four workers handled 5, 22, 28 and 45 requests in the first
+run and 11, 21, 32 and 36 in the second.
+
+At 500 simultaneous arrivals with 25 live agents, the four-slot trial
+lowered render p95 from 960 to 528 ms and raised the slowest page p95 from
+10,404 to 11,198 ms. The number of pages finishing under two seconds fell
+from 53 to 42. Both runs completed all live workflows. The busiest worker
+handled 213 requests with eight slots and 233 with four. The four-slot
+setting remains experimental. Check per-worker readiness and compare fresh
+connections with keepalive reuse before changing admission.

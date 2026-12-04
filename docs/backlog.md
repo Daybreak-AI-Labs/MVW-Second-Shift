@@ -185,7 +185,7 @@ still require separate reconciliation. [Trust staging tests](../tests/new/test_d
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot latency under the same conditions is pending once its workflows are available. | Three prior hosted runs passed the gates. Earlier hardware and mixed runs showed misses, and 500 simultaneous arrivals reached page p95 of 4,987 ms in the documented release run. Target-hardware evidence is pending. [Round 4 targets](../handoff/codex-round-4.md) · [Load results](deploy-azure.md#local-load-check) · [Comparisons](mvw-performance.md) |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The latest shared-workspace PostgreSQL comparison reduced the 100-arrival p95 to 2.14 s, with 93/100 pages under two seconds. Verify the release gates with separate resource caps. Repeat the render slot and worker distribution checks and profile serial Teams audit delivery. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Latest comparison](mvw-performance.md#shared-workspace-postgresql-diagnostics) |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -342,7 +342,7 @@ and two same-name discoveries. An offline-built and installed wheel passed
 the same Chromium recovery through restart. The TypeScript kit also built
 offline and passed all seven mock-server tests.
 
-SS-12 remains the next performance pass. A local check showed that the
+An initial SS-12 diagnostic showed that the
 eight-page render limit also holds slots while a page waits to finish
 sending. In a single-worker SQLite burst of 24 signed requests, queue, render,
 and delivery p95 were 186, 133 and 4 ms. A controlled 100 ms delivery delay
@@ -350,6 +350,37 @@ raised queue p95 to 312 ms. Measure the same phases under PostgreSQL load.
 The latest documented 100-arrival mixed run reached
 1.90 s p95. A separate 500-arrival mixed run reached 6.14 s p95.
 [Mixed workload results](mvw-performance.md#simultaneous-arrivals-after-reducing-request-overhead).
+
+## Ninth local verification pass
+
+The full default and secure-default suites each passed 4,814 tests with
+63 skipped using PostgreSQL 16. Ruff and `git diff --check` passed.
+
+PostgreSQL roster rows and summary counts now come from one read of the
+trust and enrollment records. Approval cards share the caller's policy
+answer for the approval button and the progress explanation. The API
+checks access to the governance queue once and applies the existing
+private access rule to each private approval. The focused tests verified
+that a later request sees committed roster changes, invalid records fail
+closed, and different callers see their own approval scope.
+
+Signed Chromium with PostgreSQL row security verified active and revoked
+agents, exact Copilot links, viewer refusals and a private request visible
+only to its owner. A native decision survived restart, and the next
+request saw a visibility change from a separate PostgreSQL process. An
+offline-installed wheel passed both health checks on two clean starts.
+The same roster, run, spend and pending approval survived, and retrying
+the signed decision returned the same receipt with one audit entry.
+
+The shared-workspace load comparison measured serial, steady, simultaneous
+and mixed traffic. The steady workload reached page p95 of 133 ms with all
+2,000 pages under one second. The 100-arrival burst still missed its
+threshold, and serial Teams decisions exceeded 200 ms. The diagnostic
+also showed uneven worker distribution. Four slots improved the 100-arrival
+sample and raised the 500-arrival mixed tail. Compare fresh connections
+and keepalive reuse once all four workers are ready before choosing a
+production change.
+[Workload comparison and phase timings](mvw-performance.md#shared-workspace-postgresql-diagnostics).
 
 ## Previous work carried forward
 

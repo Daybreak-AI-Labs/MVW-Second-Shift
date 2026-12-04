@@ -2041,25 +2041,28 @@ def _approval_source(provenance: str | None) -> str | None:
     return None
 
 
-def _approval_viewer_context(request: Request | None, approvals: list) -> dict:
-    """Who is looking at the queue, so a card can say "your own request", and
-    -- when the enforced rules keep that person from approving it -- why."""
+def _approval_viewer_context(request: Request | None, approvals: list, world) -> dict:
+    """Prepare the viewer's notes and progress from the same policy answers."""
     if request is None:
-        return {"approval_viewer": "", "own_request_notes": {}}
+        return {"approval_viewer": "", "own_request_notes": {}, "approval_progress": {}}
     from .api import _supervisor
     from .approval_decisions import own_request_note
 
     viewer = _supervisor(request)
-    world = _world()
+    world = _world() if world is None else world
     notes = {}
     for approval in approvals:
         note = own_request_note(world, approval, viewer)
         if note:
             notes[approval.id] = note
-    return {"approval_viewer": viewer, "own_request_notes": notes}
+    return {
+        "approval_viewer": viewer,
+        "own_request_notes": notes,
+        "approval_progress": _approval_progress(approvals, request, world, viewer, notes),
+    }
 
 
-def _approval_progress(approvals: list, request: Request) -> dict:
+def _approval_progress(approvals: list, request: Request, world, who: str, own_request_notes: dict) -> dict:
     """Each pending card's approval progress, in the words the card shows.
 
     The same facts ``GET /api/v1/approvals/{id}/state`` returns, rendered with
@@ -2070,13 +2073,8 @@ def _approval_progress(approvals: list, request: Request) -> dict:
     """
     if not has_permission(request, "approve"):
         return {}
-    from maverick.safety.dual_control import allow_self_approval, distinct_people, includes_person
+    from maverick.safety.dual_control import distinct_people, includes_person
 
-    from .api import _supervisor
-    from .approval_decisions import own_request_note
-
-    who = _supervisor(request)
-    world = _world()
     try:
         signoffs = world.pending_approval_signoffs([approval.id for approval in approvals])
     except Exception:  # noqa: BLE001 - the card keeps its server-side checks
@@ -2092,15 +2090,9 @@ def _approval_progress(approvals: list, request: Request) -> dict:
         recorded = includes_person(approvers, who)
         if recorded:
             words.append("Your approval is recorded.")
-        elif approval.requested_by and approval.requested_by == who:
-            # The words follow what is enforced: one approver may be the person
-            # who asked; under two-person approval their vote may not count.
-            # When another approver must decide, the card already says why.
-            if own_request_note(world, approval, who):
-                pass
-            elif required > 1 and not allow_self_approval():
-                words.append("You asked for this, so other people must approve it.")
-            elif required <= 1:
+        elif approval.requested_by and approval.requested_by == who and approval.id not in own_request_notes:
+            # The card already explains when someone else must approve it.
+            if required <= 1:
                 words.append("You asked for this, so approving it approves your own request.")
             else:
                 words.append("You asked for this; your approval counts as one of them.")
@@ -2112,7 +2104,7 @@ from maverick.safety.secret_detector import reuse_display_scans  # noqa: E402
 
 
 @reuse_display_scans
-def _approval_queue_context(approvals: list, request: Request | None = None) -> dict:
+def _approval_queue_context(approvals: list, request: Request | None = None, *, world=None) -> dict:
     """Build the exact-operation review context shared by approval surfaces."""
 
     from maverick.approval_cards import ApprovalCardError, decode_approval_detail
@@ -2178,8 +2170,7 @@ def _approval_queue_context(approvals: list, request: Request | None = None) -> 
         "approval_actions": approval_actions,
         "approval_scopes": approval_scopes,
         "assessment_ids": assessment_ids,
-        "approval_progress": _approval_progress(approvals, request) if request is not None else {},
-        **_approval_viewer_context(request, approvals),
+        **_approval_viewer_context(request, approvals, world),
     }
 
 
@@ -2203,7 +2194,7 @@ def approvals_page(request: Request) -> HTMLResponse:
         {
             "approvals": approvals,
             "private_count": len(pending) - len(approvals),
-            **_approval_queue_context(approvals, request),
+            **_approval_queue_context(approvals, request, world=world),
         },
         headers={"Cache-Control": "private, no-store"},
     )
