@@ -28,7 +28,8 @@ agents Second Shift found there, or enter its details manually. Choosing a
 discovery fills in its name and the platform record, plus the description and
 owner address when the platform supplies them. Review those details, choose a
 starter rule set or set your own limits, then check the owner and department.
-Nothing is enrolled until you confirm with **Add agent**.
+Review the agent ID and selected approval threshold before confirming with
+**Add agent**.
 
 For Foundry, Second Shift uses the latest agent version's description and
 reads the optional owner email from a metadata entry named `owner_email`.
@@ -60,8 +61,14 @@ approval for this action, open the linked request and have an eligible
 approver decide it. Return to the same tab to check the decision, then review
 the agent ID, the connection type and the effect on the old key before
 confirming. Refreshing the page checks the request without issuing a key.
-If the reply is interrupted, check the same approval. An approval that has
-already issued a key requires a new reviewed rotation for a replacement.
+
+If issuance is interrupted, select **Check key result** in the same tab to
+look up that issuance and finish recording its audit entry. A committed
+rotation replaces the old key at once. Second Shift displays the new key
+once, in the original response after its audit entry is confirmed. If that
+response was lost or the audit was pending, complete the audit and confirm
+a new rotation for a replacement.
+
 Request a fresh approval for a key request opened before this version, so
 the decision identifies the current enrollment.
 

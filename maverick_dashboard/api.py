@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 from . import step_up
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
-from .api_schemas import ExternalAgentIn, ExternalCredentialIn, HaltIn, TrustRevokeIn
+from .api_schemas import ExternalAgentIn, ExternalCredentialIn, ExternalCredentialRecoveryIn, HaltIn, TrustRevokeIn
 from .approval_decisions import (
     _audit_approval_decision,
     _record_vote_or_raise,
@@ -1083,8 +1083,8 @@ def external_agent_credential_approval(request: Request, agent_id: str) -> JSONR
 
 @router.post("/external-agents/{agent_id}/credentials")
 async def external_agent_mint(
-    request: Request, agent_id: str, payload: ExternalCredentialIn, response: Response,
-) -> dict:
+    request: Request, agent_id: str, payload: ExternalCredentialIn,
+) -> JSONResponse:
     """Mint or rotate one per-surface bearer (admin). The token appears in
     THIS response only — it is stored for verification, never for reading.
     With ``[external_agents] mint_approval`` on, the first call parks a
@@ -1094,8 +1094,9 @@ async def external_agent_mint(
 
     mint_authority = _credential_mint_authority(request, agent_id, payload.surface)
     try:
-        token = await run_in_threadpool(
-            xa.mint_token, agent_id, payload.surface,
+        issuance = await run_in_threadpool(
+            xa.issue_credential, agent_id, payload.surface,
+            issuance_id=payload.issuance_id,
             mint_approval_id=payload.approval_id,
             mint_authority=mint_authority,
         )
@@ -1105,15 +1106,54 @@ async def external_agent_mint(
             content={"detail": str(e), "status": "approval_required", "approval_id": e.approval_id},
             headers=_CREDENTIAL_PRIVATE,
         )
-    except xa.MintApprovalStale as exc:
+    except xa.CredentialIssuanceNotFound as exc:
+        raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+    except (xa.MintApprovalStale, xa.CredentialIssuanceConflict) as exc:
         raise HTTPException(409, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
     except xa.ExternalAgentsDependencyError as exc:
         raise HTTPException(503, "The access key request could not be completed. Check its status before trying again.",
                             headers=_CREDENTIAL_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=400, detail=str(e), headers=_CREDENTIAL_PRIVATE) from e
-    response.headers.update(_CREDENTIAL_PRIVATE)
-    return {"ok": True, "id": agent_id, "surface": payload.surface, "token": token}
+    return _credential_issuance_response(agent_id, payload.surface, issuance)
+
+
+def _credential_issuance_response(agent_id: str, surface: str, issuance) -> JSONResponse:
+    payload = {"id": agent_id, "surface": surface, "issuance_id": issuance.issuance_id}
+    if issuance.token is not None:
+        payload.update(ok=True, token=issuance.token)
+    else:
+        payload["status"] = "issued" if issuance.audit_delivered else "audit_pending"
+    return JSONResponse(payload, status_code=200 if issuance.audit_delivered else 202,
+                        headers=_CREDENTIAL_PRIVATE)
+
+
+@router.post("/external-agents/{agent_id}/credentials/recover")
+def external_agent_credential_recover(
+    request: Request, agent_id: str, payload: ExternalCredentialRecoveryIn,
+) -> JSONResponse:
+    """Finish the audit of the administrator's exact credential issuance."""
+    from maverick import external_agents as xa
+    from maverick.config import single_read
+
+    from .app import _require_same_origin
+
+    _require_same_origin(request)
+    with single_read(fresh=True):
+        mint_authority = _credential_mint_authority(request, agent_id, payload.surface)
+        try:
+            issuance = xa.recover_credential_issuance(
+                agent_id, payload.surface, payload.issuance_id, mint_authority=mint_authority,
+            )
+        except xa.CredentialIssuanceNotFound as exc:
+            raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.ExternalAgentsDependencyError as exc:
+            raise HTTPException(503, "The access key result could not be checked. Try again.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.ExternalAgentsError as exc:
+            raise HTTPException(404, "No matching access key result was found.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+    return _credential_issuance_response(agent_id, payload.surface, issuance)
 
 
 @router.delete("/external-agents/{agent_id}", status_code=204)
@@ -1123,14 +1163,14 @@ async def external_agent_unenroll(request: Request, agent_id: str) -> None:
     Prefer revoking (POST /trust/agents/{id}/revoke) to keep the entry."""
     require_permission(request, "admin")
     from maverick import external_agents as xa
-    from maverick.agent_trust import ChangeNotRecorded, RevokedAgentRemovalRefused
+    from maverick.agent_trust import ChangeNotRecorded, CredentialIssuancePending, RevokedAgentRemovalRefused
     from maverick.audit import AuditRefused
 
     from .trust_page_api import _UNRECORDED, _UNSAVED, _actor
 
     try:
         removed = xa.unenroll(agent_id, actor=_actor(request))
-    except RevokedAgentRemovalRefused as e:
+    except (RevokedAgentRemovalRefused, CredentialIssuancePending) as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except (AuditRefused, ChangeNotRecorded) as e:
         raise HTTPException(status_code=503, detail=_UNRECORDED) from e

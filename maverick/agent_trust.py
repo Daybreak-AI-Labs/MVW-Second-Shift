@@ -73,6 +73,14 @@ _PUBKEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _RISK_LEVELS = ("low", "medium", "high")
 _DIRECTIONS = frozenset({"inbound", "outbound", "both"})
 _MAX_AGENTS = 256
+_MAX_MANAGED_SIZE = 4 * 1024 * 1024
+_CREDENTIAL_ISSUANCES = "_credential_issuances"
+_MAX_CREDENTIAL_ISSUANCES = 16
+_ISSUANCE_ID_RE = re.compile(r"[0-9a-f]{32}")
+_ISSUANCE_FIELDS = frozenset({
+    "issuance_id", "workspace", "actor", "surface", "approval_id", "occurred_at", "require_signed", "delivered",
+})
+_ISSUANCE_BEARER_RE = re.compile(r"ss-(?:rest|a2a|grpc|mcp)-[A-Za-z0-9_-]{20,}")
 
 # Serializes the managed-registry load-modify-save. _save_managed is already
 # atomic (no torn read), but the mutators are lock-free RMW: a set_revoked
@@ -108,6 +116,10 @@ class RevokedAgentRemovalRefused(AgentTrustError):
     """Removing this managed entry would lift a revocation (see
     :func:`remove_agent`). Callers report it as a conflict (HTTP 409) with
     ``str(exc)``, not as a server error."""
+
+
+class CredentialIssuancePending(AgentTrustError):
+    """A registry change would lose undelivered access key audit evidence."""
 
 
 def valid_agent_id(agent_id: object) -> bool:
@@ -673,7 +685,7 @@ def _load_managed() -> list[dict]:
         raw = at(p).read_text()
         if raw is None:
             return []
-        if len(raw) > 4 * 1024 * 1024:
+        if len(raw) > _MAX_MANAGED_SIZE:
             raise AgentTrustError("managed registry exceeds the size limit")
 
         def _reject_constant(value: str):
@@ -714,7 +726,77 @@ def _save_managed(entries: list[dict]) -> None:
     if not using_postgres():
         ensure_private_directory(maverick_home())
     body = json.dumps(entries[:_MAX_AGENTS], indent=2, sort_keys=True)
+    if len(body) > _MAX_MANAGED_SIZE:
+        raise AgentTrustError("managed registry exceeds the size limit")
     at(p).write_text(body)
+
+
+def _issuance_workspace() -> str:
+    from .paths import current_tenant_id_strict
+
+    return current_tenant_id_strict() or "local"
+
+
+def _validate_issuance(value: object, workspace: str) -> dict:
+    if not isinstance(value, dict) or value.keys() != _ISSUANCE_FIELDS:
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    issuance_id = value["issuance_id"]
+    actor = value["actor"]
+    surface = value["surface"]
+    approval_id = value["approval_id"]
+    occurred_at = value["occurred_at"]
+    if (not isinstance(issuance_id, str) or not _ISSUANCE_ID_RE.fullmatch(issuance_id)
+            or value["workspace"] != workspace
+            or not isinstance(actor, str) or not 0 < len(actor) <= 256
+            or actor != actor.strip() or not actor.isprintable() or _ISSUANCE_BEARER_RE.search(actor)
+            or _ISSUANCE_BEARER_RE.search(workspace)
+            or not isinstance(surface, str) or surface not in _TOKEN_ATTRS
+            or (approval_id is not None and (type(approval_id) is not int or not 0 < approval_id <= 2_147_483_647))
+            or type(occurred_at) not in (int, float) or not 0 < occurred_at < 253402300800
+            or type(value["require_signed"]) is not bool or type(value["delivered"]) is not bool):
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    return dict(value)
+
+
+def _entry_issuances(entry: dict | None) -> list[dict]:
+    if entry is None or _CREDENTIAL_ISSUANCES not in entry:
+        return []
+    stored = entry[_CREDENTIAL_ISSUANCES]
+    if not isinstance(stored, list) or len(stored) > _MAX_CREDENTIAL_ISSUANCES:
+        raise AgentTrustError("The access key issuance history is invalid.")
+    workspace = _issuance_workspace()
+    receipts = [_validate_issuance(value, workspace) for value in stored]
+    if len({receipt["issuance_id"] for receipt in receipts}) != len(receipts):
+        raise AgentTrustError("The access key issuance history is invalid.")
+    return receipts
+
+
+def credential_issuances(agent_id: str) -> list[dict]:
+    """Read internal audit receipts for one exact agent, without its credentials."""
+    if not valid_agent_id(agent_id):
+        raise AgentTrustError("Enter a valid outside-agent ID.")
+    entry = next((entry for entry in _load_managed() if entry.get("id") == agent_id), None)
+    return _entry_issuances(entry)
+
+
+def mark_credential_issuance_delivered(agent_id: str, issuance_id: str) -> bool:
+    """Mark a known audit receipt delivered, preserving the active key hash."""
+    if not valid_agent_id(agent_id) or not isinstance(issuance_id, str) or not _ISSUANCE_ID_RE.fullmatch(issuance_id):
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    with _managed_locked():
+        entries = _load_managed()
+        entry = next((entry for entry in entries if entry.get("id") == agent_id), None)
+        if entry is None:
+            return False
+        receipts = _entry_issuances(entry)
+        for receipt in receipts:
+            if receipt["issuance_id"] == issuance_id:
+                if not receipt["delivered"]:
+                    receipt["delivered"] = True
+                    entry[_CREDENTIAL_ISSUANCES] = receipts
+                    _save_managed(entries)
+                return True
+    return False
 
 
 def _entry_from_agent(agent: TrustedAgent) -> dict[str, Any]:
@@ -912,13 +994,16 @@ def record_change(action: str, agent_id: str, actor: str | None) -> None:
         raise ChangeNotRecorded("the change could not be recorded in the audit log, so it was not made")
 
 
-def put_agent(entry: dict, *, preserve_existing_identity: bool = False,
-              actor: str | None = None) -> TrustedAgent:
+def put_agent(entry: dict, *, preserve_existing_identity: bool = False, actor: str | None = None,
+              credential_issuance: dict | None = None) -> TrustedAgent:
     """Add or replace a managed agent (by ``id``). Returns the parsed agent.
 
     Validates via :func:`_agent_from_entry`; raises :class:`AgentTrustError` on a
     malformed entry so the CLI surfaces a clear error instead of silently
-    dropping it."""
+    dropping it. A replacement credential and its issuance receipt use one
+    managed document write."""
+    if _CREDENTIAL_ISSUANCES in entry:
+        raise AgentTrustError("Access key issuance history cannot be edited as trust settings.")
     # CLI/programmatic callers naturally pass optional values as None/empty;
     # canonicalize those to absence before applying strict on-disk parsing.
     entry = {k: v for k, v in entry.items() if v not in (None, "", [], {})}
@@ -958,6 +1043,24 @@ def put_agent(entry: dict, *, preserve_existing_identity: bool = False,
             # Generic trust edits must not be an unguarded restore path either.
             # Only the explicit revocation workflow may clear this flag.
             clean["revoked"] = True
+        receipts = _entry_issuances(prior)
+        if credential_issuance is not None:
+            issuance = _validate_issuance(credential_issuance, _issuance_workspace())
+            credential_field = _TOKEN_ATTRS[issuance["surface"]]
+            key_hash = clean.get(credential_field)
+            if (issuance["delivered"] or not isinstance(key_hash, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", key_hash)
+                    or (prior is not None and prior.get(credential_field) == key_hash)
+                    or any(receipt["issuance_id"] == issuance["issuance_id"] for receipt in receipts)):
+                raise AgentTrustError("A new access key issuance needs a new credential hash and receipt.")
+            if len(receipts) == _MAX_CREDENTIAL_ISSUANCES:
+                delivered = next((index for index, receipt in enumerate(receipts) if receipt["delivered"]), None)
+                if delivered is None:
+                    raise CredentialIssuancePending("The access key audit is pending. Check issuance before making another key.")
+                receipts.pop(delivered)
+            receipts.append(issuance)
+        if receipts:
+            clean[_CREDENTIAL_ISSUANCES] = receipts
         persisted = _agent_from_entry(clean)
         if persisted is None:
             raise AgentTrustError("updated agent entry is invalid")
@@ -975,12 +1078,16 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
 
     A revoked overlay that shadows a config-defined agent is the revocation of
     that agent; deleting it would restore the config entry as active, so it is
-    refused (as it is when the config cannot be read to tell)."""
+    refused (as it is when the config cannot be read to tell). An entry with
+    undelivered access key audit evidence also stays in the registry."""
     with _managed_locked():
         entries = _load_managed()
         kept = [e for e in entries if str(e.get("id") or "") != agent_id]
         if len(kept) == len(entries):
             return False
+        if any(not receipt["delivered"] for entry in entries if entry.get("id") == agent_id
+               for receipt in _entry_issuances(entry)):
+            raise CredentialIssuancePending("The access key audit is pending. Check issuance before removing the agent.")
         if any(e.get("revoked") is True for e in entries
                if str(e.get("id") or "") == agent_id) and _config_defines(agent_id):
             raise RevokedAgentRemovalRefused(

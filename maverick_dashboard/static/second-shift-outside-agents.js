@@ -53,6 +53,7 @@
       owner_object_id: String(f.get("owner_object_id") || ""),
       department: String(f.get("department") || "").trim(),
       max_risk: String(f.get("max_risk") || "") || null,
+      approval_at: String(f.get("approval_at") ?? ""),
       allow_tools: allow,
       external_ref: String(f.get("external_ref") || "").trim() || null,
       max_dollars: num("max_dollars"),
@@ -249,6 +250,7 @@
     var body = fields(form), list = byId("xa-review");
     list.replaceChildren();
     addDetail(list, "Name", f.display_name.value.trim());
+    addDetail(list, "Agent ID", body.id);
     addDetail(list, "Platform", f.platform.selectedOptions[0].textContent);
     addDetail(list, "What it does", body.description);
     addDetail(list, "Owner", body.owner || "No owner entered");

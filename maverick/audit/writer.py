@@ -179,6 +179,7 @@ def _audit_idempotency_identity(
     """Return the governed sink identity for events that require append-once."""
     field_by_kind = {
         EventKind.APPROVAL_DECISION: "approval_event_id",
+        EventKind.EXTERNAL_CREDENTIAL_MINTED: "credential_issuance_id",
         EventKind.ACCESS_GRANT_CHANGED: "scim_group_event_id",
         EventKind.LEARNING_UPDATE: "event_id",
         EventKind.PRIVACY_RECORD_CHANGED: "event_id",
@@ -264,7 +265,7 @@ def _locked_event_identity_exists(
 
 def _prior_day_identity_exists(
     audit_dir: Path,
-    current_path: Path,
+    current_path: Path | None,
     payload: dict[str, Any],
     identity: tuple[str, str],
     *,
@@ -437,6 +438,13 @@ class AuditLog:
         if not is_valid_day(day_str):
             raise ValueError(f"invalid audit day {day_str!r}: expected YYYY-MM-DD")
         return self.audit_dir / f"{day_str}.ndjson"
+
+    def has_credential_issuance(self, issuance_id: str) -> bool:
+        """Recognize an issued identity after its registry receipt was retired."""
+        payload = {"kind": EventKind.EXTERNAL_CREDENTIAL_MINTED, "credential_issuance_id": issuance_id}
+        identity = ("credential_issuance_id", issuance_id)
+        with cross_process_lock(self.audit_dir / ".governed-audit-idempotency", strict=True):
+            return _prior_day_identity_exists(self.audit_dir, None, payload, identity)
 
     @property
     def signing_enabled(self) -> bool:

@@ -41,6 +41,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from .constant_time import text_equals
@@ -155,6 +156,21 @@ class MintApprovalNotFound(ExternalAgentsError):
 
 class MintApprovalStale(ExternalAgentsError):
     """The matching credential approval is spent or no longer current."""
+
+
+class CredentialIssuanceNotFound(ExternalAgentsError):
+    """No issuance receipt belongs to this exact request and caller."""
+
+
+class CredentialIssuanceConflict(ExternalAgentsError):
+    """An issued ID is already recorded or an earlier audit awaits delivery."""
+
+
+@dataclass(frozen=True)
+class CredentialIssuance:
+    issuance_id: str
+    audit_delivered: bool
+    token: str | None = field(default=None, repr=False)
 
 
 def enabled() -> bool:
@@ -571,27 +587,120 @@ def mint_token(
     mint_approval_id: int | None = None,
     mint_authority: object | None = None,
 ) -> str:
-    """Mint (or rotate) the bearer credential for one surface.
+    """Issue one bearer to callers that use the original token-only interface."""
+    result = issue_credential(agent_id, surface, minted_by=minted_by,
+                              mint_approval_id=mint_approval_id, mint_authority=mint_authority)
+    if result.token is None:
+        raise ExternalAgentsDependencyError("The access key was issued and its audit is pending.")
+    return result.token
 
-    Returns the token value — the ONLY time it is ever shown; the registry
-    stores it for verification but no read path returns it. Raises on an
-    unknown agent or surface.
 
-    Step-up re-auth: with ``[external_agents] mint_approval`` on, a call
-    without ``mint_approval_id`` parks a world approval (dual-control quorum
-    at "high" risk, requested by ``minted_by``) and raises
-    :class:`MintApprovalPending` carrying its id; the caller re-runs the mint
-    with that id once a decision-maker approves. Approvals are one-shot and
-    bound to exactly this agent + surface."""
-    from .agent_trust import AgentTrustError, load_registry_strict, put_agent, valid_agent_id
-    from .revocation import shared
+def _credential_audit_id(agent_id: str, issuance_id: str, surface: str, authority: dict) -> str:
+    from .approval_cards import digest
+
+    return digest([authority["workspace"], authority["actor"], agent_id, surface, issuance_id])
+
+
+def _deliver_credential_issuance(agent_id: str, receipt: dict) -> bool:
+    from .agent_trust import mark_credential_issuance_delivered
+    from .audit import default_audit_log
+    from .audit.events import AuditEvent, EventKind
+
+    if receipt["delivered"]:
+        return True
+    issuance_id = receipt["issuance_id"]
+    try:
+        approval = receipt["approval_id"]
+        event = AuditEvent(
+            ts=time.time(),
+            kind=EventKind.EXTERNAL_CREDENTIAL_MINTED,
+            agent="external_agents",
+            payload={
+                "credential_issuance_id": _credential_audit_id(agent_id, issuance_id, receipt["surface"], receipt),
+                "issuance_id": issuance_id,
+                "external_agent": agent_id,
+                "actor": receipt["actor"],
+                "workspace": receipt["workspace"],
+                "surface": receipt["surface"],
+                "occurred_at": receipt["occurred_at"],
+                **({"mint_approval_id": approval} if approval is not None else {}),
+            },
+        )
+        log_sink = default_audit_log()
+        written = log_sink.record_strict_signed(event) if receipt["require_signed"] else log_sink.record(event)
+        if written and mark_credential_issuance_delivered(agent_id, issuance_id):
+            return True
+    # failure-policy: fail_closed -- the committed receipt remains pending and the raw key is withheld.
+    except Exception:  # noqa: BLE001 -- audit and storage exceptions may include private details
+        pass
+    log.warning("External credential issuance audit remains pending (issuance_id=%s)", issuance_id)
+    return False
+
+
+def _issuance_receipts(agent_id: str) -> list[dict]:
+    from .agent_trust import AgentTrustError, credential_issuances
+
+    try:
+        return credential_issuances(agent_id)
+    except AgentTrustError as exc:
+        raise ExternalAgentsDependencyError("The access key issuance history could not be read.") from exc
+
+
+def _require_issuance_request(agent_id: str, surface: str, issuance_id: str) -> None:
+    from .agent_trust import valid_agent_id
 
     if not valid_agent_id(agent_id):
         raise ExternalAgentsError("Enter a valid outside-agent ID.")
-    if surface not in TOKEN_SURFACES:
-        raise ExternalAgentsError(
-            f"unknown surface {surface!r}; expected one of "
-            f"{', '.join(TOKEN_SURFACES)}")
+    if (surface not in TOKEN_SURFACES or not isinstance(issuance_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", issuance_id)):
+        raise ExternalAgentsError("Enter a valid access key surface and issuance ID.")
+
+
+def _matching_issuance(receipts: list[dict], surface: str, issuance_id: str, authority: dict) -> dict | None:
+    for receipt in receipts:
+        if receipt["issuance_id"] != issuance_id:
+            continue
+        if (receipt["surface"] != surface or receipt["actor"] != authority["actor"]
+                or receipt["workspace"] != authority["workspace"]):
+            raise CredentialIssuanceNotFound("No matching access key result was found.")
+        return receipt
+    return None
+
+
+def recover_credential_issuance(
+    agent_id: str, surface: str, issuance_id: str, *, mint_authority: object,
+) -> CredentialIssuance:
+    """Deliver the committed audit receipt without generating or showing a key."""
+    from .authority_effects import authority_effect_fence
+    from .revocation import shared
+
+    _require_issuance_request(agent_id, surface, issuance_id)
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        authority = _current_mint_authority(agent_id, surface, minted_by="", opaque_authority=mint_authority)
+        receipt = _matching_issuance(_issuance_receipts(agent_id), surface, issuance_id, authority)
+        if receipt is None:
+            raise CredentialIssuanceNotFound("No matching access key result was found.")
+        return CredentialIssuance(issuance_id, _deliver_credential_issuance(agent_id, receipt))
+
+
+def issue_credential(
+    agent_id: str,
+    surface: str,
+    *,
+    issuance_id: str | None = None,
+    minted_by: str = "",
+    mint_approval_id: int | None = None,
+    mint_authority: object | None = None,
+) -> CredentialIssuance:
+    """Commit a key hash and its audit receipt in one trust-registry write."""
+    from .agent_trust import AgentTrustError, ChangeNotRecorded, load_registry_strict, put_agent
+    from .audit import AuditRefused, default_audit_log
+    from .revocation import shared
+
+    supplied_id = issuance_id is not None
+    if issuance_id is None:
+        issuance_id = secrets.token_hex(16)
+    _require_issuance_request(agent_id, surface, issuance_id)
     from .authority_effects import authority_effect_fence
 
     # Resolve, approve, and replace the same trust generation under the shared
@@ -611,6 +720,26 @@ def mint_token(
             minted_by=minted_by,
             opaque_authority=mint_authority,
         )
+        receipts = _issuance_receipts(agent_id)
+        prior = _matching_issuance(receipts, surface, issuance_id, authority)
+        if prior is not None:
+            if prior["approval_id"] != mint_approval_id:
+                raise CredentialIssuanceNotFound("No matching access key result was found.")
+            return CredentialIssuance(issuance_id, _deliver_credential_issuance(agent_id, prior))
+
+        log_sink = default_audit_log()
+        if supplied_id:
+            try:
+                previously_issued = log_sink.has_credential_issuance(
+                    _credential_audit_id(agent_id, issuance_id, surface, authority)
+                )
+            except Exception as exc:  # noqa: BLE001 -- history errors can contain private details
+                raise ExternalAgentsDependencyError("The access key issuance history could not be read.") from exc
+            if previously_issued:
+                raise CredentialIssuanceConflict("This access key was already issued. Review a new rotation for a replacement.")
+        for pending in receipts:
+            if pending["surface"] == surface and not _deliver_credential_issuance(agent_id, pending):
+                raise CredentialIssuanceConflict("An earlier access key audit is pending. Check that result before rotating the key.")
         approved_id: int | None = None
         requires_approval = _mint_approval_required()
         if mint_approval_id is not None:
@@ -630,17 +759,27 @@ def mint_token(
         # must never authenticate. The raw value exists in this return alone.
         from .agent_trust import hash_token
         entry[f"{surface}_token"] = hash_token(token)
+        receipt = {
+            "issuance_id": issuance_id,
+            "workspace": authority["workspace"],
+            "actor": authority["actor"],
+            "surface": surface,
+            "approval_id": approved_id,
+            "occurred_at": time.time(),
+            "require_signed": log_sink.signing_enabled,
+            "delivered": False,
+        }
         try:
-            put_agent({**entry, "allow_legacy_signatures": agent.allow_legacy_signatures})
+            put_agent({**entry, "allow_legacy_signatures": agent.allow_legacy_signatures},
+                      actor=authority["actor"], credential_issuance=receipt)
+        except (ChangeNotRecorded, AuditRefused, OSError) as exc:
+            raise ExternalAgentsDependencyError("The access key change could not be confirmed.") from exc
         except AgentTrustError as e:
             raise ExternalAgentsError(
                 _safe_exception_text(e, fallback="external-agent credential update failed")
             ) from e
-    from .audit import EventKind, audit_event
-    extra = {"mint_approval_id": approved_id} if approved_id else {}
-    audit_event(EventKind.EXTERNAL_CREDENTIAL_MINTED, agent="external_agents",
-                external_agent=agent_id, surface=surface, **extra)
-    return token
+        delivered = _deliver_credential_issuance(agent_id, receipt)
+        return CredentialIssuance(issuance_id, delivered, token if delivered else None)
 
 
 def _mint_approval_required() -> bool:

@@ -45,6 +45,13 @@ class ExternalAgentIn(BaseModel):
     starter: str | None = Field(default=None, max_length=32)
 
 
+class ExternalCredentialRecoveryIn(BaseModel):
+    """Read back an access key issuance and finish its audit delivery."""
+
+    surface: str = Field(default="rest", pattern="^(rest|a2a|grpc|mcp)$")
+    issuance_id: str = Field(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+
+
 class ExternalCredentialIn(BaseModel):
     """Mint (or rotate) one per-surface bearer for an enrolled external agent.
     The response carries the token exactly once; it is never readable again.
@@ -52,6 +59,7 @@ class ExternalCredentialIn(BaseModel):
     mint_approval`` gates the mint (one approval mints exactly one token)."""
     surface: str = Field(default="rest", pattern="^(rest|a2a|grpc|mcp)$")
     approval_id: int | None = Field(default=None, strict=True, ge=1, le=2_147_483_647)
+    issuance_id: str | None = Field(default=None, strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
 
 
 class HaltIn(BaseModel):
