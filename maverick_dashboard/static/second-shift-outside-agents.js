@@ -10,8 +10,17 @@
   function existingAgent(id) {
     return setup.ids.includes(id);
   }
+  function availableId(label, used) {
+    var base = slug(label) || "agent";
+    var id = base;
+    for (var number = 2; used.has(id); number++) {
+      var suffix = "-" + number;
+      id = base.slice(0, 64 - suffix.length).replace(/-+$/, "") + suffix;
+    }
+    return id;
+  }
   if (nameIn) nameIn.addEventListener("input", function () {
-    idIn.value = slug(nameIn.value);
+    idIn.value = chosen ? availableId(nameIn.value, new Set(setup.ids)) : slug(nameIn.value);
     if (!periodIn || periodPicked) return;
     var keep = existingAgent(idIn.value);
     periodIn.options[0].hidden = !keep;
@@ -45,7 +54,7 @@
       var t = row.querySelector('[data-role="tool"]').value.trim(), risk = row.querySelector('[data-role="risk"]').value;
       if (t) allow.push(risk ? t + ":" + risk : t);
     });
-    return {
+    var body = {
       id: String(f.get("id") || "").trim().toLowerCase() || slug(f.get("display_name")),
       platform: String(f.get("platform") || "custom"),
       description: String(f.get("description") || "").trim() || String(f.get("display_name") || "").trim(),
@@ -60,6 +69,12 @@
       expires_days: num("expires_days"),
       budget_period: String(f.get("budget_period") || "") || null,
     };
+    if (chosen) {
+      body.platform = chosen.platform;
+      body.external_ref = chosen.external_ref;
+      body.discovery_revision = chosen.discovery_revision;
+    }
+    return body;
   }
   var form = document.getElementById("xa-add");
   // Owner picker: only on the page when the Entra directory is on. Typing an email still works.
@@ -123,7 +138,11 @@
   if (!form) return;
 
   function byId(id) { return document.getElementById(id); }
+  function discoveryRevision(value) { return typeof value === "string" && /^[0-9a-f]{64}$/.test(value); }
   var setup = JSON.parse(byId("xa-enrollment-data").textContent);
+  setup.found = setup.found.filter(function (entry) {
+    return discoveryRevision(entry.discovery_revision);
+  });
   var starters = JSON.parse(byId("xa-starters").textContent);
   var starterIn = byId("xa-starter");
   var f = form.elements, heading = byId("xa-step-heading"), status = byId("xa-enrollment-status");
@@ -137,9 +156,11 @@
   };
   var steps = ["platform", "agent", "rules", "owner", "review"];
   var step = "platform", chosen = null, manual = false, advanced = false, busy = false;
+  var reviewed = null, bulkPlan = [], discoveryNeedsReload = false;
 
   function show(to, focus = true) {
     step = to;
+    reviewed = null;
     form.querySelectorAll("[data-xa-stage]").forEach(function (stage) { stage.hidden = stage.dataset.xaStage !== to; });
     form.querySelector('[data-xa-fields="agent"]').hidden = to !== "advanced" && !(to === "agent" && (manual || chosen));
     form.querySelector('[data-xa-fields="owner"]').hidden = !["owner", "advanced"].includes(to);
@@ -152,7 +173,7 @@
     next.hidden = !["agent", "owner", "advanced"].includes(to) || (to === "agent" && !manual && !chosen);
     submit.hidden = !["review", "bulk"].includes(to);
     submit.textContent = to === "bulk" ? "Add all found agents" : "Add agent";
-    submit.disabled = to === "bulk" && (!bulkRules.value || !setup.found.length);
+    submit.disabled = to === "bulk" && (discoveryNeedsReload || !bulkRules.value || !bulkPlan.length);
     var bulkStart = form.querySelector("[data-xa-start-bulk]");
     if (bulkStart) bulkStart.hidden = !setup.found.length;
     status.textContent = "";
@@ -165,9 +186,11 @@
     chosen = entry;
     manual = !entry;
     f.display_name.value = entry ? entry.name : "";
-    f.id.value = slug(f.display_name.value);
+    f.id.value = entry ? availableId(entry.name, new Set(setup.ids)) : "";
+    f.platform.disabled = !!entry;
     f.description.value = entry ? entry.description : "";
     f.external_ref.value = entry ? entry.external_ref : "";
+    f.external_ref.readOnly = !!entry;
     f.owner.value = entry ? entry.owner : "";
     f.owner_object_id.value = "";
     f.department.value = "";
@@ -230,7 +253,7 @@
   }
 
   function agentValid() {
-    f.display_name.setCustomValidity(slug(f.display_name.value) ? "" : "Enter a name with a letter or number from A to Z or 0 to 9.");
+    f.display_name.setCustomValidity(chosen || slug(f.display_name.value) ? "" : "Enter a name with a letter or number from A to Z or 0 to 9.");
     return f.display_name.reportValidity();
   }
 
@@ -248,8 +271,11 @@
 
   function review() {
     var body = fields(form), list = byId("xa-review");
+    var label = f.display_name.value.trim();
+    body.starter = starterIn.value || null;
+    reviewed = {body: body, label: label};
     list.replaceChildren();
-    addDetail(list, "Name", f.display_name.value.trim());
+    addDetail(list, "Name", label);
     addDetail(list, "Agent ID", body.id);
     addDetail(list, "Platform", f.platform.selectedOptions[0].textContent);
     addDetail(list, "What it does", body.description);
@@ -262,18 +288,33 @@
       "$" + body.max_dollars.toFixed(2) + (body.budget_period === "total" ? " total" : " per month"));
     addDetail(list, "Access keys expire", body.expires_days == null ? "No expiry set here" : "After " + body.expires_days + " days");
     if (body.allow_tools.length) addDetail(list, "Allowed actions", body.allow_tools.join(", "));
-    if (existingAgent(body.id)) status.textContent = "An agent with this name is already here. Adding it updates its limits and keeps its history.";
+    if (body.discovery_revision && (discoveryNeedsReload || existingAgent(body.id))) {
+      submit.disabled = true;
+      status.textContent = "Refresh Outside agents to review this discovery and choose an available agent ID.";
+    } else if (existingAgent(body.id)) {
+      status.textContent = "An agent with this name is already here. Adding it updates its limits and keeps its history.";
+    }
   }
 
-  function enroll(body) {
-    return window.xaCall("/api/v1/external-agents", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    }, "", false, "add the agent");
+  async function enroll(body) {
+    var options = {method: "POST", body: body};
+    if (!Object.prototype.hasOwnProperty.call(body, "discovery_revision")) {
+      return await window.xaCall("/api/v1/external-agents", options, "", false, "add the agent");
+    }
+    if (!discoveryRevision(body.discovery_revision)) throw new Error("Unverified discovery review");
+    var agent = await window.mvFetchJSON("/api/v1/external-agents", options, "add the discovered agent");
+    if (!agent || agent.id !== body.id || agent.platform !== body.platform || agent.external_ref !== body.external_ref) {
+      throw new Error("Unverified enrollment result");
+    }
+    return agent;
   }
 
   async function refreshRoster() {
     try {
-      var response = await fetch(location.pathname + location.search, {cache: "no-store"});
+      var page = new URL(location.href);
+      page.searchParams.delete("add");
+      page.searchParams.delete("connect");
+      var response = await fetch(page.pathname + page.search, {cache: "no-store"});
       if (!response.ok) return;
       var roster = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("xa-roster");
       if (!roster) return;
@@ -301,36 +342,59 @@
     result.append(connectButton(agent, label));
   }
 
+  function startBulkReview() {
+    var used = new Set(setup.ids);
+    bulkPlan = setup.found.map(function (entry) {
+      var id = availableId(entry.name, used);
+      used.add(id);
+      return {entry: entry, id: id};
+    });
+    show("bulk");
+    bulkReview();
+    if (discoveryNeedsReload) status.textContent = "Refresh Outside agents before reviewing these discoveries again.";
+  }
+
   function bulkReview() {
     bulkList.replaceChildren();
-    setup.found.forEach(function (entry) {
+    bulkPlan.forEach(function (planned) {
+      var entry = planned.entry;
       var item = document.createElement("li");
-      item.textContent = entry.name + " · " + entry.external_ref + (entry.owner ? " · " + entry.owner : "");
+      item.textContent = entry.name + " · " + planned.id + " · " + entry.external_ref + (entry.owner ? " · " + entry.owner : "");
       bulkList.append(item);
     });
-    submit.disabled = !bulkRules.value || !setup.found.length;
+    submit.disabled = discoveryNeedsReload || !bulkRules.value || !bulkPlan.length;
+  }
+
+  function discoveryFailure(error) {
+    discoveryNeedsReload = true;
+    submit.disabled = true;
+    return error.status === 409
+      ? "The platform record or agent ID changed. Refresh Outside agents and review it again."
+      : "Second Shift could not confirm this enrollment. Refresh Outside agents and check the record before trying again.";
   }
 
   async function submitBatch() {
-    var total = setup.found.length, saved = 0;
-    for (var entry of [...setup.found]) {
-      // A separate id for each discovery, even if two platforms use the same name.
-      var suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), function (n) {
-        return n.toString(16).padStart(2, "0");
-      }).join("");
-      var agent = await enroll({
-        id: (slug(entry.name).slice(0, 47).replace(/-+$/, "") || "agent") + "-" + suffix,
-        platform: entry.platform, external_ref: entry.external_ref, description: entry.description || entry.name,
-        owner: entry.owner, starter: bulkRules.value,
-      });
-      if (!agent || !agent.id) break;
-      setup.found.splice(setup.found.indexOf(entry), 1);
+    var total = bulkPlan.length, saved = 0, failure = "";
+    var starter = bulkRules.value;
+    for (var planned of [...bulkPlan]) {
+      var entry = planned.entry, agent;
+      try {
+        agent = await enroll({
+          id: planned.id, platform: entry.platform, external_ref: entry.external_ref,
+          discovery_revision: entry.discovery_revision, description: entry.description || entry.name,
+          owner: entry.owner, starter: starter,
+        });
+      } catch (error) {
+        failure = discoveryFailure(error);
+        break;
+      }
+      bulkPlan.shift();
+      setup.found = setup.found.filter(function (candidate) { return candidate !== entry; });
       added(agent, entry.name);
       status.textContent = "Added " + (++saved) + " of " + total + " agents.";
     }
     bulkReview();
-    status.textContent = "Added " + saved + " of " + total + " agents." +
-      (saved < total ? " Review the remaining agents before trying again." : "");
+    status.textContent = "Added " + saved + " of " + total + " agents." + (failure ? " " + failure : "");
     if (saved) await refreshRoster();
   }
 
@@ -343,11 +407,11 @@
       if (advanced) show("advanced");
       else { applyStarter(); show("owner"); }
     }
-    if (event.target.closest("[data-xa-start-bulk]")) { show("bulk"); bulkReview(); }
+    if (event.target.closest("[data-xa-start-bulk]")) startBulkReview();
   });
   starterIn.addEventListener("change", applyStarter);
   f.platform.addEventListener("change", function () {
-    if (chosen && chosen.platform !== f.platform.value) { chosen = null; f.external_ref.value = ""; }
+    if (chosen && chosen.platform !== f.platform.value) f.platform.value = chosen.platform;
   });
   search.addEventListener("input", listFound);
   byId("xa-enter-manually").addEventListener("click", function () {
@@ -369,17 +433,17 @@
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
     if (busy || !["review", "bulk"].includes(step) || submit.disabled) return;
+    if (step === "review" && !reviewed) return;
     busy = true;
-    var body = step === "review" ? fields(form) : null;
     controls.disabled = true;
     try {
       if (step === "bulk") {
         await submitBatch();
         return;
       }
-      body.starter = starterIn.value || null;
-      var label = f.display_name.value.trim();
-      var agent = await enroll(body);
+      var body = reviewed.body, label = reviewed.label, agent;
+      try { agent = await enroll(body); }
+      catch (error) { status.textContent = discoveryFailure(error); return; }
       if (!agent || !agent.id) { status.textContent = "The agent could not be added. Check the message and try again."; return; }
       setup.found = setup.found.filter(function (entry) { return entry.external_ref !== body.external_ref; });
       added(agent, label);
@@ -403,5 +467,10 @@
   });
   var prefill = setup.found.find(function (entry) { return entry.external_ref === setup.prefill; });
   if (prefill) platform(prefill.platform, prefill);
-  else show("platform", location.hash === "#xa-add");
+  else {
+    show("platform", location.hash === "#xa-add");
+    if (new URLSearchParams(location.search).has("add")) {
+      status.textContent = "That platform record is no longer available to add. Review the current list of watched agents.";
+    }
+  }
 })();

@@ -39,6 +39,7 @@ class ExternalAgentIn(BaseModel):
     # The agent's record on its home platform, "<platform check>:<id>". None keeps
     # the stored link on re-enrollment and "" removes it.
     external_ref: str | None = Field(default=None, max_length=300)
+    discovery_revision: str | None = Field(default=None, strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
     # The risk rating from which a person must approve this agent's actions ("" removes
     # it), and which starter rule set the form began from.
     approval_at: str | None = Field(default=None, pattern="^(low|medium|high|)$")

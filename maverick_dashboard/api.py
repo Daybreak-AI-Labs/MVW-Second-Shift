@@ -12,6 +12,7 @@ import re
 import secrets
 import stat
 import time
+from functools import partial
 from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -942,6 +943,31 @@ async def external_agents_list(request: Request) -> dict:
     return {"enabled": xa.enabled(), "status": xa.status(), "agents": xa.roster()}
 
 
+def _check_external_discovery(payload: ExternalAgentIn, sidecar: dict[str, dict]) -> None:
+    """Read the saved discovery at the enrollment boundary, without a platform call."""
+    from maverick import external_agents as xa
+    from maverick import outside_roster
+    from maverick.config import config_source_errors, load_config, single_read
+
+    from .app import _platform_checks_view
+
+    with single_read(fresh=True):
+        load_config()
+        if config_source_errors():
+            raise xa.ExternalAgentsDependencyError("The platform settings could not be read.")
+        if not xa.enabled():
+            raise xa.DiscoveryEnrollmentConflict
+        claimed = frozenset(str(row.get("external_ref") or "").casefold() for row in sidecar.values()) - {""}
+        checks = _platform_checks_view(claimed)
+        if checks is None:
+            raise xa.ExternalAgentsDependencyError("The saved discovery could not be read.")
+        selected = next((row for row in outside_roster.eligible_discoveries(checks)
+                         if row["external_ref"] == payload.external_ref), None)
+        if (selected is None or outside_roster.CHECK_PLATFORMS.get(selected["platform"], "custom") != payload.platform
+                or not secrets.compare_digest(outside_roster.discovery_revision(selected), payload.discovery_revision)):
+            raise xa.DiscoveryEnrollmentConflict
+
+
 @router.post("/external-agents", status_code=201)
 async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> dict:
     """Enroll an agent built on another platform (admin): trust entry +
@@ -961,9 +987,9 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
         except ValueError as e:
             raise HTTPException(status_code=400, detail="That starter rule set does not exist.") from e
     try:
-        out = xa.enroll(
-            payload.id,
-            payload.platform,
+        discovery_check = partial(_check_external_discovery, payload) if payload.discovery_revision is not None else None
+        out = await run_in_threadpool(
+            xa.enroll, payload.id, payload.platform,
             description=payload.description,
             owner=payload.owner,
             owner_object_id=payload.owner_object_id,
@@ -980,7 +1006,12 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
             external_ref=payload.external_ref,
             approval_at=limits["approval_at"],
             starter=payload.starter,
+            discovery_check=discovery_check,
         )
+    except xa.DiscoveryEnrollmentConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, "The enrollment records could not be read. Open Outside agents and try again.") from exc
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return {**out, "connection_gate": connect_guide.gate_for(payload.platform, payload.external_ref or "")}

@@ -263,7 +263,12 @@ def _nav_context_now(request: Request) -> dict:
         viewer_global_admin = has_global_permission(request, "admin")
     except Exception:  # pragma: no cover -- shell rendering stays fail-closed
         viewer_global_admin = False
+    try:
+        viewer_admin = has_permission(request, "admin")
+    except Exception:  # pragma: no cover -- shell rendering stays fail-closed
+        viewer_admin = False
     return {
+        "viewer_admin": viewer_admin,
         "viewer_global_admin": viewer_global_admin,
         "nav_groups": groups,
         "finder_pages": finder,
@@ -1528,7 +1533,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     }:
         return JSONResponse({"detail": "Check the access key request fields."}, status_code=422,
                             headers={"Cache-Control": "private, no-store"})
-    if (path in {"/webhook/teams", "/api/v1/workspace-copilot/approval/reject",
+    if (path in {"/webhook/teams", "/api/v1/external-agents", "/api/v1/workspace-copilot/approval/reject",
                   "/api/v1/workspace-copilot/approval/approve"}
             or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
                                 "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
@@ -1877,7 +1882,7 @@ def external_agents_page(
     if can_manage:
         check_status = (checks or {}).get("status", {})
         running = {row["name"] for row in check_status.get("platforms", [])} if check_status.get("enabled") else set()
-        available = [entry for entry in found if entry["platform"] in running]
+        available = outside_roster.eligible_discoveries(checks)
         enrollment_refs = {entry["external_ref"] for entry in available}
         selected = next((entry for entry in available if entry["external_ref"] == add), None)
         prefill = outside_roster.enrollment_fields(selected) if selected else None
@@ -1935,14 +1940,15 @@ def _platform_checks_view(claimed: frozenset[str]) -> dict | None:
     then (its reference is in ``claimed``) is left out without waiting for the
     next one."""
     try:
-        from maverick import agent_watch
+        from maverick import agent_watch, outside_roster
 
         status, found = agent_watch.dashboard_snapshot()
-        waiting = [entry for entry in found if entry["external_ref"].casefold() not in claimed]
+        waiting = [entry for entry in found if (ref := outside_roster.safe_discovery_ref(entry))
+                   and ref.casefold() not in claimed]
         status["not_enrolled_count"] = max(0, status["not_enrolled_count"] - (len(found) - len(waiting)))
         return {"status": status, "not_enrolled": waiting}
     except Exception:
-        log.warning("platform check record unavailable", exc_info=True)
+        log.warning("platform check record unavailable")
         return None
 
 

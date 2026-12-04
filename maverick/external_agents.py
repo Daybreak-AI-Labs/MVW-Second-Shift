@@ -134,6 +134,13 @@ class ExternalAgentsDependencyError(ExternalAgentsError):
     """The enrollment sidecar exists but cannot be used as an authority."""
 
 
+class DiscoveryEnrollmentConflict(ExternalAgentsError):
+    """The cached discovery or its proposed enrollment changed before save."""
+
+    def __init__(self) -> None:
+        super().__init__("The discovery or enrollment changed. Open Outside agents and review the record again.")
+
+
 class ApprovalBindingMismatch(ExternalAgentsError):
     """A caller's remembered approval binding is no longer authoritative."""
 
@@ -386,6 +393,23 @@ def _require_external_ref_free(sidecar: dict, agent_id: str, external_ref: str |
                 f"external_ref {external_ref!r} is already linked to agent {other!r}")
 
 
+def _require_new_discovery_enrollment(sidecar: dict, agent_id: str, external_ref: str | None) -> None:
+    from .agent_trust import AgentTrustError, load_registry_strict
+
+    if not external_ref or agent_id in sidecar:
+        raise DiscoveryEnrollmentConflict
+    try:
+        registered = load_registry_strict()
+    except AgentTrustError as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+    if agent_id in registered:
+        raise DiscoveryEnrollmentConflict
+    try:
+        _require_external_ref_free(sidecar, agent_id, external_ref)
+    except ExternalAgentsError as exc:
+        raise DiscoveryEnrollmentConflict from exc
+
+
 def enroll(
     agent_id: str,
     platform: str,
@@ -406,6 +430,7 @@ def enroll(
     external_ref: str | None = None,
     approval_at: str | None = None,
     starter: str | None = None,
+    discovery_check: Callable[[dict[str, dict]], None] | None = None,
 ) -> dict:
     """Enroll one external agent across every plane in a single call.
 
@@ -423,8 +448,10 @@ def enroll(
     action of this agent (``None`` keeps the stored one, "" removes it; the
     organisation-wide floor still applies and the stricter of the two wins).
     ``starter`` names the starter rule set the person began from (see
-    ``starter_rules``); it is recorded, never applied here."""
+    ``starter_rules``); it is recorded, never applied here. A dashboard
+    discovery check binds a new enrollment to a reviewed cached record."""
     from .agent_trust import AgentTrustError, put_agent, valid_agent_id
+    from .authority_effects import authority_effect_fence
     from .revocation import shared
     from .safety.tool_risk import RISK_LEVELS
     from .starter_rules import STARTERS
@@ -436,6 +463,8 @@ def enroll(
             f"unknown starter {starter!r}; expected one of {', '.join(sorted(STARTERS))}")
     platform = str(platform or "").strip().lower()
     if platform not in PLATFORMS:
+        if discovery_check is not None:
+            raise DiscoveryEnrollmentConflict
         raise ExternalAgentsError(
             f"unknown platform {platform!r}; expected one of "
             f"{', '.join(sorted(PLATFORMS))}")
@@ -453,14 +482,12 @@ def enroll(
             tool_names.append(name)
             if tool_risk:
                 tool_risks[name] = tool_risk
-    external_ref = _clean_external_ref(external_ref)
-    sidecar = _load_sidecar()
-    _require_period_change_allowed(sidecar.get(agent_id), budget_period)
-    _require_external_ref_free(sidecar, agent_id, external_ref)
-    if agent_id not in sidecar and len(sidecar) >= _seat_limit():
-        raise ExternalAgentsError(
-            f"enrollment limit reached ({_seat_limit()} seats); raise "
-            "[external_agents] max_enrolled or unenroll unused agents")
+    try:
+        external_ref = _clean_external_ref(external_ref)
+    except ExternalAgentsError as exc:
+        if discovery_check is not None:
+            raise DiscoveryEnrollmentConflict from exc
+        raise
     entry: dict[str, Any] = {
         "id": agent_id,
         "direction": "inbound",
@@ -478,9 +505,22 @@ def enroll(
     locked_id = agent_id.strip() if isinstance(agent_id, str) else ""
     if not valid_agent_id(locked_id):
         raise ExternalAgentsError("Enter a valid outside-agent ID.")
-    # Trust and enrollment are separate records. Reviewers must never see the
-    # newer trust entry paired with the enrollment being replaced.
-    with shared().containment_authority(f"agent:{locked_id}"):
+    # Serialize ID checks with the principal's controls and ref/seat checks
+    # with every other enrollment, including writes for different agents.
+    # Check both before registering trust so a conflicting claim writes nothing.
+    with shared().containment_authority(f"agent:{locked_id}"), authority_effect_fence():
+        sidecar = _load_sidecar(strict=True)
+        if discovery_check is not None:
+            _require_new_discovery_enrollment(sidecar, locked_id, external_ref)
+        else:
+            _require_external_ref_free(sidecar, locked_id, external_ref)
+        _require_period_change_allowed(sidecar.get(locked_id), budget_period)
+        if locked_id not in sidecar and len(sidecar) >= _seat_limit():
+            raise ExternalAgentsError(
+                f"enrollment limit reached ({_seat_limit()} seats); raise "
+                "[external_agents] max_enrolled or unenroll unused agents")
+        if discovery_check is not None:
+            discovery_check(sidecar)
         try:
             agent = put_agent(entry, preserve_existing_identity=True)
         except AgentTrustError as e:
@@ -488,10 +528,7 @@ def enroll(
                 _safe_exception_text(e, fallback="external-agent enrollment failed")
             ) from e
         with _sidecar_locked():
-            sidecar = _load_sidecar()
             prior = sidecar.get(agent.id, {})
-            _require_period_change_allowed(sidecar.get(agent.id), budget_period)
-            _require_external_ref_free(sidecar, agent.id, external_ref)
             # Re-enrollment updates the enrollment fields and keeps everything
             # else the entry carries (execution and mint ledgers, last contact).
             sidecar[agent.id] = {
@@ -530,11 +567,12 @@ def enroll(
                             if starter is None else starter),
             }
             _save_sidecar(sidecar)
+            stored_ref = sidecar[agent.id]["external_ref"]
     from .audit import EventKind, audit_event
     audit_event(EventKind.EXTERNAL_AGENT_ENROLLED, agent="external_agents",
                 external_agent=agent.id, platform=platform,
                 department=department, enrolled_by=enrolled_by)
-    return {"id": agent.id, "platform": platform, "trust": "registered",
+    return {"id": agent.id, "platform": platform, "external_ref": stored_ref, "trust": "registered",
             "expires_at": agent.expires_at}
 
 

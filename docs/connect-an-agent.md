@@ -31,14 +31,23 @@ starter rule set or set your own limits, then check the owner and department.
 Review the agent ID and selected approval threshold before confirming with
 **Add agent**.
 
+To open the same review from Copilot, select **Platform discovery** and
+enter the platform record shown on the watched agent's row. Select
+**Open enrollment review** to start with that exact record. Agents with
+the same name have separate platform records. When an agent ID is already
+in use, the wizard proposes an available one.
+If the cached discovery or its proposed ID changes, refresh Outside agents
+and review the record again before adding it.
+
 For Foundry, Second Shift uses the latest agent version's description and
 reads the optional owner email from a metadata entry named `owner_email`.
 [Foundry agent versions](https://ai.azure.com/api-reference/llm/agents/list-agents.md)
 
 Administrators can choose **Add all found agents**, review the displayed list,
-and apply one starter rule set. These are the discoveries shown on the page.
-If an enrollment fails, the page keeps the remaining agents available to review
-and retry. Each added agent has its own connection guide.
+and apply one starter rule set. The review lists the proposed agent ID and
+exact platform record for each discovery. If an enrollment fails, the page
+shows how many were added. Refresh and review the remaining records before
+confirming another batch. Each added agent has its own connection guide.
 
 After you add an agent (or press **Connect it** on its row) the page opens
 three steps without leaving the page. You can also enter an enrolled agent's

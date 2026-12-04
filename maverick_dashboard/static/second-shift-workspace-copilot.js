@@ -62,8 +62,10 @@
     if (event.key === "Escape") toggle(false);
   });
 
-  function showRecord(item, approval) {
-    selected = approval ? null : item;
+  function showRecord(item, recordKind) {
+    var approval = recordKind === "approval";
+    var discovery = recordKind === "discovery";
+    selected = approval || discovery ? null : item;
     approvalRecord = approval ? item : null;
     pendingDecision = null;
     approve.hidden = !approvalRecord || !approvalRecord.approval;
@@ -89,18 +91,18 @@
       ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
       : item.platform;
     element("identity").textContent = identity + (detail ? " · " + detail : "");
-    var description = approval ? item.target : item.description;
+    var description = discovery ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
     open.href = item.href;
-    open.textContent = approval ? "Open approval" : "Open agent";
-    var control = approval ? null : item.control;
+    open.textContent = discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
+    var control = selected && selected.control;
     var state = element("agent-state");
     state.hidden = !control;
     state.textContent = control ? (control.paused ? "Paused" : "Not paused") : "";
-    pause.hidden = approval || !allows(item, true);
+    pause.hidden = !allows(selected, true);
     element("reason-label").hidden = pause.hidden;
-    resume.hidden = approval || !allows(item, false);
+    resume.hidden = !allows(selected, false);
     controls.hidden = pause.hidden && resume.hidden;
   }
 
@@ -149,6 +151,24 @@
     return data;
   }
 
+  async function lookupDiscovery(reference) {
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/discovery?" + new URLSearchParams({external_ref: reference}), {
+      cache: "no-store", timeout: 8000, onAccess: invalidate,
+      messages: {404: "No available platform record has that exact reference. Check Outside agents and try again."}
+    }, "find this discovery");
+    if (data && data.id === reference && typeof data.label === "string" && data.label &&
+        typeof data.platform === "string" && data.platform && typeof data.href === "string" &&
+        data.href.startsWith("/external-agents?add=") && data.href.endsWith("#xa-add")) {
+      var href = new URL(data.href, window.location.origin);
+      var params = Array.from(href.searchParams);
+      if (href.origin === window.location.origin && href.pathname === "/external-agents" && href.hash === "#xa-add" &&
+          params.length === 1 && params[0][0] === "add" && params[0][1] === reference && !href.search.includes("&")) {
+        return data;
+      }
+    }
+    throw new Error("Second Shift could not identify that exact platform record. Try again.");
+  }
+
   function hasReview(item, review) {
     return typeof item.target === "string" && !!item.target &&
       typeof review.summary === "string" && !!review.summary &&
@@ -168,9 +188,19 @@
     return typeof value === "string" && value.length <= 64 && value.trim().toLowerCase() === "approve";
   }
 
-  function lookingForApproval() {
-    return (kind ? kind.value : find.dataset.defaultKind) === "approval";
-  }
+  var lookups = {
+    agent: {label: "Agent ID", button: "Find agent", length: 64, lookup: lookup,
+      valid: function (id) { return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id); },
+      invalid: "Enter the exact ID shown in Outside agents.", finding: "Finding agent…", found: "Agent found."},
+    approval: {label: "Approval ID", button: "Find approval", length: 10, lookup: lookupApproval,
+      valid: function (id) { return /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647; },
+      invalid: "Enter the request number shown in Approvals.", finding: "Finding approval…", found: "Approval found."},
+    discovery: {label: "Platform record", button: "Find discovery", length: 541, lookup: lookupDiscovery,
+      valid: function (ref) { return /^[a-z][a-z0-9_]{0,39}:[^\p{White_Space}\x00-\x1f\x7f]{1,250}$/u.test(ref); },
+      invalid: "Enter the exact platform record shown in Outside agents.", finding: "Finding discovery…", found: "Platform record found."},
+  };
+
+  function recordKind() { return kind ? kind.value : find.dataset.defaultKind; }
 
   recordId.addEventListener("input", function () {
     showRecord(null);
@@ -178,13 +208,16 @@
   });
 
   if (kind) kind.addEventListener("change", function () {
-    var approval = lookingForApproval();
-    element("id-label").textContent = approval ? "Approval ID" : "Agent ID";
-    findButton.textContent = approval ? "Find approval" : "Find agent";
-    element("agent-help").hidden = approval;
-    element("approval-help").hidden = !approval;
-    recordId.maxLength = approval ? 10 : 64;
-    recordId.inputMode = approval ? "numeric" : "text";
+    var choice = recordKind();
+    var form = lookups[choice];
+    element("id-label").textContent = form.label;
+    findButton.textContent = form.button;
+    element("help-caption").textContent = choice === "discovery" ? "Use the platform record shown in" : "Use the ID shown in";
+    var agentHelp = element("agent-help"), approvalHelp = element("approval-help");
+    if (agentHelp) agentHelp.hidden = choice === "approval";
+    if (approvalHelp) approvalHelp.hidden = choice !== "approval";
+    recordId.maxLength = form.length;
+    recordId.inputMode = choice === "approval" ? "numeric" : "text";
     recordId.value = "";
     showRecord(null);
     message("");
@@ -194,23 +227,21 @@
   find.addEventListener("submit", async function (event) {
     event.preventDefault();
     if (busy || invalidated) return;
-    var id = recordId.value.trim();
-    var approval = lookingForApproval();
+    var choice = recordKind();
+    var form = lookups[choice];
+    var id = choice === "discovery" ? recordId.value : recordId.value.trim();
     showRecord(null);
-    var valid = approval
-      ? /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647
-      : /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id);
-    if (!valid) {
-      message(approval ? "Enter the request number shown in Approvals." : "Enter the exact ID shown in Outside agents.", true);
+    if (!form.valid(id)) {
+      message(form.invalid, true);
       return;
     }
     setBusy(true);
-    message(approval ? "Finding approval…" : "Finding agent…");
+    message(form.finding);
     try {
-      var result = approval ? await lookupApproval(id) : await lookup(id);
+      var result = await form.lookup(id);
       if (invalidated) return;
-      showRecord(result, approval);
-      message(approval ? "Approval found." : "Agent found.");
+      showRecord(result, choice);
+      message(form.found);
     } catch (error) {
       if (!invalidated) message(error.message || "The record could not be read. Try again.", true);
     } finally {

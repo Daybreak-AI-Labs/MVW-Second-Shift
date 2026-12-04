@@ -13,6 +13,8 @@ guided connect path polls. It enrolls nothing and calls no platform.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from typing import Any
 
 from . import external_agents as xa
@@ -23,14 +25,68 @@ LEVEL_LABELS = {"watched": "Watched", "added": "Added", "connected": "Connected"
 #: A platform check's name to the platform an agent found there is added as.
 CHECK_PLATFORMS = {"foundry": "foundry", "copilot_studio": "copilot",
                    "servicenow": "servicenow", "workday": "workday"}
+_OTHER_AGENT_BEARER = re.compile(r"ss-(?:a2a|grpc)-[A-Za-z0-9_-]{20,}")
+
+
+def safe_discovery_ref(entry: object) -> str:
+    """The exact cached reference, or empty if it is unfit to display or claim."""
+    from .agent_watch import _looks_secret
+
+    if not isinstance(entry, dict):
+        return ""
+    platform, external_id, ref = (entry.get(key) for key in ("platform", "external_id", "external_ref"))
+    if (not all(isinstance(part, str) for part in (platform, external_id, ref))
+            or len(platform) > 40 or len(external_id) > 250
+            or not xa._EXTERNAL_REF.fullmatch(ref) or not ref.isprintable()
+            or ref != f"{platform}:{external_id}" or _looks_secret(ref) or _looks_secret(external_id)
+            or _OTHER_AGENT_BEARER.search(ref)):
+        return ""
+    return ref
+
+
+def eligible_discoveries(checks: dict | None) -> list[dict]:
+    """The same configured, currently unclaimed cache rows every Add surface offers."""
+    status = (checks or {}).get("status") or {}
+    if not status.get("enabled"):
+        return []
+    configured = {row["name"] for row in status["platforms"]}
+    candidates = [(ref.casefold(), entry) for entry in checks.get("not_enrolled", [])
+                  if (ref := safe_discovery_ref(entry)) and entry["platform"] in configured]
+    counts = Counter(key for key, _ in candidates)
+    return [entry for key, entry in candidates if counts[key] == 1]
+
+
+def _discovery_text(entry: dict, field: str, limit: int) -> str:
+    from .agent_watch import _text
+
+    value = entry.get(field)
+    return _text(value, limit) if isinstance(value, str) and len(value) <= 500 else ""
+
+
+def discovery_revision(entry: dict) -> str:
+    """Bind exact cached identity and reviewed fields, ignoring the last poll time."""
+    from .approval_cards import digest
+
+    first_seen = entry.get("first_seen_at")
+    return digest({
+        "external_ref": safe_discovery_ref(entry),
+        "name": _discovery_text(entry, "name", 160),
+        "description": _discovery_text(entry, "description", 500),
+        "owner": _discovery_text(entry, "owner", 200),
+        "state": _discovery_text(entry, "state", 64),
+        "version": _discovery_text(entry, "version", 160),
+        "updated_at": _discovery_text(entry, "updated_at", 160),
+        "first_seen_at": float(first_seen) if type(first_seen) in (int, float) and 0 < first_seen < 253402300800 else None,
+    })
 
 
 def enrollment_fields(entry: dict) -> dict[str, str]:
     """Project a discovered agent into the administrator's add form."""
-    return {"name": (entry.get("name") or entry.get("external_id") or "")[:64],
-            "description": entry.get("description") or "", "owner": entry.get("owner") or "",
+    ref = safe_discovery_ref(entry)
+    return {"name": _discovery_text(entry, "name", 64) or ref.partition(":")[2][:64],
+            "description": _discovery_text(entry, "description", 500), "owner": _discovery_text(entry, "owner", 200),
             "platform": CHECK_PLATFORMS.get(entry.get("platform"), "custom"),
-            "external_ref": entry["external_ref"]}
+            "external_ref": ref, "discovery_revision": discovery_revision(entry)}
 
 
 def _heard_at(row: dict) -> float | None:

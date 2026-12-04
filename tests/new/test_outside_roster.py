@@ -243,6 +243,8 @@ def test_an_unknown_prefill_is_ignored(client):
 
 
 def test_guided_add_prefills_only_a_current_discovery_and_get_never_enrolls(client, monkeypatch):
+    from maverick import outside_roster
+
     found = {"platform": "foundry", "external_id": "project/refunds", "external_ref": "foundry:project/refunds",
              "name": "Refund helper", "description": "Checks refund requests", "owner": "ops@example.com"}
     monkeypatch.setattr(watch, "dashboard_snapshot", lambda: ({
@@ -251,10 +253,153 @@ def test_guided_add_prefills_only_a_current_discovery_and_get_never_enrolls(clie
     page = client.get("/external-agents?add=foundry:project/refunds").text
     data = json.loads(re.search(r'id="xa-enrollment-data"[^>]*>(.*?)</script>', page, re.S)[1])
     assert data["found"][0] == {"name": "Refund helper", "description": "Checks refund requests",
-                              "owner": "ops@example.com", "platform": "foundry", "external_ref": "foundry:project/refunds"}
+                              "owner": "ops@example.com", "platform": "foundry", "external_ref": "foundry:project/refunds",
+                              "discovery_revision": outside_roster.discovery_revision(found)}
     assert 'value="Checks refund requests"' in page and 'value="ops@example.com"' in page
     assert page.index("Where does it run?") < page.index('id="xa-roster"')
     assert xa.roster() == []
+
+
+def _discovery(external_id="project/refunds", **fields):
+    return {"platform": "foundry", "external_id": external_id, "external_ref": f"foundry:{external_id}",
+            "name": "Refund helper", "description": "Checks refund requests", "owner": "ops@example.com",
+            "state": "enabled", "version": "1", "updated_at": "2026-12-01", **fields}
+
+
+def _watch_status(entries):
+    return {"enabled": True, "platforms": [{"name": "foundry"}], "not_enrolled_count": len(entries)}
+
+
+def test_discovery_revision_binds_record_and_ignores_refresh_clock():
+    from maverick import outside_roster
+
+    record = _discovery(first_seen_at=20.0, last_seen_at=100.0)
+    revision = outside_roster.discovery_revision(record)
+    assert re.fullmatch(r"[0-9a-f]{64}", revision)
+    assert outside_roster.discovery_revision({**record, "last_seen_at": 200.0}) == revision
+    assert outside_roster.discovery_revision({**record, "first_seen_at": 30.0}) != revision
+    assert outside_roster.discovery_revision(_discovery("project/other")) != revision
+    for field, changed in {"name": "Renamed", "description": "Another purpose", "owner": "other@example.com",
+                           "state": "disabled", "version": "2", "updated_at": "2026-12-02"}.items():
+        assert outside_roster.discovery_revision({**record, field: changed}) != revision
+
+
+def test_eligible_discoveries_require_current_platform_and_unambiguous_safe_refs():
+    from maverick import outside_roster
+
+    good = _discovery("project/clean")
+    duplicate = _discovery()
+    same_ref = _discovery("project/Refunds")
+    private_ref = _discovery("ss-rest-" + "a" * 43)
+    hidden_ref = _discovery("parent/\u200bchild")
+    unrelated = {**_discovery(), "platform": "workday", "external_ref": "workday:project/refunds"}
+    entries = [duplicate, same_ref, good, private_ref, hidden_ref, unrelated]
+    checks = {"status": _watch_status(entries), "not_enrolled": entries}
+    assert outside_roster.eligible_discoveries(checks) == [good]
+    checks["status"]["enabled"] = False
+    assert outside_roster.eligible_discoveries(checks) == []
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_reviewed_discovery_stale_claim_and_id_conflict_leave_trust_unchanged(request, backend, monkeypatch):
+    from maverick import agent_trust, outside_roster
+
+    if backend == "postgres":
+        request.getfixturevalue("records_in_postgres")
+        monkeypatch.setenv("MAVERICK_PG_POOL_SIZE", "2")
+    client = request.getfixturevalue("client")
+    entries = [_discovery(), _discovery("project/invoices")]
+    monkeypatch.setattr(watch, "dashboard_snapshot", lambda: (_watch_status(entries), entries))
+    body = {"id": "refunds", "platform": "foundry", "external_ref": entries[0]["external_ref"],
+            "description": "Reviewed name", "discovery_revision": outside_roster.discovery_revision(entries[0])}
+
+    unavailable = entries[0]
+    entries[0] = {**unavailable, "description": "New platform details"}
+    assert client.post("/api/v1/external-agents", json=body).status_code == 409
+    assert agent_trust.lookup("refunds") is None
+    entries[0] = unavailable
+    assert client.post("/api/v1/external-agents", json={**body, "platform": "custom"}).status_code == 409
+    assert agent_trust.lookup("refunds") is None
+
+    enrolled = client.post("/api/v1/external-agents", json=body)
+    assert enrolled.status_code == 201, enrolled.text
+    assert {name: enrolled.json()[name] for name in ("id", "platform", "external_ref")} == {
+        "id": "refunds", "platform": "foundry", "external_ref": entries[0]["external_ref"],
+    }
+    assert client.post("/api/v1/external-agents", json={**body, "id": "another"}).status_code == 409
+    assert agent_trust.lookup("another") is None
+    assert client.post("/api/v1/external-agents", json={
+        **body, "description": "Should not overwrite", "external_ref": entries[1]["external_ref"],
+        "discovery_revision": outside_roster.discovery_revision(entries[1]),
+    }).status_code == 409
+    existing, = xa.roster()
+    assert existing["external_ref"] == entries[0]["external_ref"] and existing["description"] == "Reviewed name"
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("collision", ["agent_id", "external_ref"])
+def test_concurrent_reviewed_enrollments_accept_only_one_exact_claim(request, backend, collision, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from maverick import agent_trust, outside_roster
+
+    if backend == "postgres":
+        request.getfixturevalue("records_in_postgres")
+    client = request.getfixturevalue("client")
+    entries = [_discovery(), _discovery("project/invoices")]
+    monkeypatch.setattr(watch, "dashboard_snapshot", lambda: (_watch_status(entries), entries))
+    enrollment = xa.enroll
+    together = Barrier(2, timeout=10)
+
+    def overlapping(*args, **kwargs):
+        together.wait()
+        return enrollment(*args, **kwargs)
+
+    monkeypatch.setattr(xa, "enroll", overlapping)
+    selected = entries[1] if collision == "agent_id" else entries[0]
+    proposals = [("refunds", entries[0]), ("refunds" if collision == "agent_id" else "duplicate", selected)]
+
+    def submit(proposal):
+        agent_id, entry = proposal
+        return client.post("/api/v1/external-agents", json={
+            "id": agent_id, "platform": "foundry", "external_ref": entry["external_ref"],
+            "discovery_revision": outside_roster.discovery_revision(entry),
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(submit, proposals))
+    assert sorted(reply.status_code for reply in replies) == [201, 409]
+    winner = next(reply.json() for reply in replies if reply.status_code == 201)
+    row, = xa.roster()
+    assert (row["id"], row["external_ref"]) == (winner["id"], winner["external_ref"])
+    assert set(agent_trust.load_registry_strict()) == {winner["id"]}
+
+
+def test_discovery_revision_validation_never_echoes_the_input(client):
+    raw = "private discovery revision attempt"
+    response = client.post("/api/v1/external-agents", json={
+        "id": "refunds", "platform": "foundry", "external_ref": "foundry:refunds", "discovery_revision": raw,
+    })
+    assert response.status_code == 422 and raw not in response.text
+    assert xa.roster() == []
+
+
+def test_unreadable_reviewed_discovery_does_not_enroll_or_echo_private_data(client, monkeypatch):
+    from maverick import agent_trust, outside_roster
+
+    record = _discovery()
+
+    def unavailable():
+        raise OSError("private provider record")
+
+    monkeypatch.setattr(watch, "dashboard_snapshot", unavailable)
+    response = client.post("/api/v1/external-agents", json={
+        "id": "refunds", "platform": "foundry", "external_ref": record["external_ref"],
+        "discovery_revision": outside_roster.discovery_revision(record),
+    })
+    assert response.status_code == 503 and "private provider record" not in response.text
+    assert agent_trust.lookup("refunds") is None and xa.roster() == []
 
 
 def test_disabled_checks_do_not_offer_cached_discoveries_for_enrollment(client, monkeypatch):

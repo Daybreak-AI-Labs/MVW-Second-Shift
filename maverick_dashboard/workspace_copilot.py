@@ -1,10 +1,11 @@
-"""Read the exact enrolled outside agent for the dashboard Copilot."""
+"""Find an exact enrolled agent or saved platform discovery for Copilot."""
 
 from __future__ import annotations
 
 import json
 from hashlib import sha256
 from hmac import compare_digest
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -126,6 +127,65 @@ def exact_agent(request: Request, response: Response) -> dict:
                 return _lookup_agent(request, response)
         except VisibilityStoreError as exc:
             raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+
+
+@router.get("/discovery")
+def exact_discovery(request: Request, response: Response) -> dict:
+    """Find an eligible saved discovery using the native enrollment rules."""
+    from maverick import agent_watch, outside_roster
+
+    from .app import _platform_checks_view, require_page_visible
+
+    not_found = "No available platform discovery has that record. Check Outside agents."
+    unavailable = "Platform discoveries could not be read. Try again."
+    with single_read(fresh=True):
+        require_permission(request, "admin")
+        require_page_permission(request, "/external-agents")
+        try:
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/external-agents")
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+
+        values = request.query_params.getlist("external_ref")
+        ref = values[0] if len(values) == 1 else ""
+        try:
+            valid = bool(ref) and len(ref) <= 291 and ref.isprintable() and external_agents._clean_external_ref(ref) == ref
+        except external_agents.ExternalAgentsError:
+            valid = False
+        if not valid:
+            raise HTTPException(422, "Enter one exact platform record from Outside agents.", headers=_PRIVATE)
+
+        try:
+            load_config()
+            if config_source_errors():
+                raise ValueError("Configuration unavailable")
+            if not external_agents.enabled():
+                raise HTTPException(404, not_found, headers=_PRIVATE)
+            enrolled = external_agents._load_sidecar(strict=True)
+            claimed = frozenset(str(entry.get("external_ref") or "").casefold() for entry in enrolled.values()) - {""}
+            checks = _platform_checks_view(claimed)
+            if checks is None or config_source_errors():
+                raise ValueError("Discovery unavailable")
+            match = next(
+                (entry for entry in outside_roster.eligible_discoveries(checks) if entry["external_ref"] == ref),
+                None,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- failed configuration and snapshot reads can contain private data
+            raise HTTPException(503, unavailable, headers=_PRIVATE) from exc
+
+        if match is None:
+            raise HTTPException(404, not_found, headers=_PRIVATE)
+        response.headers.update(_PRIVATE)
+        platform = outside_roster.CHECK_PLATFORMS.get(match["platform"], "custom")
+        return {
+            "id": ref,
+            "label": agent_watch._text(match.get("name"), 120) or "Discovered agent",
+            "platform": external_agents.PLATFORMS[platform],
+            "href": "/external-agents?" + urlencode({"add": ref}) + "#xa-add",
+        }
 
 
 def _enrollment(agent_id: str) -> dict | None:

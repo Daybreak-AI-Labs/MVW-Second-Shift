@@ -49,8 +49,10 @@ Early. What works today:
   acts, told to stop at its next heartbeat, and cannot start live work.
 - **Dashboard Copilot.** Find an enrolled agent or waiting approval by its
   exact ID and open the matching scorecard, connection guide or approval
-  card. Responders with access to Agent controls can review and confirm a
-  pause or resume through the same controls used on that page. Approvers can also review, approve or
+  card. Administrators can find an exact platform discovery and open its
+  enrollment review. Responders with access to Agent controls can review and
+  confirm a pause or resume through the same controls used on that page.
+  Approvers can also review, approve or
   reject an outside agent's screened action, see votes toward quorum, and
   check an interrupted decision.
 - **Agent factory.** Draft, test, review and release agents when the Second
