@@ -313,14 +313,14 @@ def _backfill_record(path: Path) -> None:
         logging.getLogger(__name__).warning("RBAC roster marker not recorded: %s", exc)
 
 
-_DISPLAY_ROSTERS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+_DISPLAY_ROSTERS: contextvars.ContextVar[tuple[dict[Path, str | None], Path | None] | None] = contextvars.ContextVar(
     "second_shift_display_rosters", default=None,
 )
 
 
 @contextmanager
-def display_roster_reads():
-    token = _DISPLAY_ROSTERS.set({})
+def display_roster_reads(*, visibility_path: Path | None = None):
+    token = _DISPLAY_ROSTERS.set(({}, visibility_path))
     try:
         yield
     finally:
@@ -333,13 +333,32 @@ def _read_role_and_marker(path: Path) -> tuple[str | None, str | None]:
     snapshot = _DISPLAY_ROSTERS.get()
     if snapshot is None:
         return record_documents.read_texts(path, _presence_marker(path))
-    if path not in snapshot:
+    saved, visibility_path = snapshot
+    if path not in saved:
         global_path, tenant_path = store_path(), tenant_store_path()
-        body, marker, tenant_body, tenant_marker = record_documents.read_texts(
-            global_path, _presence_marker(global_path), tenant_path, _presence_marker(tenant_path),
-        )
-        snapshot.update({global_path: (body, marker), tenant_path: (tenant_body, tenant_marker)})
-    return snapshot[path]
+        role_paths = global_path, _presence_marker(global_path), tenant_path, _presence_marker(tenant_path)
+        if visibility_path is not None:
+            paths = (*role_paths, visibility_path)
+            try:
+                saved.update(dict(zip(paths, record_documents.read_texts(*paths), strict=True)))
+            except OSError:
+                # A failed combined read must leave each authority to its usual error handling.
+                pass
+        if path not in saved:
+            saved.update(dict(zip(role_paths, record_documents.read_texts(*role_paths), strict=True)))
+    return saved[path], saved[_presence_marker(path)]
+
+
+def read_display_visibility(path: Path) -> str | None:
+    """Read the visibility record from the page's roster query when available."""
+    from maverick import record_documents
+
+    snapshot = _DISPLAY_ROSTERS.get()
+    if snapshot is not None:
+        saved, visibility_path = snapshot
+        if path == visibility_path and path in saved:
+            return saved[path]
+    return record_documents.at(path).read_text()
 
 
 def _load() -> dict[str, str]:

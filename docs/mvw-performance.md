@@ -643,3 +643,40 @@ In a separate local timing of the validation code, 26 cards took
 entries took 0.29–0.32 ms before and 0.17–0.18 ms after. Each value is a
 median over five batches of 20 iterations. These checks used synthetic
 records and isolated the code from I/O.
+
+### Signed page snapshots
+
+The PostgreSQL display requests for Home, Outside agents and Approvals read
+the role records, their presence markers and the page visibility record in
+one statement. Each request opens a current read. The strict visibility
+path makes its own read. Home also uses the enrollment dates from its current
+roster snapshot when it checks drift. If the roster cannot be read, drift
+still reads the enrollment record independently and names entries by ID.
+
+Both mixed bursts used 500 simultaneous page requests, 25 live agents, one
+Teams decision, four per-worker listeners and eight display slots per
+worker. The app, PostgreSQL and load driver shared four CPUs. The baseline
+was `892cf32`. Each run finished the agent workflows and Teams decision with
+zero errors.
+
+| Local mixed burst | Baseline slowest page p95 | Updated slowest page p95 | Baseline pages under 2 s | Updated pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 7.99 s | 7.51 s | 67 / 500 | 70 / 500 |
+| With named-record tracing | 8.48 s | 8.08 s | 49 / 500 | 70 / 500 |
+
+The tracing run sampled 13 requests per page. Named-record database leases
+fell from seven to five on Home, five to four on Outside agents, and three
+to two on Approvals. Every sampled page used the combined role and visibility
+statement. Each sampled Home read the enrollment sidecar once. Queue p95
+fell by 264–379 ms across the two comparisons. The 500-person simultaneous
+arrival latency item remains open.
+
+The updated build completed all 100 pages under two seconds in the separate
+arrival run. Its slowest page p95 was 1.13 seconds. With 500 active people
+and 100 agents, all 2,000 pages completed within one second and the slowest
+page p95 was 78 ms. The steady run also completed 400 screens, 400 run
+reports and ten Teams decisions with zero errors.
+
+All 72 calls in the serial run finished under 200 ms. The longest was a
+172 ms Teams decision. The local app, database and load driver shared CPU,
+so the deployment release gates still require separate resource limits.

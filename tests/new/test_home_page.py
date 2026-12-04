@@ -7,6 +7,7 @@ alert, and escape everything an agent or a platform supplied.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -228,6 +229,103 @@ def test_home_formats_only_the_five_highest_priority_visible_approvals(monkeypat
     assert [item["href"] for item in section["lines"]] == [f"/approvals#approval-{index}" for index in (3, 2, 1, 9, 8)]
     assert section["count"] == 9
     assert formatted == [item["text"] for item in section["lines"]]
+
+
+@pytest.fixture
+def home_postgres_enrollments(monkeypatch):
+    from maverick import agent_drift, agent_trust, external_agents, record_documents
+
+    sidecar = {"payroll": {"enrolled_at": "100", "description": "Payroll assistant"}}
+    reads = []
+
+    def read_pair(*paths):
+        assert paths == (agent_trust.managed_path(), external_agents.registry_path())
+        reads.append("roster")
+        return "trust", json.dumps(sidecar)
+
+    def read_one(document):
+        assert document.path == external_agents.registry_path()
+        reads.append("sidecar")
+        return json.dumps(sidecar)
+
+    monkeypatch.setattr(record_documents, "using_postgres", lambda: True)
+    monkeypatch.setattr(record_documents, "read_texts", read_pair)
+    monkeypatch.setattr(record_documents.RecordDocument, "read_text", read_one)
+    monkeypatch.setattr(agent_trust, "registry_from_managed_record", lambda _: {})
+    monkeypatch.setattr(external_agents, "enabled", lambda: True)
+    monkeypatch.setattr(agent_drift, "enabled", lambda: True)
+    monkeypatch.setattr(agent_drift, "_load_store", lambda: {"payroll": {"baseline": {}, "enrolled_at": 100}})
+    monkeypatch.setattr(agent_drift, "_evaluate_record", lambda *_args, **_kwargs: {
+        "findings_count": 1,
+        "highest_severity": "high",
+        "baseline": {},
+        "state": "drifting",
+        "findings": [{"summary": "Changed tools", "severity": "high"}],
+    })
+    return sidecar, reads
+
+
+@pytest.mark.asyncio
+async def test_postgres_home_drift_reads_enrollment_once_and_sees_the_next_generation(
+    home_postgres_enrollments, monkeypatch,
+):
+    from maverick_dashboard import _request_memo, home_page
+
+    sidecar, reads = home_postgres_enrollments
+    rendered = []
+
+    async def render(*_args):
+        section = {}
+        home_page._drift(section)
+        rendered.append((section["lines"], home_page._roster()[0]["description"]))
+
+    monkeypatch.setattr(_request_memo, "_prime_request_configuration", lambda: None)
+    page = _request_memo.RequestMemoMiddleware(render)
+
+    await page({"type": "http", "method": "GET", "path": "/"}, None, None)
+    first_findings, first_name = rendered[0]
+    assert [row["text"] for row in first_findings] == ["Payroll assistant: Changed tools"]
+    assert first_name == "Payroll assistant"
+    assert reads == ["roster"]
+
+    sidecar["payroll"].update(enrolled_at="120", description="New payroll assistant")
+    await page({"type": "http", "method": "GET", "path": "/"}, None, None)
+    assert rendered[1] == ([], "New payroll assistant")
+    assert reads == ["roster", "roster"]
+
+
+def test_postgres_home_drift_keeps_raw_enrollment_dates_for_rows_missing_trust(home_postgres_enrollments):
+    from maverick_dashboard import home_page
+
+    sidecar, reads = home_postgres_enrollments
+    sidecar["payroll"]["reviewed_discovery"] = True
+    section = {}
+    home_page._drift(section)
+    assert [row["text"] for row in section["lines"]] == ["payroll: Changed tools"]
+    assert reads == ["roster"]
+
+
+def test_postgres_home_drift_falls_back_when_trust_cannot_be_read(home_postgres_enrollments, monkeypatch):
+    from maverick import agent_trust
+    from maverick_dashboard import home_page
+
+    _, reads = home_postgres_enrollments
+    monkeypatch.setattr(agent_trust, "registry_from_managed_record", _boom)
+    section = {}
+    home_page._drift(section)
+    assert [row["text"] for row in section["lines"]] == ["payroll: Changed tools"]
+    assert reads == ["roster", "sidecar"]
+
+
+def test_postgres_home_drift_refuses_an_unreadable_sidecar(home_postgres_enrollments):
+    from maverick import external_agents
+    from maverick_dashboard import home_page
+
+    sidecar, reads = home_postgres_enrollments
+    sidecar["payroll"] = None
+    with pytest.raises(external_agents.ExternalAgentsDependencyError):
+        home_page._drift({})
+    assert reads == ["roster", "sidecar"]
 
 
 # ----------------------------------------------------------------- escaping

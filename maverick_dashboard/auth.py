@@ -15,6 +15,7 @@ import asyncio
 import contextvars
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 from fastapi import HTTPException, Request, WebSocket
 from starlette.concurrency import run_in_threadpool
@@ -690,7 +691,7 @@ _DISPLAY_ROLES = contextvars.ContextVar("second_shift_display_roles", default=No
 
 
 @contextmanager
-def display_role_reads():
+def display_role_reads(*, visibility_path: Path | None = None):
     """Share each display role for one template render."""
     if _DISPLAY_ROLES.get() is not None:
         yield
@@ -699,7 +700,7 @@ def display_role_reads():
 
     token = _DISPLAY_ROLES.set({})
     try:
-        with display_roster_reads():
+        with display_roster_reads(visibility_path=visibility_path):
             yield
     finally:
         _DISPLAY_ROLES.reset(token)

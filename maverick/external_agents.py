@@ -3892,6 +3892,21 @@ def roster(*, registry: dict[str, Any] | None = None,
     else:
         registry = load_registry(strict=strict) if registry is None else registry
         sidecar = _load_sidecar(strict=strict)
+    return _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=now)
+
+
+def roster_with_enrollment_dates() -> tuple[list[dict], dict[str, object]]:
+    """Read the PostgreSQL roster and drift's enrollment dates in one snapshot."""
+    from .config import get_external_agents
+
+    legacy_allowed = get_external_agents()["allow_legacy_signatures"]
+    registry, sidecar = _read_postgres_roster()
+    rows = _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=None)
+    return rows, {agent_id: entry.get("enrolled_at") for agent_id, entry in sidecar.items()}
+
+
+def _roster_rows(registry: dict, sidecar: dict[str, dict], *, legacy_allowed: bool,
+                 now: float | None) -> list[dict]:
     moment = time.time() if now is None else now
     out = []
     for agent_id, meta in sorted(sidecar.items()):

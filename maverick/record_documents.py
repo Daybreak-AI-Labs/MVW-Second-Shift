@@ -76,7 +76,10 @@ def read_texts(*paths: Path) -> tuple[str | None, ...]:
         return ()
     if not using_postgres() or _HELD.get():
         return tuple(at(path).read_text() for path in paths)
-    keys = [_key(path) for path in paths]
+    from .paths import maverick_home
+
+    home = maverick_home().resolve()
+    keys = [_key(path, resolved_home=home) for path in paths]
     with _transaction(read_statement=True) as cursor:
         _run(cursor, f"SELECT key, body FROM {TABLE} WHERE key = ANY(%s)", (keys,))
         saved = dict(cursor.fetchall())
@@ -174,14 +177,15 @@ class RecordDocument:
 
 # -------------------------------------------------------------- Postgres
 
-def _key(path: Path) -> str:
+def _key(path: Path, *, resolved_home: Path | None = None) -> str:
     """The record's name in the table: its path relative to the data folder,
     with forward slashes, so a tenant's records stay apart as their files do."""
-    from .paths import maverick_home
+    if resolved_home is None:
+        from .paths import maverick_home
 
-    home = maverick_home().resolve()
+        resolved_home = maverick_home().resolve()
     try:
-        relative = path.resolve().relative_to(home)
+        relative = path.resolve().relative_to(resolved_home)
     except ValueError:
         raise RecordDocumentError("a record must be kept in the data folder") from None
     key = relative.as_posix()

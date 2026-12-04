@@ -511,7 +511,9 @@ def _read_overrides(*, strict: bool = False) -> dict[str, dict[str, bool]]:
     from maverick.record_documents import at
 
     try:
-        text = at(store_path()).read_text()
+        path = store_path()
+        text = (rbac.read_display_visibility(path) if not strict and _DISPLAY_OVERRIDES.get() is not None
+                else at(path).read_text())
         if text is None:
             return {}
         data = json.loads(text)

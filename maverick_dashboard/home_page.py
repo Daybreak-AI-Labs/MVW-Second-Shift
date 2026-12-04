@@ -123,12 +123,21 @@ def _agents_enabled() -> bool:
     return bool(external_agents.enabled())
 
 
-def _roster() -> list[dict]:
-    from maverick.external_agents import roster
+def _roster_snapshot() -> tuple[list[dict], dict[str, object] | None]:
+    from maverick import external_agents, record_documents
 
     from ._request_memo import memoized
 
-    return memoized("home.agent_roster", roster)
+    def read():
+        if record_documents.using_postgres():
+            return external_agents.roster_with_enrollment_dates()
+        return external_agents.roster(), None
+
+    return memoized("home.agent_roster", read)
+
+
+def _roster() -> list[dict]:
+    return _roster_snapshot()[0]
 
 
 def _drift(section: dict) -> None:
@@ -136,11 +145,13 @@ def _drift(section: dict) -> None:
 
     if not _agents_enabled() or not agent_drift.enabled():
         return
+    enrollment_dates = None
     try:
-        names = {row["id"]: _agent_name(row) for row in _roster()}
+        roster, enrollment_dates = _roster_snapshot()
+        names = {row["id"]: _agent_name(row) for row in roster}
     except Exception:  # noqa: BLE001 - names are a convenience; the findings do not depend on them
         names = {}
-    rows = agent_drift.roster_view(findings_only=True)
+    rows = agent_drift.roster_view(findings_only=True, enrollment_dates=enrollment_dates)
     rows.sort(key=lambda row: (-_DRIFT_RANK.get(row["highest_severity"], 0), -float(row["last_observed_at"] or 0)))
     items: list[dict] = []
     total = 0

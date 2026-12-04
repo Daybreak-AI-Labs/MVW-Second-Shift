@@ -1450,19 +1450,22 @@ def _alert(agent_id: str, new: list[dict], *, contained: bool, failed: bool) -> 
         log.warning("agent_drift: alert delivery failed", exc_info=True)
 
 
-def roster_view(*, now: float | None = None, findings_only: bool = False) -> list[dict]:
+def roster_view(*, now: float | None = None, findings_only: bool = False,
+                enrollment_dates: dict[str, object] | None = None) -> list[dict]:
     """One row per enrolled agent: ``{agent_id, state, findings_count,
     highest_severity, baseline_approved_at, baseline_approved_by,
     last_observed_at}``. Reads only. An unreadable record or enrollment
     sidecar raises instead of returning a reassuring empty list. The findings
     view includes the findings in each row and skips agents without a baseline.
+    Home can supply dates from its current strict roster snapshot.
     """
     cfg = settings()
     moment = _now(now)
     active = _active(cfg)
     agents = _load_store()
     rows = []
-    enrolled = _enrolled_ids()
+    enrolled = (_enrolled_ids() if enrollment_dates is None else
+                {agent_id: _amount(stamp) for agent_id, stamp in enrollment_dates.items()})
     for agent_id in sorted(enrolled):
         record = _current_record(agents, agent_id, enrolled)
         if findings_only and not isinstance(_dict(record).get("baseline"), dict):
