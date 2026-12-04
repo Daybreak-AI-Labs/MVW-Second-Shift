@@ -14,8 +14,8 @@ the dashboard:
   request is approved only after a second, explicit step, and -- when
   ``[approval] require_acknowledgement`` is on -- an acknowledgement that the
   person read what it will do, plus the typed word ``APPROVE`` for Critical.
-  Every surface writes the same ``approval_confirmation`` audit event, tagged
-  with the channel.
+  The native confirmation audit is tagged with the channel. Reviewed
+  dashboard votes carry the same acknowledgement in the signed decision.
 * :func:`separate_approver_refusal` says when the person who asked for a High
   or Critical action must leave the approval to someone else (``[approval]
   separate_approver``); :func:`require_separate_approver` refuses such a vote
@@ -184,6 +184,19 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
     except Exception:  # noqa: BLE001 -- the task link is a reading aid, never authority
         approval = None
     task = getattr(approval, "goal_id", None)
+    acknowledgement = {}
+    acknowledged_risk = getattr(event, "acknowledgement", None)
+    if acknowledged_risk is not None:
+        if (acknowledged_risk not in CONFIRM_RISKS or event.status != "approved"
+                or not getattr(event, "review_revision", None)):
+            log.error("approval acknowledgement is invalid (event_id=%s)", event.event_id)
+            return False
+        acknowledgement = {
+            "risk": acknowledged_risk,
+            "acknowledged": True,
+            "typed_confirmation": acknowledged_risk == "critical",
+            "channel": "dashboard",
+        }
     try:
         written = audit_event(
             EventKind.APPROVAL_DECISION,
@@ -195,6 +208,7 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
             decided_by=event.decided_by,
             occurred_at=float(event.created_at),
             summary=decision_summary(world, event),
+            **acknowledgement,
             **_self_approval(world, event),
         )
     except AuditRefused as exc:
@@ -464,10 +478,10 @@ def require_current_card(approval: Any, *, binding: str | None, now: float | Non
         raise ChannelApprovalRefused(reason, str(exc)) from exc
 
 
-def require_acknowledgement(approval: Any, *, who: str, channel: str, decision: str = "approved",
-                            confirmed: bool = False, acknowledged: bool | None = None,
-                            typed_confirmation: str | None = None) -> None:
-    """The confirmation step for High and Critical risk, on every surface.
+def validate_acknowledgement(approval: Any, *, decision: str = "approved", confirmed: bool = False,
+                             acknowledged: bool | None = None, typed_confirmation: str | None = None,
+                             required: bool | None = None) -> str | None:
+    """Validate confirmation and return the acknowledged risk without writing audit.
 
     Approving needs the second step (``confirmed``: the dashboard's
     confirmation panel, a chat confirm card or dialog) and, while
@@ -475,23 +489,21 @@ def require_acknowledgement(approval: Any, *, who: str, channel: str, decision: 
     person read what the action will do (``acknowledged``; the dashboard and
     Teams send it as a field, Slack's confirm dialog is the acknowledgement,
     so ``None`` means "the same as confirmed") plus the typed word ``APPROVE``
-    for Critical risk. Rejecting never needs the second step; a confirmed
-    rejection is still recorded. The outcome is written to the audit log as
-    ``approval_confirmation`` with the channel.
+    for Critical risk. A confirmed rejection may also be acknowledged.
     """
-    from . import audit
-
     risk = str(getattr(approval, "risk", "") or "").lower()
     if risk not in CONFIRM_RISKS:
-        return
+        return None
     approving = decision == "approved"
     if approving and not confirmed:
         raise ChannelApprovalRefused(
             "confirm_required",
             f"This is a {risk} risk action. Confirm it before it is approved.",
         )
-    if not approval_requires_acknowledgement():
-        return
+    if required is None:
+        required = approval_requires_acknowledgement()
+    if not required:
+        return None
     if approving:
         if not (confirmed if acknowledged is None else bool(acknowledged)):
             raise ChannelApprovalRefused(
@@ -505,7 +517,23 @@ def require_acknowledgement(approval: Any, *, who: str, channel: str, decision: 
                 "Type APPROVE to confirm this critical action.",
             )
     elif not confirmed:
+        return None
+    return risk
+
+
+def require_acknowledgement(approval: Any, *, who: str, channel: str, decision: str = "approved",
+                            confirmed: bool = False, acknowledged: bool | None = None,
+                            typed_confirmation: str | None = None) -> None:
+    """Validate and audit native dashboard or chat confirmation."""
+    from . import audit
+
+    risk = validate_acknowledgement(
+        approval, decision=decision, confirmed=confirmed, acknowledged=acknowledged,
+        typed_confirmation=typed_confirmation,
+    )
+    if risk is None:
         return
+    approving = decision == "approved"
     label = safe_action_label(approval)
     where = "" if channel == "dashboard" else f" on {channel}"
     recorded = audit.audit_event(
@@ -560,4 +588,5 @@ __all__ = [
     "separate_approver_refusal",
     "slack_announcements_configured",
     "held_for_undo",
+    "validate_acknowledgement",
 ]

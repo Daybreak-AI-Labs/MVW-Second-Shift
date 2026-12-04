@@ -2,8 +2,35 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.mark.parametrize(("risk", "required", "confirmed", "acknowledged", "typed", "result"), [
+    ("high", True, True, True, "", "high"),
+    ("critical", True, True, True, "  APPROVE  ", "critical"),
+    ("critical", False, True, False, "", None),
+    ("high", True, False, True, "", "confirm_required"),
+    ("high", True, True, False, "", "acknowledgement_required"),
+    ("critical", True, True, True, "confirm", "typed_confirmation_required"),
+])
+def test_validate_acknowledgement_is_pure(monkeypatch, risk, required, confirmed, acknowledged, typed, result):
+    from maverick import audit
+    from maverick.channel_approvals import ChannelApprovalRefused, validate_acknowledgement
+
+    monkeypatch.setattr(audit, "audit_event", lambda *args, **kwargs: pytest.fail("validation wrote audit"))
+    options = {
+        "required": required, "confirmed": confirmed, "acknowledged": acknowledged,
+        "typed_confirmation": typed,
+    }
+    approval = SimpleNamespace(risk=risk)
+    if result is None or result == risk:
+        assert validate_acknowledgement(approval, **options) == result
+    else:
+        with pytest.raises(ChannelApprovalRefused) as refusal:
+            validate_acknowledgement(approval, **options)
+        assert refusal.value.reason == result
 
 
 @pytest.mark.parametrize("sign", [False, True])
@@ -141,6 +168,7 @@ def test_sqlite_v30_migration_creates_outbox_and_reports_head(tmp_path):
         "created_at",
         "delivered_at",
         "review_revision",
+        "acknowledgement",
     }
 
 
@@ -158,7 +186,8 @@ def test_postgres_v30_migration_is_additive_tenant_scoped_and_rls_bound():
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-def test_review_revision_survives_outbox_delivery_and_reopen(tmp_path, request, backend):
+@pytest.mark.parametrize(("decision", "acknowledgement"), [("denied", None), ("approved", "critical")])
+def test_review_revision_survives_outbox_delivery_and_reopen(tmp_path, request, backend, decision, acknowledgement):
     from functools import partial
 
     from maverick.approval_cards import decode_approval_detail, encode_operation_approval_detail
@@ -184,36 +213,42 @@ def test_review_revision_survives_outbox_delivery_and_reopen(tmp_path, request, 
     with open_world() as world:
         native_id = world.create_approval("native decision", risk="low")
         native_event = world.decide_approval_audited(native_id, "denied", decided_by=actor)
-        approval_id = world.create_approval(action, risk="low", detail=detail)
+        approval_id = world.create_approval(action, risk=acknowledgement or "low", detail=detail)
         row = world.get_approval(approval_id)
         reviewed = {
-            "actor": actor, "approval_id": approval_id, "status": "denied",
-            "event_id": world.approval_audit_event_id(approval_id, "denied", actor),
+            "actor": actor, "approval_id": approval_id, "status": decision,
+            "event_id": world.approval_audit_event_id(approval_id, decision, actor),
             "identity": approval_review_identity(row), "content_owner": "",
             "binding": decode_approval_detail(detail)["binding_sha256"],
             "state": world.approval_state(approval_id), "receipt_revision": receipt,
+            "acknowledgement": acknowledgement,
         }
-        event = world.decide_approval_audited(approval_id, "denied", decided_by=actor,
+        event = world.decide_approval_audited(approval_id, decision, decided_by=actor,
                                               reviewed_card=reviewed)
         assert native_event.review_revision is None
+        assert native_event.acknowledgement is None
         assert event.review_revision == receipt
+        assert event.acknowledgement == acknowledgement
         assert world.pending_approval_audit_events(approval_id=approval_id) == [event]
 
     with open_world() as reopened:
         assert reopened.get_approval_audit_event(event.event_id) == event
-        assert reopened.decide_approval_audited(approval_id, "denied", decided_by=actor) == event
+        assert reopened.decide_approval_audited(approval_id, decision, decided_by=actor) == event
         assert reopened.mark_approval_audit_delivered(event.event_id)
-        assert reopened.get_approval_audit_event(event.event_id).review_revision == receipt
+        delivered = reopened.get_approval_audit_event(event.event_id)
+        assert delivered.review_revision == receipt
+        assert delivered.acknowledgement == acknowledgement
         assert reopened.get_approval_audit_event(native_event.event_id).review_revision is None
-        assert reopened.get_approval(approval_id).status == "denied"
+        assert reopened.get_approval(approval_id).status == decision
 
 
-def test_sqlite_v57_upgrade_preserves_existing_outbox(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_version", [56, 57])
+def test_sqlite_review_migrations_preserve_existing_outbox(tmp_path, monkeypatch, prior_version):
     from maverick import world_model
 
     path = tmp_path / "world.db"
     with monkeypatch.context() as prior:
-        prior.setattr(world_model, "SCHEMA_VERSION", 56)
+        prior.setattr(world_model, "SCHEMA_VERSION", prior_version)
         with world_model.WorldModel(path) as old:
             approval_id = old.create_approval("old decision", risk="low")
             event_id = old.approval_audit_event_id(approval_id, "denied", "reviewer")
@@ -227,23 +262,27 @@ def test_sqlite_v57_upgrade_preserves_existing_outbox(tmp_path, monkeypatch):
 
     with world_model.WorldModel(path) as upgraded:
         event = upgraded.get_approval_audit_event(event_id)
-        assert upgraded.schema_version == 57
+        assert upgraded.schema_version == 58
         assert event.matches(approval_id, "denied", "reviewer")
         assert event.review_revision is None
+        assert event.acknowledgement is None
 
 
-def test_postgres_v57_upgrade_preserves_existing_outbox(postgres_test_dsn):
+@pytest.mark.parametrize("prior_version", [56, 57])
+def test_postgres_review_migrations_preserve_existing_outbox(postgres_test_dsn, prior_version):
     from maverick.world_model_backends import postgres
 
     with postgres.PostgresWorldModel(postgres_test_dsn) as old:
         approval_id = old.create_approval("old decision", risk="low")
         original = old.decide_approval_audited(approval_id, "denied", decided_by="reviewer")
         with old._tx() as cur:
-            cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN review_revision")
-            cur.execute("DELETE FROM schema_migrations WHERE version = 57")
+            cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN acknowledgement")
+            if prior_version == 56:
+                cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN review_revision")
+            cur.execute("DELETE FROM schema_migrations WHERE version > %s", (prior_version,))
 
     with postgres.PostgresWorldModel(postgres_test_dsn) as upgraded:
-        assert upgraded.schema_version == 57
+        assert upgraded.schema_version == 58
         assert upgraded.get_approval_audit_event(original.event_id) == original
 
 

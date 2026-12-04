@@ -19,8 +19,10 @@ import time
 from fastapi import HTTPException
 
 from maverick.channel_approvals import (
+    CONFIRM_RISKS,
     SETTINGS_PROVENANCE,
     ChannelApprovalRefused,
+    approval_requires_acknowledgement,
     audit_approval_decision,
     record_vote,
     require_acknowledgement,
@@ -28,6 +30,7 @@ from maverick.channel_approvals import (
     require_separate_approver,
     safe_action_label,
     separate_approver_refusal,
+    validate_acknowledgement,
 )
 
 log = logging.getLogger(__name__)
@@ -87,27 +90,42 @@ def _require_separate_approver(world, approval_id: int, who: str) -> None:
 
 
 def _require_acknowledgement(world, approval_id: int, payload: dict, who: str, *,
-                             channel: str = "dashboard") -> None:
+                             channel: str = "dashboard", reviewed: dict | None = None) -> str | None:
     """High and critical risk approvals need an explicit acknowledgement.
 
     The Approvals page collects it in its confirmation step; API callers send
     ``{"acknowledged": true}`` and, for critical risk, ``"confirmation":
     "approve"`` typed by the person; the Teams confirm card sends the same
     payload. Off via ``[approval] require_acknowledgement = false``. The outcome
-    is written to the audit log as ``approval_confirmation`` with the channel.
+    is written to the audit log as ``approval_confirmation`` on the native
+    route. A reviewed vote returns the verified risk for its signed receipt.
     """
     approval = world.get_approval(approval_id)
     if approval is None or approval.status != "pending":
-        return
+        return None
     payload = payload if isinstance(payload, dict) else {}
+    acknowledged = payload.get("acknowledged") is True
+    typed_confirmation = str(payload.get("confirmation") or "")
     try:
+        if reviewed is not None:
+            required = approval.risk in CONFIRM_RISKS and approval_requires_acknowledgement()
+            if reviewed.get("acknowledgement_required") is not required:
+                raise ChannelApprovalRefused(
+                    "stale_card", "The confirmation requirements changed. Read the request and review it again.",
+                )
+            if payload.get("confirmed") is not True:
+                raise ChannelApprovalRefused("confirm_required", "Confirm this request before approving it.")
+            return validate_acknowledgement(
+                approval, confirmed=True, acknowledged=acknowledged,
+                typed_confirmation=typed_confirmation, required=required,
+            )
         require_acknowledgement(
             approval, who=who, channel=channel, decision="approved", confirmed=True,
-            acknowledged=payload.get("acknowledged") is True,
-            typed_confirmation=str(payload.get("confirmation") or ""),
+            acknowledged=acknowledged, typed_confirmation=typed_confirmation,
         )
     except ChannelApprovalRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return None
 
 
 def _record_vote_or_raise(world, approval_id: int, status: str, who: str, *,
@@ -344,7 +362,7 @@ def decide_from_channel(*, approval_id: int, status: str, principal: str, bindin
                 "not in Teams.", status_code=403, reason="dashboard_only")
         vote_guard = None
         if world.get_approval_audit_event(world.approval_audit_event_id(approval_id, status, who)) is None:
-            vote_guard = guard(world, approval, who, status, binding, bind_state=False)
+            vote_guard = guard(world, approval, who, status, binding)
         if approving:
             require_current_card(approval, binding=binding)
             try:

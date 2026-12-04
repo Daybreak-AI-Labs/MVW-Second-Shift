@@ -1218,7 +1218,7 @@ def _decider_name(principal) -> str:
     return humanize_principal(principal).name
 
 
-def _approval_decision_response(world, event, audit_delivered: bool) -> Response:
+def _approval_decision_response(world, event, audit_delivered: bool, *, report_state_read: bool = False) -> Response:
     """Make pending-vs-effective state explicit at the HTTP boundary."""
     try:
         state = world.approval_state(event.approval_id) or {}
@@ -1227,9 +1227,10 @@ def _approval_decision_response(world, event, audit_delivered: bool) -> Response
     # conservative state derivable from the delivery result.
     # failure-policy: fail_soft_with_audit
     except Exception:
-        log.exception(
+        log.error(
             "approval state read failed after accepted decision (event_id=%s)",
             event.event_id,
+            exc_info=not report_state_read,
         )
         state = {}
     fallback_status = (
@@ -1240,12 +1241,16 @@ def _approval_decision_response(world, event, audit_delivered: bool) -> Response
         "X-Second-Shift-Decision-Id": event.event_id,
         "X-Second-Shift-Approval-Audit": ("delivered" if audit_delivered else "pending"),
         "X-Second-Shift-Approval-State": approval_status,
-        "X-Second-Shift-Approval-Count": str(state.get("approved_count", 0)),
-        "X-Second-Shift-Approval-Required": str(state.get("approvals_required", 1)),
         "X-Second-Shift-Decided-By": (
             _decider_name(event.decided_by).encode("ascii", "backslashreplace").decode("ascii")
         ),
     }
+    current_state = bool(state.get("status")) and {"approved_count", "approvals_required"} <= state.keys()
+    if report_state_read:
+        common_headers["X-Second-Shift-Approval-State-Read"] = "current" if current_state else "unavailable"
+    if current_state or not report_state_read:
+        common_headers["X-Second-Shift-Approval-Count"] = str(state.get("approved_count", 0))
+        common_headers["X-Second-Shift-Approval-Required"] = str(state.get("approvals_required", 1))
     if audit_delivered and approval_status != "pending" and _held_for_undo(world, event.approval_id):
         from maverick.safety.consent import approval_undo_grace_seconds
 
@@ -1280,6 +1285,7 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
     if status not in {"approved", "denied"}:
         raise HTTPException(422, "Choose approve or reject.")
     approving = status == "approved"
+    reviewed_approval = approving and reviewed is not None and reviewed.get("receipt_revision") is not None
     require_approval_authority(request, action="approval.approve" if approving else "approval.deny",
                                resource=str(approval_id))
     who, world = _supervisor(request), _world()
@@ -1294,15 +1300,18 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
         event_id = world.approval_audit_event_id(approval_id, status, who)
         if original is not None and world.get_approval_audit_event(event_id) is None:
             vote_guard = guard(world, original, who, status,
-                               request.headers.get("X-Second-Shift-Approval-Binding", "") if binding is None else binding,
-                               bind_state=False)
+                               request.headers.get("X-Second-Shift-Approval-Binding", "") if binding is None else binding)
     if approving:
         if binding is None:
             _require_current_decision_card(world, approval_id, request)
         else:
             require_current_decision_card(world, approval_id, binding)
         _require_separate_approver(world, approval_id, who)
-        _require_acknowledgement(world, approval_id, payload, who, channel="dashboard")
+        if reviewed_approval:
+            acknowledgement = _require_acknowledgement(world, approval_id, payload, who, reviewed=reviewed)
+            vote_guard = {**reviewed, "acknowledgement": acknowledgement}
+        else:
+            _require_acknowledgement(world, approval_id, payload, who, channel="dashboard")
     reason = " ".join(str(payload.get("reason") or "").split())[:2000] if not approving else ""
     before = world.get_approval(approval_id) if reason else None
     effect_options = {"effect_guard": effect_guard} if effect_guard is not None else {}
@@ -1328,7 +1337,7 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
             summary=f"{who} rejected '{label}' and gave a reason: {reason}",
         ):
             log.warning("approval rejection reason audit write failed (approval_id=%s)", approval_id)
-    return _approval_decision_response(world, event, delivered)
+    return _approval_decision_response(world, event, delivered, report_state_read=reviewed_approval)
 
 
 @router.post(

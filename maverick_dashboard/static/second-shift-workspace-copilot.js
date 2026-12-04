@@ -17,14 +17,17 @@
   var reason = element("reason");
   var pause = element("pause");
   var resume = element("resume");
+  var approve = element("approve");
   var reject = element("reject");
   var checkDecision = element("check-decision");
   var selected = null;
-  var rejection = null;
+  var approvalRecord = null;
+  var pendingDecision = null;
   var busy = false;
   var invalidated = false;
-  var reviewOpen = false;
+  var reviewDialog = null;
   var confirmation = document.getElementById("mv-confirm");
+  var approvalForm = document.getElementById("mv-form");
 
   function message(text, error) {
     status.textContent = text;
@@ -40,6 +43,7 @@
     pause.disabled = value || invalidated;
     resume.disabled = value || invalidated;
     reason.disabled = value || invalidated;
+    approve.disabled = value || invalidated;
     reject.disabled = value || invalidated;
     checkDecision.disabled = value || invalidated;
   }
@@ -59,8 +63,10 @@
 
   function showRecord(item, approval) {
     selected = approval ? null : item;
-    rejection = approval && item.rejection ? {item: item, waiting: false, decisionId: ""} : null;
-    reject.hidden = !rejection;
+    approvalRecord = approval ? item : null;
+    pendingDecision = null;
+    approve.hidden = !approvalRecord || !approvalRecord.approval;
+    reject.hidden = !approvalRecord || !approvalRecord.rejection;
     checkDecision.hidden = true;
     record.hidden = !item;
     reason.value = "";
@@ -96,8 +102,8 @@
 
   function invalidate() {
     invalidated = true;
-    if (reviewOpen && confirmation && confirmation.open) {
-      confirmation.dispatchEvent(new Event("cancel", {cancelable: true}));
+    if (reviewDialog && reviewDialog.open) {
+      reviewDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
     }
     recordId.value = "";
     showRecord(null);
@@ -128,15 +134,33 @@
     }, "find this approval");
     if (!data || data.id !== Number(id) || data.href !== "/approvals#approval-" + id ||
         typeof data.label !== "string" ||
-        (data.rejection && (
-          typeof data.target !== "string" || !data.target ||
-          typeof data.rejection.summary !== "string" || !data.rejection.summary ||
-          typeof data.rejection.review_revision !== "string" ||
-          !/^[0-9a-f]{64}$/.test(data.rejection.review_revision)
-        ))) {
+        (data.rejection && !hasReview(data, data.rejection)) ||
+        (data.approval && (!hasReview(data, data.approval) ||
+          typeof data.approval.acknowledgement_required !== "boolean" ||
+          typeof data.approval.typed_confirmation_required !== "boolean" ||
+          !validTally(data.approval.approved_count, data.approval.approvals_required)))) {
       throw new Error("Second Shift could not identify that exact approval. Try again.");
     }
     return data;
+  }
+
+  function hasReview(item, review) {
+    return typeof item.target === "string" && !!item.target &&
+      typeof review.summary === "string" && !!review.summary &&
+      typeof review.review_revision === "string" && /^[0-9a-f]{64}$/.test(review.review_revision);
+  }
+
+  function validTally(count, required) {
+    return Number.isSafeInteger(count) && count >= 0 &&
+      Number.isSafeInteger(required) && required > 0;
+  }
+
+  function tallyText(count, required) {
+    return count + " of " + required + " required approvals received.";
+  }
+
+  function confirmsApproval(value) {
+    return typeof value === "string" && value.length <= 64 && value.trim().toLowerCase() === "approve";
   }
 
   function lookingForApproval() {
@@ -213,12 +237,12 @@
     // Keep the opener focusable for the shared dialog to restore on cancel.
     busy = true;
     try {
-      reviewOpen = !confirmation || !confirmation.open;
+      reviewDialog = confirmation && !confirmation.open ? confirmation : null;
       var confirmed = await window.mvConfirm(
         (pausing ? "Pause " : "Resume ") + reviewed.label + " (" + reviewed.id + ")?" + description,
         {okText: label}
       );
-      reviewOpen = false;
+      reviewDialog = null;
       if (!confirmed || invalidated) return;
       setBusy(true);
       var fresh = await lookup(reviewed.id);
@@ -255,7 +279,7 @@
         ? "The agent or its controls changed. Find the agent again and review the current record."
         : "Second Shift could not confirm the change. Find the agent again and check its current state before retrying.", true);
     } finally {
-      reviewOpen = false;
+      reviewDialog = null;
       setBusy(false);
       if (!invalidated && !panel.hidden && document.activeElement === document.body && !actionButton.hidden) {
         actionButton.focus();
@@ -263,63 +287,171 @@
     }
   }
 
-  function waitForDecision(text, error) {
-    rejection.waiting = true;
+  async function reviewApproval(reviewed) {
+    // The shared prompt fallback only shows fields, so it cannot present
+    // the full review the person is about to confirm.
+    if (!approvalForm || typeof approvalForm.showModal !== "function" ||
+        typeof window.mvForm !== "function") {
+      throw new Error("Review dialog unavailable");
+    }
+    if (approvalForm.open) return null;
+    var review = reviewed.approval;
+    var fields = [];
+    if (review.acknowledgement_required) {
+      fields.push({key: "acknowledged", type: "bool", label: "I read what this action will do"});
+    }
+    if (review.typed_confirmation_required) {
+      fields.push({key: "confirmation", type: "text", label: "Type APPROVE",
+        required: true, preserveWhitespace: true});
+    }
+    reviewDialog = approvalForm;
+    var result = window.mvForm("Approve request #" + reviewed.id + "?", fields, {okText: "Confirm approval"});
+    var details = document.createElement("div");
+    details.id = "workspace-copilot-approval-review";
+    var target = document.createElement("p");
+    target.setAttribute("data-user-content", "");
+    target.dir = "auto";
+    target.textContent = reviewed.label + " for " + reviewed.target +
+      (reviewed.risk ? " · " + reviewed.risk + " risk" : "");
+    var summary = document.createElement("p");
+    summary.setAttribute("data-user-content", "");
+    summary.dir = "auto";
+    summary.textContent = review.summary;
+    var consequence = document.createElement("p");
+    consequence.textContent = "This records your approval. The action may proceed once it has all required approvals and passes its other checks.";
+    var progress = document.createElement("p");
+    progress.textContent = tallyText(review.approved_count, review.approvals_required);
+    details.append(target, summary, consequence, progress);
+    document.getElementById("mv-form-fields").prepend(details);
+    var describedBy = approvalForm.getAttribute("aria-describedby");
+    approvalForm.setAttribute("aria-describedby", details.id);
+    var submit = document.getElementById("mv-form-ok");
+    var acknowledgement = document.getElementById("mvf-acknowledged");
+    var typed = document.getElementById("mvf-confirmation");
+    function validate() {
+      submit.disabled = (!!acknowledgement && !acknowledgement.checked) ||
+        (!!typed && !confirmsApproval(typed.value));
+    }
+    if (acknowledgement) {
+      acknowledgement.required = true;
+      acknowledgement.addEventListener("change", validate);
+    }
+    if (typed) {
+      typed.autocomplete = "off";
+      typed.spellcheck = false;
+      typed.maxLength = 64;
+      typed.addEventListener("input", validate);
+    }
+    validate();
+    document.getElementById("mv-form-cancel").focus();
+    try {
+      var values = await result;
+      if (!values ||
+          (review.acknowledgement_required && values.acknowledged !== true) ||
+          (review.typed_confirmation_required && !confirmsApproval(values.confirmation))) return null;
+      return values;
+    } finally {
+      details.remove();
+      if (describedBy === null) approvalForm.removeAttribute("aria-describedby");
+      else approvalForm.setAttribute("aria-describedby", describedBy);
+      if (acknowledgement) acknowledgement.removeEventListener("change", validate);
+      if (typed) {
+        typed.removeEventListener("input", validate);
+        typed.value = "";
+      }
+      submit.disabled = false;
+    }
+  }
+
+  function waitForDecision(decision, text, error) {
+    pendingDecision = decision;
+    approve.hidden = true;
     reject.hidden = true;
     checkDecision.hidden = false;
     message(text, error);
   }
 
-  async function rejectApproval(checking) {
-    if (busy || invalidated || !rejection || rejection.waiting !== checking) return;
-    var reviewed = rejection.item;
+  function finishDecision(text) {
+    approvalRecord = null;
+    pendingDecision = null;
+    approve.hidden = true;
+    reject.hidden = true;
+    checkDecision.hidden = true;
+    open.href = "/approvals";
+    open.textContent = "Open approvals";
+    message(text);
+  }
+
+  function approvalReceipt(answer, state) {
+    if (state === "approved") return "Request approved.";
+    if (state === "denied") return "Your approval is recorded. The request was rejected.";
+    if (state !== "pending") return "";
+    var text = "Your approval is recorded.";
+    if (answer.headers.get("X-Second-Shift-Approval-State-Read") !== "current") return text;
+    var count = answer.headers.get("X-Second-Shift-Approval-Count");
+    var required = answer.headers.get("X-Second-Shift-Approval-Required");
+    if (/^\d+$/.test(count || "") && /^\d+$/.test(required || "") && validTally(Number(count), Number(required))) {
+      text += " " + tallyText(Number(count), Number(required));
+    }
+    return text;
+  }
+
+  async function decideApproval(action, checking) {
+    if (busy || invalidated || !approvalRecord || !!pendingDecision !== checking) return;
+    var approving = action === "approve";
+    var reviewed = approvalRecord;
+    var review = approving ? reviewed.approval : reviewed.rejection;
+    if (!review) return;
+    var decision = pendingDecision || {action: action, id: ""};
     var submitted = false;
     busy = true;
     try {
-      if (!checking) {
-        reviewOpen = !confirmation || !confirmation.open;
+      var values = null;
+      if (!checking && approving) {
+        values = await reviewApproval(reviewed);
+        reviewDialog = null;
+        if (!values || invalidated) return;
+      } else if (!checking) {
+        reviewDialog = confirmation && !confirmation.open ? confirmation : null;
         var confirmed = await window.mvConfirm(
           "Reject request #" + reviewed.id + " for " + reviewed.target + "? " +
           reviewed.rejection.summary + ". Second Shift will keep this screened action blocked.",
           {okText: "Confirm rejection", danger: true}
         );
-        reviewOpen = false;
+        reviewDialog = null;
         if (!confirmed || invalidated) return;
       }
       setBusy(true);
       var body = {
         approval_id: reviewed.id,
-        review_revision: reviewed.rejection.review_revision,
+        review_revision: review.review_revision,
         confirmed: true
       };
       if (checking) body.receipt_only = true;
+      if (values && review.acknowledgement_required) body.acknowledged = true;
+      if (values && review.typed_confirmation_required) body.confirmation = values.confirmation;
       submitted = true;
-      message(checking ? "Checking the decision…" : "Recording the rejection…");
-      var answer = await window.mvFetchJSON("/api/v1/workspace-copilot/approval/reject", {
+      message(checking ? "Checking the decision…" : approving ? "Recording your approval…" : "Recording the rejection…");
+      var answer = await window.mvFetchJSON("/api/v1/workspace-copilot/approval/" + action, {
         method: "POST", body: body, raw: true, timeout: 10000, onAccess: invalidate
-      }, "check this rejection");
+      }, approving ? "check this approval" : "check this rejection");
       if (invalidated) return;
       var id = answer.headers.get("X-Second-Shift-Decision-Id");
       var audit = answer.headers.get("X-Second-Shift-Approval-Audit");
       var state = answer.headers.get("X-Second-Shift-Approval-State");
       if (!/^approval-v1-[0-9a-f]{64}$/.test(id || "") ||
-          (rejection.decisionId && id !== rejection.decisionId)) {
+          (decision.id && id !== decision.id)) {
         throw new Error("Unverified decision receipt");
       }
-      if (answer.status === 204 && audit === "delivered" && state === "denied") {
-        rejection = null;
-        reject.hidden = true;
-        checkDecision.hidden = true;
-        open.href = "/approvals";
-        open.textContent = "Open approvals";
-        message("Request rejected.");
-      } else if (answer.status === 202 && audit === "pending" && state === "pending") {
+      if (answer.status === 202 && audit === "pending" && state === "pending") {
         if (answer.body) answer.body.cancel().catch(function () {});
-        rejection.decisionId = id;
-        waitForDecision("Decision saved. The signed audit is pending. Check the decision in a moment.");
-      } else {
-        throw new Error("Unverified decision state");
+        decision.id = id;
+        waitForDecision(decision, "Decision saved. The signed audit is pending. Check the decision in a moment.");
+        return;
       }
+      var outcome = approving ? approvalReceipt(answer, state) : state === "denied" ? "Request rejected." : "";
+      if (answer.status !== 204 || audit !== "delivered" || !outcome) throw new Error("Unverified decision state");
+      finishDecision(outcome);
     } catch (error) {
       if (invalidated) return;
       if (error.status === 409 || error.status === 404) {
@@ -327,21 +459,24 @@
         message(checking ? "No matching decision could be confirmed. Find the approval to check its current state."
                          : "The request or its review state changed. Find the approval and review it again.", true);
       } else if (submitted) {
-        waitForDecision("Second Shift could not confirm the outcome. Check the decision before trying again.", true);
+        waitForDecision(decision, "Second Shift could not confirm the outcome. Check the decision before trying again.", true);
       } else {
         message("The confirmation could not be opened. Try again.", true);
       }
     } finally {
-      reviewOpen = false;
+      reviewDialog = null;
       setBusy(false);
       if (!invalidated && !panel.hidden && document.activeElement === document.body) {
-        (!checkDecision.hidden ? checkDecision : !reject.hidden ? reject : !record.hidden ? open : recordId).focus();
+        (!checkDecision.hidden ? checkDecision : !approve.hidden ? approve : !reject.hidden ? reject : !record.hidden ? open : recordId).focus();
       }
     }
   }
 
   pause.addEventListener("click", function () { act(true); });
   resume.addEventListener("click", function () { act(false); });
-  reject.addEventListener("click", function () { rejectApproval(false); });
-  checkDecision.addEventListener("click", function () { rejectApproval(true); });
+  approve.addEventListener("click", function () { decideApproval("approve", false); });
+  reject.addEventListener("click", function () { decideApproval("reject", false); });
+  checkDecision.addEventListener("click", function () {
+    if (pendingDecision) decideApproval(pendingDecision.action, true);
+  });
 })();

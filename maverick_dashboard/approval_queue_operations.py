@@ -21,12 +21,11 @@ def content_owner(world, row) -> str:
     return goal.owner or ""
 
 
-def guard(world, row, who: str, status: str, binding: str, *, bind_state: bool = True) -> dict:
+def guard(world, row, who: str, status: str, binding: str, *, state: dict | None = None) -> dict:
     # The direct queue sends a card binding, not a quorum snapshot. Its native
     # voter checks quorum atomically; don't make a diagnostic state read a new
     # prerequisite for that existing route. Copilot seals its reviewed state.
     return {"actor": who, "approval_id": row.id, "status": status,
             "identity": identity(row),
             "event_id": world.approval_audit_event_id(row.id, status, who),
-            "content_owner": content_owner(world, row),
-            "binding": binding, "state": world.approval_state(row.id) if bind_state else None}
+            "content_owner": content_owner(world, row), "binding": binding, "state": state}

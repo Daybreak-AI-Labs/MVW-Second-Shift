@@ -1,4 +1,4 @@
-"""Read exact approvals and submit a reviewed screening rejection."""
+"""Read exact approvals and submit reviewed outside-agent screening decisions."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from maverick.agent_trust import valid_agent_id
 from maverick.approval_cards import ApprovalCardError, decode_approval_detail, digest, require_current_approval_card
+from maverick.channel_approvals import CONFIRM_RISKS, approval_requires_acknowledgement, separate_approver_refusal
 from maverick.config import config_source_errors, load_config, single_read
 from maverick.paths import current_tenant_id_strict
+from maverick.safety.dual_control import allow_self_approval, includes_person, person_key
 from maverick.safety.secret_detector import redact, scan
 from maverick.world_records import Approval
 
@@ -34,7 +36,7 @@ _STALE = "The request or its review state changed. Find the approval and review 
 _MISSING = "No waiting approval you can open has that exact ID."
 
 
-class RejectReview(BaseModel):
+class DecisionReview(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     approval_id: int = Field(ge=1, le=_MAX_APPROVAL_ID)
@@ -46,8 +48,13 @@ class RejectReview(BaseModel):
     @classmethod
     def confirmed_by_reviewer(cls, value: bool) -> bool:
         if not value:
-            raise ValueError("Confirm the reviewed rejection.")
+            raise ValueError("Confirm the reviewed decision.")
         return value
+
+
+class ApproveReview(DecisionReview):
+    acknowledged: bool = False
+    confirmation: str = Field(default="", max_length=64)
 
 
 def _safe_label(value: str | None, *, max_length: int = _MAX_LABEL) -> str:
@@ -91,7 +98,7 @@ def _summary(approval: Approval) -> dict:
 
 
 def _screening_card(approval: Approval) -> dict | None:
-    """Limit typed rejection to the ordinary outside-agent screen producer."""
+    """Limit in-panel decisions to the ordinary outside-agent screen producer."""
     if approval.provenance != "external_agents" or approval.goal_id or approval.undo_hold:
         return None
     kind, _, operation = approval.action.partition(":")
@@ -121,7 +128,7 @@ def _screening_card(approval: Approval) -> dict | None:
     return card
 
 
-def _rejection_review(world, approval: Approval, who: str, summary: dict) -> tuple[dict, str] | None:
+def _screening_review(world, approval: Approval, who: str, summary: dict) -> tuple[str, str, dict] | None:
     if (approval.status != "pending" or approval.claimed_by not in (None, "", who)
             or not summary.get("target") or not summary.get("risk")):
         return None
@@ -129,19 +136,52 @@ def _rejection_review(world, approval: Approval, who: str, summary: dict) -> tup
     if card is None or summary["target"] != card["target"]["label"]:
         return None
     effect = _safe_label(card["summary"])
-    if not effect or world.approval_has_pending_finalization(approval.id):
+    if not effect:
         return None
-    reviewed = guard(world, approval, who, "denied", card["binding_sha256"])
-    if not reviewed["state"] or reviewed["state"]["status"] != "pending":
+    state = world.approval_state(approval.id)
+    if (not state or state["status"] != "pending"
+            or (state["audit_pending_count"] and world.approval_has_pending_finalization(approval.id))):
         return None
-    reviewed["receipt_revision"] = digest({"kind": "workspace-copilot-rejection-v1", "review": reviewed})
     # The source card includes the attributed request detail only when it
     # can be displayed. Do not retrieve the agent's raw screening inputs.
     description = next((line for line in card["parameters"]["summary"] if line.startswith("The agent says: ")), "")
     safe_description = _safe_label(description, max_length=500)
     if safe_description:
         effect = f"{effect}. {safe_description}"
-    return reviewed, effect
+    return card["binding_sha256"], effect, state
+
+
+def _approval_blocked(world, approval: Approval, who: str, state: dict) -> bool:
+    return (
+        includes_person(state["approvers"], who)
+        or bool(separate_approver_refusal(world, approval, who))
+        or (state["approvals_required"] > 1 and person_key(approval.requested_by) == person_key(who)
+            and not allow_self_approval())
+    )
+
+
+def _reviewed_vote(world, approval: Approval, who: str, status: str,
+                   screening: tuple[str, str, dict]) -> tuple[dict, dict] | None:
+    binding, effect, state = screening
+    approving = status == "approved"
+    if approving and _approval_blocked(world, approval, who, state):
+        return None
+    reviewed = guard(world, approval, who, status, binding, state=state)
+    display = {"summary": effect}
+    if approving:
+        acknowledgement = approval.risk in CONFIRM_RISKS and approval_requires_acknowledgement()
+        reviewed["acknowledgement_required"] = acknowledgement
+        display.update(
+            acknowledgement_required=acknowledgement,
+            typed_confirmation_required=acknowledgement and approval.risk == "critical",
+            approved_count=state["approved_count"],
+            approvals_required=state["approvals_required"],
+        )
+    kind = "workspace-copilot-approval-v1" if approving else "workspace-copilot-rejection-v1"
+    revision = digest({"kind": kind, "review": reviewed})
+    reviewed["receipt_revision"] = revision
+    display["review_revision"] = revision
+    return reviewed, display
 
 
 def _require_page(request: Request) -> None:
@@ -187,47 +227,54 @@ def exact_approval(request: Request, response: Response) -> dict:
         world, approval = _read_approval(request, int(values[0]))
         try:
             summary = _summary(approval)
-            review = _rejection_review(world, approval, _supervisor(request), summary)
+            who = _supervisor(request)
+            screening = _screening_review(world, approval, who, summary)
+            if screening is not None:
+                for status, field in (("denied", "rejection"), ("approved", "approval")):
+                    vote = _reviewed_vote(world, approval, who, status, screening)
+                    if vote is not None:
+                        summary[field] = vote[1]
         except Exception as exc:  # noqa: BLE001 -- private storage and card errors
             raise HTTPException(503, "The approval could not be read. Try again.", headers=_PRIVATE) from exc
-        if review is not None:
-            reviewed, effect = review
-            summary["rejection"] = {"review_revision": reviewed["receipt_revision"], "summary": effect}
     response.headers.update(_PRIVATE)
     return summary
 
 
-def _rejection_response(request: Request, world, approval: Approval, command: RejectReview) -> Response:
+def _decision_response(request: Request, world, approval: Approval, command: DecisionReview, status: str) -> Response:
     from .api import _approval_decision_response, _audit_approval_decision, _decide_approval, _supervisor
     from .approval_authority import require_approval_authority
 
     approval_id = approval.id
     who = _supervisor(request)
-    event_id = world.approval_audit_event_id(approval_id, "denied", who)
+    approving = status == "approved"
+    event_id = world.approval_audit_event_id(approval_id, status, who)
 
     def read_receipt() -> Response | None:
         event = world.get_approval_audit_event(event_id)
         if event is None:
             return None
-        if (not event.matches(approval_id, "denied", who) or event.review_revision is None
+        if (not event.matches(approval_id, status, who) or event.review_revision is None
                 or not compare_digest(event.review_revision, command.review_revision)):
             raise HTTPException(409, _STALE, headers=_PRIVATE)
-        require_approval_authority(request, action="approval.deny", resource=str(approval_id))
+        require_approval_authority(request, action="approval.approve" if approving else "approval.deny",
+                                   resource=str(approval_id))
         delivered = event.delivered_at is not None or _audit_approval_decision(world, event)
-        return _approval_decision_response(world, event, delivered)
+        return _approval_decision_response(world, event, delivered, report_state_read=approving)
 
     receipt = read_receipt()
     if receipt is not None:
         return receipt
     if command.receipt_only:
-        raise HTTPException(409, "No matching rejection was recorded. Find the approval and review it again.",
+        raise HTTPException(409, "No matching decision was recorded. Find the approval and review it again.",
                             headers=_PRIVATE)
 
-    review = _rejection_review(world, approval, who, _summary(approval))
+    screening = _screening_review(world, approval, who, _summary(approval))
+    review = _reviewed_vote(world, approval, who, status, screening) if screening is not None else None
     if review is not None and compare_digest(review[0]["receipt_revision"], command.review_revision):
         reviewed, _ = review
+        payload = command.model_dump(include={"confirmed", "acknowledged", "confirmation"}) if approving else {}
         try:
-            return _decide_approval(request, approval_id, {}, "denied",
+            return _decide_approval(request, approval_id, payload, status,
                                     binding=reviewed["binding"], reviewed=reviewed)
         except HTTPException as exc:
             if exc.status_code not in (404, 409):
@@ -245,8 +292,7 @@ def _rejection_response(request: Request, world, approval: Approval, command: Re
     raise HTTPException(409, _STALE, headers=_PRIVATE)
 
 
-@router.post("/approval/reject", status_code=204)
-def reject_approval(request: Request, command: RejectReview) -> Response:
+def _submit_decision(request: Request, command: DecisionReview, status: str) -> Response:
     from .app import _require_same_origin
 
     _require_same_origin(request)
@@ -254,12 +300,22 @@ def reject_approval(request: Request, command: RejectReview) -> Response:
         _require_page(request)
         world, approval = _read_approval(request, command.approval_id, pending_only=False)
         try:
-            response = _rejection_response(request, world, approval, command)
+            response = _decision_response(request, world, approval, command, status)
         except HTTPException as exc:
             exc.headers = {**(exc.headers or {}), **_PRIVATE}
             raise
         except Exception as exc:  # noqa: BLE001 -- receipt, policy and decoding failures
-            raise HTTPException(503, "The rejection outcome could not be read. Check the decision.",
+            raise HTTPException(503, "The outcome could not be read. Check the decision.",
                                 headers=_PRIVATE) from exc
     response.headers.update(_PRIVATE)
     return response
+
+
+@router.post("/approval/reject", status_code=204)
+def reject_approval(request: Request, command: DecisionReview) -> Response:
+    return _submit_decision(request, command, "denied")
+
+
+@router.post("/approval/approve", status_code=204)
+def approve_approval(request: Request, command: ApproveReview) -> Response:
+    return _submit_decision(request, command, "approved")
