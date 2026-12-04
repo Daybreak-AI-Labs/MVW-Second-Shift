@@ -4,8 +4,9 @@
     `connect_agent` is the enrolled agent's roster row or none. All text from an
     agent or platform is set with textContent. -#}
 <section class="panel" id="xa-connect" tabindex="-1" aria-labelledby="xa-connect-title" hidden
-  {% if connect_agent %}data-open-id="{{ connect_agent.id }}" data-open-label="{{ connect_agent.description or (connect_agent.id | humanize) }}" data-open-platform="{{ connect_agent.platform }}" data-open-gate="{{ connect_agent.gate }}" data-open-new="1"{% endif %}>
+  {% if connect_agent %}data-open-id="{{ connect_agent.id }}" data-open-label="{{ connect_agent.description or (connect_agent.id | humanize) }}" data-open-platform="{{ connect_agent.platform }}" data-open-gate="{{ connect_agent.gate }}"{% endif %}>
   <h2 id="xa-connect-title" style="margin-top:0">Connect <span id="xa-connect-name">your agent</span></h2>
+  <p class="muted" id="xa-connect-agent-id"></p>
   <p class="muted" id="xa-connect-added" hidden style="margin-top:0;">The agent is added. Three steps left: its access key, what to put where on <span id="xa-connect-platform"></span>, and a check that it works.</p>
   {% for g in guides %}
   <div data-guide-for="{{ g.platform }}"{% if g.platform == 'copilot' %} data-gate="{{ g.gate }}"{% endif %} hidden>
@@ -42,12 +43,18 @@
   var panel = document.getElementById("xa-connect");
   if (!panel) return;
   var POLL_MS = 4000, MAX_POLLS = 60;  // about four minutes, then it stops and says so
-  var current = null, timer = null, polls = 0, baseline = null;
+  var current = null, currentLabel = "", timer = null, polls = 0, baseline = null;
   var statusEl = document.getElementById("xa-connect-status");
   var againBtn = document.getElementById("xa-connect-again");
   function say(text) { statusEl.textContent = text; }
   function when(sec) { return sec ? new Date(sec * 1000).toLocaleString() : ""; }
   function stop() { if (timer) { clearTimeout(timer); timer = null; } }
+  function clearGuideKeys() {
+    panel.querySelectorAll("[data-xa-guide-keybox]").forEach(function (box) {
+      box.hidden = true;
+      box.querySelector("[data-xa-guide-token]").textContent = "";
+    });
+  }
   function settle(info) {
     // Connected counts only for a call newer than the one the page started with.
     var fresh = info.level === "connected" && (baseline === null || (info.last_heard_at || 0) > baseline);
@@ -85,21 +92,33 @@
   }
   function open(id, label, platform, gate, added) {
     current = id; baseline = null;
-    document.getElementById("xa-connect-name").textContent = label || id;
+    currentLabel = label || id;
+    document.getElementById("xa-connect-name").textContent = currentLabel;
+    document.getElementById("xa-connect-agent-id").textContent = "Agent ID " + id;
     document.getElementById("xa-connect-added").hidden = !added;
+    clearGuideKeys();
     Array.prototype.forEach.call(panel.querySelectorAll("[data-guide-for]"), function (el) {
       var match = el.getAttribute("data-guide-for") === platform &&
         (platform !== "copilot" || el.getAttribute("data-gate") === (gate || "none"));
       el.hidden = !match;
       if (match) document.getElementById("xa-connect-platform").textContent = el.querySelector("h3").textContent;
-      var box = el.querySelector("[data-xa-guide-keybox]");
-      if (box) { box.hidden = true; box.querySelector("[data-xa-guide-token]").textContent = ""; }
     });
-    if (!panel.querySelector('[data-guide-for="' + platform + '"]:not([hidden])')) {
-      var other = panel.querySelector('[data-guide-for="custom"]'); if (other) other.hidden = false;
+    var guide = panel.querySelector("[data-guide-for]:not([hidden])");
+    if (!guide) {
+      guide = panel.querySelector('[data-guide-for="custom"]');
+      if (guide) guide.hidden = false;
     }
     var done = document.getElementById("xa-connect-close"); done.textContent = "Close"; delete done.dataset.reload;
-    panel.hidden = false; panel.focus(); panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    panel.hidden = false;
+    var key = guide && guide.querySelector("[data-xa-guide-key]");
+    if (key) window.xaBindAccessKey(key, function () {
+      return !guide.hidden && !panel.hidden && current ? {id: current, label: currentLabel} : null;
+    }, function (token) {
+      var box = guide.querySelector("[data-xa-guide-keybox]");
+      box.querySelector("[data-xa-guide-token]").textContent = token;
+      box.hidden = false;
+    });
+    panel.focus(); panel.scrollIntoView({ behavior: "smooth", block: "start" });
     begin();
   }
   window.xaOpenConnect = open;
@@ -110,31 +129,20 @@
   againBtn.addEventListener("click", begin);
   document.getElementById("xa-connect-close").addEventListener("click", function () {
     stop(); current = null;
+    clearGuideKeys();
     if (this.dataset.reload) { window.location.assign("/external-agents"); return; }
     panel.hidden = true;
   });
-  panel.addEventListener("click", async function (event) {
-    var key = event.target.closest ? event.target.closest("[data-xa-guide-key]") : null;
+  panel.addEventListener("click", function (event) {
     var copy = event.target.closest ? event.target.closest("[data-xa-guide-copy]") : null;
-    if (copy) { window.mvCopy(copy.parentNode.querySelector("[data-xa-guide-token]").textContent); return; }
-    if (!key || key.disabled || !current) return;
-    var id = current;
-    var out;
-    try {
-      out = await window.mvFetchJSON("/api/v1/external-agents/" + encodeURIComponent(current) + "/credentials", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ surface: "rest" }),
-      }, "create the access key");
-    } catch (e) { window.mvToast(e.message, { error: true }); return; }
-    if (id !== current) return;
-    var box = key.parentNode.querySelector("[data-xa-guide-keybox]");
-    box.querySelector("[data-xa-guide-token]").textContent = out.token;
-    box.hidden = false;
-    window.mvToast("Access key created. Copy it now; it is not shown again.");
+    if (!copy) return;
+    var token = copy.parentNode.querySelector("[data-xa-guide-token]").textContent;
+    if (token) window.mvCopy(token);
   });
   // The shared page helpers load after this script, so open the guide once the page is ready.
   if (panel.dataset.openId) {
     window.addEventListener("load", function () {
-      open(panel.dataset.openId, panel.dataset.openLabel, panel.dataset.openPlatform, panel.dataset.openGate, true);
+      open(panel.dataset.openId, panel.dataset.openLabel, panel.dataset.openPlatform, panel.dataset.openGate, false);
     });
   }
 })();

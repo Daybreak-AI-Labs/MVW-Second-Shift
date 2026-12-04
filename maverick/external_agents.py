@@ -110,6 +110,7 @@ _EXECUTING_GRACE_SECONDS = 600
 #: Consumed step-up mint approvals remembered per agent (newest kept) — the
 #: one-shot ledger that makes one approval mint exactly one credential.
 _MAX_USED_MINT_APPROVALS = 50
+MAX_MINT_APPROVAL_ID = 2_147_483_647  # PostgreSQL approvals use SERIAL.
 
 
 class ExternalAgentsError(Exception):
@@ -146,6 +147,14 @@ class MintApprovalPending(ExternalAgentsError):
     def __init__(self, message: str, approval_id: int):
         super().__init__(message)
         self.approval_id = approval_id
+
+
+class MintApprovalNotFound(ExternalAgentsError):
+    """The request has no credential approval for this actor, agent and surface."""
+
+
+class MintApprovalStale(ExternalAgentsError):
+    """The matching credential approval is spent or no longer current."""
 
 
 def enabled() -> bool:
@@ -480,7 +489,8 @@ def enroll(
                 "department": str(department or "")[:100],
                 "enrolled_by": str(enrolled_by or "")[:200],
                 "enrolled_at": prior.get("enrolled_at") or time.time(),
-                **({"control_generation": secrets.token_hex(16)} if not prior else {}),
+                **({"control_generation": secrets.token_hex(16),
+                    "enrollment_generation": secrets.token_hex(16)} if not prior else {}),
                 "external_ref": (str(prior.get("external_ref") or "")
                                  if external_ref is None else external_ref),
                 "spent_dollars": float(prior.get("spent_dollars") or 0.0),
@@ -573,7 +583,11 @@ def mint_token(
     :class:`MintApprovalPending` carrying its id; the caller re-runs the mint
     with that id once a decision-maker approves. Approvals are one-shot and
     bound to exactly this agent + surface."""
-    from .agent_trust import AgentTrustError, lookup, put_agent
+    from .agent_trust import AgentTrustError, load_registry_strict, put_agent, valid_agent_id
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id):
+        raise ExternalAgentsError("Enter a valid outside-agent ID.")
     if surface not in TOKEN_SURFACES:
         raise ExternalAgentsError(
             f"unknown surface {surface!r}; expected one of "
@@ -584,8 +598,11 @@ def mint_token(
     # effect fence.  Without this outer scope, a concurrent attenuation or
     # credential rotation could land between the approval check and put_agent,
     # then be silently overwritten from the stale snapshot read above.
-    with authority_effect_fence():
-        agent = lookup(agent_id)
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        try:
+            agent = load_registry_strict().get(agent_id)
+        except AgentTrustError as exc:
+            raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
         if agent is None:
             raise ExternalAgentsError(f"agent {agent_id!r} is not enrolled")
         authority = _current_mint_authority(
@@ -595,17 +612,18 @@ def mint_token(
             opaque_authority=mint_authority,
         )
         approved_id: int | None = None
-        if _mint_approval_required():
-            if mint_approval_id is None:
-                approval_id = _park_mint_approval(agent_id, surface, authority)
-                raise MintApprovalPending(
-                    f"credential mint for {agent_id!r} ({surface}) requires "
-                    f"approval: parked as approval #{approval_id} — have a "
-                    "decision-maker approve it in the dashboard queue, then "
-                    "re-run the mint with that approval id", approval_id)
-            approved_id = _consume_mint_approval(
-                agent_id, surface, mint_approval_id, authority=authority,
-            )
+        requires_approval = _mint_approval_required()
+        if mint_approval_id is not None:
+            # Explicitly resuming an approval stays an exact one-shot action
+            # even if an administrator has since switched off the mint gate.
+            approved_id = _consume_mint_approval(agent, surface, mint_approval_id, authority=authority)
+        elif requires_approval:
+            approval_id = _park_mint_approval(agent, surface, authority)
+            raise MintApprovalPending(
+                f"credential mint for {agent_id!r} ({surface}) requires "
+                f"approval: parked as approval #{approval_id} — have a "
+                "decision-maker approve it in the dashboard queue, then "
+                "re-run the mint with that approval id", approval_id)
         token = f"ss-{surface}-{secrets.token_urlsafe(32)}"
         entry = _entry_from_agent(agent)
         # At rest the registry holds only the hash — a leaked overlay backup
@@ -780,106 +798,104 @@ def _approval_card_matches(
         return False
 
 
-def _park_mint_approval(agent_id: str, surface: str, authority: dict) -> int:
+def _mint_credential_versions(agent, enrollment: dict) -> dict[str, str]:
+    from .approval_cards import digest
+
+    enrolled_at = enrollment.get("enrolled_at")
+    generation = enrollment.get("enrollment_generation")
+    if (type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800
+            or (generation is not None and (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)))):
+        raise ExternalAgentsDependencyError("Outside-agent enrollment could not be read.")
+    return {
+        "agent_trust_sha256": digest(_entry_from_agent(agent)),
+        "enrollment_sha256": digest({"enrolled_at": enrolled_at, "generation": generation}),
+    }
+
+
+def _park_mint_approval(agent, surface: str, authority: dict) -> int:
     """Park the step-up approval for one credential mint; returns its id."""
     from .approval_cards import encode_operation_approval_detail
     from .safety.dual_control import required_approvals
     from .world_model import open_world
 
+    agent_id = agent.id
+    enrollment = _load_sidecar(strict=True).get(agent_id)
+    if enrollment is None:
+        raise MintApprovalNotFound("No matching access key approval was found.")
     action = _mint_action(agent_id, surface)
     target = {"agent_id": agent_id, "surface": surface}
     parameters = {"operation": "mint_or_rotate"}
-    credential_versions = _agent_credential_versions(agent_id)
-    return open_world().create_approval(
-        action, risk="high",
-        detail=encode_operation_approval_detail(
-            action=action,
-            summary=f"Mint or rotate the {surface} bearer for {agent_id}",
-            target_label=f"External agent {agent_id} ({surface})",
-            target=target,
-            parameters=parameters,
-            parameter_summary=[
-                f"Credential surface: {surface}",
-                "The prior bearer will stop working immediately.",
-            ],
-            actor=str(authority["actor"]),
-            role=str(authority["role"]),
-            authority_versions=dict(authority["versions"]),
-            credential_versions=credential_versions,
-            budget=dict(authority["budget"]),
-            known_effects=[
-                "Issues one new bearer and replaces the current bearer for this surface.",
-                "Returns the new bearer to the requester exactly once.",
-            ],
-            unresolved_assumptions=[
-                "The requester will transfer and store the new bearer securely."
-            ],
-            before="The current credential state remains authoritative.",
-            after="A newly generated bearer becomes authoritative for this surface.",
-            # Rotating a bearer invalidates the prior secret immediately. A
-            # later rotation can restore access, but cannot make that old
-            # bearer valid again.
-            irreversible=True,
-        ),
-        provenance="external_agents",
-        approvals_required=required_approvals("high"),
-        requested_by=str(authority["actor"]))
+    credential_versions = _mint_credential_versions(agent, enrollment)
+    with open_world() as world:
+        return world.create_approval(
+            action, risk="high",
+            detail=encode_operation_approval_detail(
+                action=action,
+                summary=f"Mint or rotate the {surface} bearer for {agent_id}",
+                target_label=f"External agent {agent_id} ({surface})",
+                target=target,
+                parameters=parameters,
+                parameter_summary=[
+                    f"Credential surface: {surface}",
+                    "The prior bearer will stop working immediately.",
+                ],
+                actor=str(authority["actor"]),
+                role=str(authority["role"]),
+                authority_versions=dict(authority["versions"]),
+                credential_versions=credential_versions,
+                budget=dict(authority["budget"]),
+                known_effects=[
+                    "Issues one new bearer and replaces the current bearer for this surface.",
+                    "Returns the new bearer to the requester exactly once.",
+                ],
+                unresolved_assumptions=[
+                    "The requester will transfer and store the new bearer securely."
+                ],
+                before="The current credential state remains authoritative.",
+                after="A newly generated bearer becomes authoritative for this surface.",
+                # The previous bearer cannot be made valid again.
+                irreversible=True,
+            ),
+            provenance="external_agents",
+            approvals_required=required_approvals("high"),
+            requested_by=str(authority["actor"]))
 
 
-def _consume_mint_approval(
-    agent_id: str,
-    surface: str,
-    mint_approval_id: int,
-    *,
-    authority: dict,
-) -> int:
-    """Validate + spend one mint approval; returns its id, raises on refusal.
-
-    The approval must exist under our provenance, match this agent + surface's
-    action string exactly, and be approved. Consumption is recorded in the
-    agent's sidecar (``used_mint_approvals``, bounded, checked under the lock)
-    BEFORE the mint so one approval mints exactly one credential — a racing or
-    repeated mint with the same id is refused, and a storage failure after the
-    spend burns the approval rather than ever letting it cover two mints."""
-    try:
-        approval_id = int(mint_approval_id)
-    except (TypeError, ValueError) as e:
-        raise ExternalAgentsError(
-            f"mint_approval_id {mint_approval_id!r} is not an approval "
-            "id") from e
-    from .approval_cards import digest as approval_digest
+def _mint_approval_record(agent_id: str, surface: str, approval_id: int, authority: dict):
     from .world_model import open_world
-    approval = open_world().get_approval(approval_id)
-    if approval is None or approval.provenance != "external_agents":
-        raise ExternalAgentsError(f"unknown mint approval {approval_id!r}")
-    action = _mint_action(agent_id, surface)
-    if approval.action != action:
-        raise ExternalAgentsError(
-            f"approval #{approval_id} was granted for {approval.action!r}, "
-            f"not {action!r} — a mint approval is bound to exactly one "
-            "agent and surface")
-    if approval.status != "approved":
-        raise ExternalAgentsError(
-            f"approval #{approval_id} is {approval.status}; minting needs "
-            "an approved decision")
-    if approval.requested_by != authority["actor"]:
-        raise ExternalAgentsError(
-            f"approval #{approval_id} was requested by a different actor; "
-            "park and approve a new credential mint"
-        )
-    target = {"agent_id": agent_id, "surface": surface}
+
+    if type(approval_id) is not int or not 0 < approval_id <= MAX_MINT_APPROVAL_ID:
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    with open_world() as world:
+        approval = world.get_approval(approval_id, strict_tenant=True)
+    if (approval is None or approval.provenance != "external_agents" or approval.risk != "high"
+            or approval.action != _mint_action(agent_id, surface) or approval.requested_by != authority["actor"]
+            or approval.goal_id is not None or approval.undo_hold is not None):
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    return approval
+
+
+def _require_current_mint_approval(approval, agent, surface: str, authority: dict, enrollment: dict) -> tuple[list, int]:
+    from .approval_cards import digest
+
+    # The bounded ledger rejects evicted IDs as well as retained ones. A
+    # burn is durable even if the subsequent key write or response fails.
+    used = enrollment.get("used_mint_approvals", [])
+    floor = enrollment.get("mint_approval_floor", 0)
+    if not isinstance(used, list) or type(floor) is not int or floor < 0:
+        raise ExternalAgentsDependencyError("The access key approval history could not be read.")
+    stale = "This access key approval can no longer be used. Request a new approval to create a key."
+    if any(str(entry) == str(approval.id) for entry in used) or approval.id <= floor:
+        raise MintApprovalStale(stale)
+    target = {"agent_id": agent.id, "surface": surface}
     parameters = {"operation": "mint_or_rotate"}
-    card_matches = _approval_card_matches(
+    if not _approval_card_matches(
         approval.detail,
-        action=action,
+        action=approval.action,
         target=target,
         parameters=parameters,
-        input_versions={
-            "request_sha256": approval_digest(
-                {"target": target, "parameters": parameters}
-            )
-        },
-        credential_versions=_agent_credential_versions(agent_id),
+        input_versions={"request_sha256": digest({"target": target, "parameters": parameters})},
+        credential_versions=_mint_credential_versions(agent, enrollment),
         authority={
             "actor": authority["actor"],
             "workspace": authority["workspace"],
@@ -887,30 +903,46 @@ def _consume_mint_approval(
             "versions": authority["versions"],
         },
         budget=dict(authority["budget"]),
-    )
+    ):
+        raise MintApprovalStale(stale)
+    return used, floor
+
+
+def credential_mint_approval_status(agent_id: str, surface: str, approval_id: int, *, mint_authority: object) -> str:
+    """Read the status of the caller's current, unspent mint approval."""
+    from .agent_trust import AgentTrustError, load_registry_strict, valid_agent_id
+    from .authority_effects import authority_effect_fence
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id) or surface not in TOKEN_SURFACES:
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        authority = _current_mint_authority(agent_id, surface, minted_by="", opaque_authority=mint_authority)
+        approval = _mint_approval_record(agent_id, surface, approval_id, authority)
+        try:
+            agent = load_registry_strict().get(agent_id)
+        except AgentTrustError as exc:
+            raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+        enrollment = _load_sidecar(strict=True).get(agent_id)
+        if agent is None or enrollment is None:
+            raise MintApprovalNotFound("No matching access key approval was found.")
+        _require_current_mint_approval(approval, agent, surface, authority, enrollment)
+        if approval.status not in {"pending", "approved", "denied"}:
+            raise ExternalAgentsDependencyError("The access key approval status could not be read.")
+        return approval.status
+
+
+def _consume_mint_approval(agent, surface: str, approval_id: int, *, authority: dict) -> int:
+    """Spend one exact approval before changing the credential hash."""
+    approval = _mint_approval_record(agent.id, surface, approval_id, authority)
     with _sidecar_locked():
-        sidecar = _load_sidecar()
-        meta = sidecar.setdefault(agent_id, {})
-        # String-compare the ledger so a junk entry can never crash the
-        # check (we only ever write ints; junk stays inert but preserved).
-        used = list(meta.get("used_mint_approvals") or [])
-        spent = (f"approval #{approval_id} has already minted a credential; "
-                 "approvals are one-shot — run the mint without an approval "
-                 "id to park a new one")
-        if any(str(u) == str(approval_id) for u in used):
-            raise ExternalAgentsError(spent)
-        # A world approval never expires, so the bounded ledger alone would
-        # let an id become reusable once it aged out. The floor is the
-        # highest id ever EVICTED: everything at or below it is treated as
-        # spent, so forgetting can only ever refuse, never re-authorize.
-        floor = int(meta.get("mint_approval_floor") or 0)
-        if approval_id <= floor:
-            raise ExternalAgentsError(spent)
-        if not card_matches:
-            raise ExternalAgentsError(
-                f"approval #{approval_id} no longer matches the current "
-                "credential mint; park and approve a new request"
-            )
+        sidecar = _load_sidecar(strict=True)
+        meta = sidecar.get(agent.id)
+        if meta is None:
+            raise MintApprovalNotFound("No matching access key approval was found.")
+        used, floor = _require_current_mint_approval(approval, agent, surface, authority, meta)
+        if approval.status != "approved":
+            raise ExternalAgentsError("The access key request needs an approved decision.")
         used.append(approval_id)
         keep = used[-_MAX_USED_MINT_APPROVALS:]
         for stale in used[:len(used) - len(keep)]:

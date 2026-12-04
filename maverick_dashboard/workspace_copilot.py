@@ -173,5 +173,6 @@ def _lookup_agent(request: Request, response: Response) -> dict:
         "description": description,
         "platform": external_agents.PLATFORMS.get(str(enrollment.get("platform")), "Custom / other runtime"),
         "href": f"/external-agents/{agent_id}",
+        "connect_href": f"/external-agents?connect={agent_id}",
         "control": _controls(request, agent_id, enrollment) if has_enrollment_time else None,
     }

@@ -51,7 +51,7 @@ class ExternalCredentialIn(BaseModel):
     ``approval_id`` replays a step-up mint approval when ``[external_agents]
     mint_approval`` gates the mint (one approval mints exactly one token)."""
     surface: str = Field(default="rest", pattern="^(rest|a2a|grpc|mcp)$")
-    approval_id: int | None = None
+    approval_id: int | None = Field(default=None, strict=True, ge=1, le=2_147_483_647)
 
 
 class HaltIn(BaseModel):

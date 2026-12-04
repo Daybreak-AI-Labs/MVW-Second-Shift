@@ -56,6 +56,7 @@ def test_exact_record_and_native_pause_resume_share_authority(person):
         "description": "Help desk",
         "platform": "Custom / other runtime",
         "href": "/external-agents/helpdesk",
+        "connect_href": "/external-agents?connect=helpdesk",
         "control": {"principal": "agent:helpdesk", "paused": False, "can_pause": True, "can_resume": False},
     }
     principal = {"principal": "agent:helpdesk"}
@@ -81,12 +82,46 @@ def test_viewer_can_open_record_without_controls(person):
     assert viewer.post(f"{CONTROLS}/suspend", json={"principal": "agent:helpdesk", "reason": "Maintenance"}).status_code == 403
 
 
+def test_exact_connection_guide_is_viewable_without_exposing_the_access_key(person):
+    admin = person("admin")
+    viewer = person("viewer")
+    credentials = "/api/v1/external-agents/helpdesk-staging/credentials"
+    minted = admin.post(credentials, json={"surface": "rest"})
+    assert minted.status_code == 200
+    token = minted.json()["token"]
+    first = lookup(viewer, "helpdesk")
+    staging = lookup(viewer, "helpdesk-staging")
+    assert first.status_code == staging.status_code == 200
+    assert first.json()["description"] == staging.json()["description"] == "Help desk"
+    assert first.json()["connect_href"] == "/external-agents?connect=helpdesk"
+    link = staging.json()["connect_href"]
+    assert link == "/external-agents?connect=helpdesk-staging"
+
+    guide = viewer.get(link)
+    assert guide.status_code == 200
+    assert 'data-open-id="helpdesk-staging"' in guide.text
+    assert 'data-open-id="helpdesk"' not in guide.text
+    assert 'data-open-label="Help desk"' in guide.text
+    readonly_buttons = re.findall(r"<button[^>]*data-xa-guide-key(?=[\s>])[^>]*>", guide.text)
+    assert readonly_buttons and all("disabled" in button for button in readonly_buttons)
+
+    manage_guide = admin.get(link)
+    assert manage_guide.status_code == 200 and 'data-open-id="helpdesk-staging"' in manage_guide.text
+    manage_buttons = re.findall(r"<button[^>]*data-xa-guide-key(?=[\s>])[^>]*>", manage_guide.text)
+    assert manage_buttons and all("disabled" not in button for button in manage_buttons)
+    if any(token in response.text for response in (first, staging, guide, manage_guide)):
+        pytest.fail("Agent lookup or a pre-opened guide exposed the existing access key")
+    assert viewer.post(credentials, json={"surface": "rest"}).status_code == 403
+
+
 def test_page_visibility_overrides_apply_to_lookup_and_control(person):
     options = {"/external-agents": {"viewer": False}, "/agent-control-plane": {"responder": False}}
     record_documents.at(ui_visibility.store_path()).write_text(json.dumps(options))
     viewer, responder = person("viewer"), person("responder")
     assert viewer.get("/external-agents/helpdesk").status_code == 403
-    assert lookup(viewer).status_code == 403
+    restricted = lookup(viewer)
+    assert restricted.status_code == 403 and "connect_href" not in restricted.json()
+    assert viewer.get("/external-agents?connect=helpdesk").status_code == 403
     assert responder.get("/agent-control-plane").status_code == 403
     assert lookup(responder).json()["control"] is None
 
@@ -100,7 +135,8 @@ def test_ambiguous_invalid_and_unknown_lookup_never_matches(person):
         assert response.status_code == 422
         assert value not in response.text
     for value in ("help", "unknown-agent"):
-        assert lookup(viewer, value).status_code == 404
+        missing = lookup(viewer, value)
+        assert missing.status_code == 404 and "connect_href" not in missing.json()
 
 
 def test_disabled_control_plane_and_security_containment_offer_no_write(person, monkeypatch):

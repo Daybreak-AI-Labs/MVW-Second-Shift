@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import stat
 import time
@@ -1039,29 +1040,62 @@ async def external_agent_detail(request: Request, agent_id: str, response: Respo
     return await run_in_threadpool(detail_for, request, agent_id)
 
 
+_CREDENTIAL_PRIVATE = {"Cache-Control": "private, no-store"}
+
+
+def _credential_mint_authority(request: Request, agent_id: str, surface: str) -> object:
+    from .approval_authority import require_approval_authority
+
+    require_permission(request, "admin")
+    return require_approval_authority(
+        request, action="external_agents.credential_mint", resource=f"{agent_id}:{surface}",
+    )
+
+
+@router.get("/external-agents/{agent_id}/credentials/approval")
+def external_agent_credential_approval(request: Request, agent_id: str) -> JSONResponse:
+    """Check a requesting administrator's exact approval without minting a key."""
+    from maverick import external_agents as xa
+    from maverick.config import single_read
+
+    surfaces = request.query_params.getlist("surface")
+    ids = request.query_params.getlist("approval_id")
+    surface = surfaces[0] if len(surfaces) == 1 else ""
+    with single_read(fresh=True):
+        authority = _credential_mint_authority(request, agent_id, surface)
+        if (surface not in xa.TOKEN_SURFACES or len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", ids[0])
+                or int(ids[0]) > xa.MAX_MINT_APPROVAL_ID):
+            raise HTTPException(422, "Enter an access key surface and one exact approval ID.",
+                                headers=_CREDENTIAL_PRIVATE)
+        approval_id = int(ids[0])
+        try:
+            status = xa.credential_mint_approval_status(agent_id, surface, approval_id, mint_authority=authority)
+        except xa.MintApprovalNotFound as exc:
+            raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.MintApprovalStale as exc:
+            raise HTTPException(409, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except Exception as exc:  # noqa: BLE001 -- dependency errors may contain registry or record data
+            raise HTTPException(503, "The access key approval could not be checked. Try again.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+    return JSONResponse({"id": agent_id, "surface": surface, "approval_id": approval_id, "status": status},
+                        headers=_CREDENTIAL_PRIVATE)
+
+
 @router.post("/external-agents/{agent_id}/credentials")
 async def external_agent_mint(
-    request: Request, agent_id: str, payload: ExternalCredentialIn
+    request: Request, agent_id: str, payload: ExternalCredentialIn, response: Response,
 ) -> dict:
     """Mint or rotate one per-surface bearer (admin). The token appears in
     THIS response only — it is stored for verification, never for reading.
     With ``[external_agents] mint_approval`` on, the first call parks a
     step-up approval and answers 409 with its id; re-post with
     ``approval_id`` once a decision-maker approves."""
-    require_permission(request, "admin")
     from maverick import external_agents as xa
 
-    from .approval_authority import require_approval_authority
-
+    mint_authority = _credential_mint_authority(request, agent_id, payload.surface)
     try:
-        mint_authority = require_approval_authority(
-            request,
-            action="external_agents.credential_mint",
-            resource=f"{agent_id}:{payload.surface}",
-        )
-        token = xa.mint_token(
-            agent_id,
-            payload.surface,
+        token = await run_in_threadpool(
+            xa.mint_token, agent_id, payload.surface,
             mint_approval_id=payload.approval_id,
             mint_authority=mint_authority,
         )
@@ -1069,9 +1103,16 @@ async def external_agent_mint(
         return JSONResponse(
             status_code=409,
             content={"detail": str(e), "status": "approval_required", "approval_id": e.approval_id},
+            headers=_CREDENTIAL_PRIVATE,
         )
+    except xa.MintApprovalStale as exc:
+        raise HTTPException(409, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, "The access key request could not be completed. Check its status before trying again.",
+                            headers=_CREDENTIAL_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(status_code=400, detail=str(e), headers=_CREDENTIAL_PRIVATE) from e
+    response.headers.update(_CREDENTIAL_PRIVATE)
     return {"ok": True, "id": agent_id, "surface": payload.surface, "token": token}
 
 

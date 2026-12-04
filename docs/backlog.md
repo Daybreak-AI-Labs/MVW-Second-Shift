@@ -121,6 +121,7 @@ An access-gated item stays open until an authorized environment is available.
 1. In the Cloud desktop browser, go to `http://127.0.0.1:3000/`.
 2. Open **Copilot** in the bottom right. Enter `resort-concierge` and select
    **Find agent**. **Open agent** opens the same scorecard as Outside agents.
+   **Open connection guide** opens that agent's exact setup and connection status.
 3. Enter a reason and select **Pause agent**. First cancel the confirmation
    to see the unchanged state. Confirm if you want to try the write on the
    sample agent, then use **Resume agent** to restore it.
@@ -140,7 +141,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Guided enrollment, bulk review, connection kit and key lifecycle implemented. | Pending. Find the enrolled record and guide the user through the same validated steps. Preserve access key visibility rules. | [PR #29](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/29) · [Connect an agent](connect-an-agent.md). The PR verified the guided browser flow. Current role, restart and Copilot checks are pending. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. Guided enrollment and bulk review have prior browser evidence. Verify those entry points again with current role and restart checks. | Verified exact guide navigation as viewer and administrator, including same-description records. The native guide handles access key approval and confirmation. Guided enrollment from Copilot is open. | [PR #29](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/29) · [Connect an agent](connect-an-agent.md) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Role-based Chromium covered exact targeting, one-time visibility, interrupted replies, old-key refusal, and restart. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons and additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). Current role-based browser and restart evidence is pending. |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
@@ -155,12 +156,12 @@ in its signed audit record. **Check decision** reads the matching receipt
 and may finish its audit delivery. An interrupted submission with no
 recorded vote requires a fresh review and confirmation.
 
-For SS-05, an authorized Copilot lookup should open the existing connection
-guide for the exact enrolled agent. Verify the signed viewer path and keep
-key creation under administrator authority. The key forms currently stop
-when the API asks for approval. Verify that the administrator can resume
-with the same approval ID and review the exact agent and key rotation
-before confirming. [Connection guide](../maverick_dashboard/templates/_connect_guide.html) ·
+For SS-05, the access key flow checks the same approval after a refresh.
+A viewer can open the guide and connection status. An administrator
+confirms the exact agent and REST key change. A trust-change audit entry is
+required before rotation. The separate credential-issued entry still uses a
+best-effort audit append after the change. Verify durable correlation for
+that entry during audit outages. [Connection guide](../maverick_dashboard/templates/_connect_guide.html) ·
 [Credential tests](../tests/core/test_external_agents.py).
 
 ## Release, load and external verification
@@ -234,6 +235,30 @@ and recovered the same signed receipt after restarting. The sample preview
 kept its four pending requests and passed 390 px and 1440 px cancellation
 and keyboard focus checks. Its 60 serial approval lookups over a reused
 loopback connection had an 8.0 ms median and 37.4 ms p95 after five warm-ups.
+
+## Fifth local verification pass
+
+On `codex/workflow-coverage` after `a1e36be`, both PostgreSQL 16 test
+postures finished with 4,743 passed and 63 skipped. Ruff, both JavaScript
+syntax checks and `git diff --check` passed. Signed Chromium verified
+that exact Copilot lookup opens the right guide for two agents with the
+same description. A viewer could read connection status. A signed
+administrator reached approval, recovered the same request ID after refresh
+and restart, and issued one key after a different approver's decision.
+Cancellation wrote nothing. A dropped key response left the approval spent
+and the raw key absent from browser storage, audit and logs. Replaced keys
+were refused and other agents' credentials remained usable.
+
+A local synthetic agent reached **Connected** after a real REST screening
+call to the test app. A high-risk request waited for its bound decision.
+The run started, continued through a heartbeat and finished. Completed
+report retries returned the existing record. Connection status, both run
+summaries, costs and the retry receipt survived a fresh process. An offline
+wheel included the guide and key script and recovered its original pending
+approval after restart. The main preview kept its sample data and passed
+desktop and mobile exact-guide checks. Thirty serial requests per endpoint
+after five warm-ups gave 37.8 ms p95 for Copilot lookup and 66.3 ms for the
+native guide response on loopback.
 
 ## Previous work carried forward
 

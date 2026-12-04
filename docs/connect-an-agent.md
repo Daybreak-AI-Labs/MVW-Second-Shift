@@ -40,7 +40,8 @@ If an enrollment fails, the page keeps the remaining agents available to review
 and retry. Each added agent has its own connection guide.
 
 After you add an agent (or press **Connect it** on its row) the page opens
-three steps without leaving the page:
+three steps without leaving the page. You can also enter an enrolled agent's
+exact ID in Copilot and choose **Open connection guide**.
 
 1. **Create the access key.** It is shown once. Paste it where your platform
    keeps secrets, never into the agent's instructions. Creating another key
@@ -53,6 +54,16 @@ three steps without leaving the page:
 
 The question the page asks needs the view permission and returns only the
 agent's level, when it was last heard from and what that call was.
+
+Only an administrator can create an access key. If the installation requires
+approval for this action, open the linked request and have an eligible
+approver decide it. Return to the same tab to check the decision, then review
+the agent ID, the connection type and the effect on the old key before
+confirming. Refreshing the page checks the request without issuing a key.
+If the reply is interrupted, check the same approval. An approval that has
+already issued a key requires a new reviewed rotation for a replacement.
+Request a fresh approval for a key request opened before this version, so
+the decision identifies the current enrollment.
 
 ## What to do on each platform
 
@@ -74,8 +85,9 @@ key.
    the screening address and waits for an answer; when a task ends it reports
    the run.
 
-The Python runtime and client kits are coming. Until then the connection file
-and these notes are the way in. Not tested in a real Foundry project.
+The client kits wrap the same screening and run APIs for custom agents.
+Foundry setup still needs verification in a real project.
+[TypeScript kit](../kits/typescript/README.md) · [.NET kit](../kits/dotnet/README.md)
 
 ### Microsoft Copilot Studio
 

@@ -13,6 +13,7 @@
   var status = element("status");
   var record = element("record");
   var open = element("open");
+  var connect = element("connect");
   var controls = element("controls");
   var reason = element("reason");
   var pause = element("pause");
@@ -68,6 +69,9 @@
     approve.hidden = !approvalRecord || !approvalRecord.approval;
     reject.hidden = !approvalRecord || !approvalRecord.rejection;
     checkDecision.hidden = true;
+    connect.hidden = !selected;
+    if (selected) connect.href = selected.connect_href;
+    else connect.removeAttribute("href");
     record.hidden = !item;
     reason.value = "";
     if (!item) {
@@ -118,8 +122,9 @@
       cache: "no-store", timeout: 8000, onAccess: invalidate,
       messages: {404: "No outside agent has that ID. Check the ID and try again."}
     }, "find this agent");
-    var expectedUrl = "/external-agents/" + encodeURIComponent(id);
-    if (!data || data.id !== id || data.href !== expectedUrl ||
+    var encodedId = encodeURIComponent(id);
+    if (!data || data.id !== id || data.href !== "/external-agents/" + encodedId ||
+        data.connect_href !== "/external-agents?connect=" + encodedId ||
         typeof data.label !== "string" || typeof data.revision !== "string" ||
         (data.control && data.control.principal !== "agent:" + id)) {
       throw new Error("Second Shift could not identify that exact agent. Try again.");

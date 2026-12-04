@@ -1522,6 +1522,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """422 for browser nav becomes 400 with the branded error page."""
     path = route_path(request)
+    if getattr(request.scope.get("route"), "path", None) == "/api/v1/external-agents/{agent_id}/credentials":
+        return JSONResponse({"detail": "Check the access key surface and approval ID."}, status_code=422,
+                            headers={"Cache-Control": "private, no-store"})
     if (path in {"/webhook/teams", "/api/v1/workspace-copilot/approval/reject",
                   "/api/v1/workspace-copilot/approval/approve"}
             or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
