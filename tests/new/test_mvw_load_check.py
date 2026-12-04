@@ -2,14 +2,59 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import httpx
 import psycopg
 import pytest
+import uvicorn
+from uvicorn import supervisors
 
+from tools import load_check
 from tools.load_check import OP_NAMES
 from tools.load_check import test_database as load_database
 from tools.mvw_benchmark import Workload, _TrafficClient, target_failures
+
+
+@pytest.mark.parametrize(("workers", "legacy_supervisor"), [(1, False), (4, False), (4, True)])
+def test_benchmark_hands_uvicorn_the_bound_tcp_socket(monkeypatch, workers, legacy_supervisor):
+    launches = []
+
+    def launch(config, sockets):
+        assert config.workers == workers and config.backlog == 4096
+        assert config.fd is None and config.lifespan == "on" and config.factory
+        assert sockets == [listener]
+        assert listener.family == socket.AF_INET
+        assert listener.proto == (socket.IPPROTO_TCP if workers == 1 else 0)
+        host, port = listener.getsockname()
+        assert host == "127.0.0.1" and port > 0
+        assert listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 0
+        launches.append(config.workers)
+
+    def run(server, sockets):
+        launch(server.config, sockets)
+        server.started = True
+
+    class Supervisor:
+        def __init__(self, config, sockets):
+            self.config = config
+            self.sockets = sockets
+
+        def run(self):
+            launch(self.config, self.sockets)
+
+    class LegacySupervisor(Supervisor):
+        def __init__(self, config, target, sockets):
+            assert target.__self__.config is config
+            super().__init__(config, sockets)
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    monkeypatch.setattr(supervisors, "Multiprocess", LegacySupervisor if legacy_supervisor else Supervisor)
+    with load_check._benchmark_listener(workers) as listener:
+        load_check._serve_benchmark(listener, workers)
+
+    assert launches == [workers]
+    assert listener.fileno() == -1
 
 
 @pytest.mark.parametrize("workload_fails", [False, True])

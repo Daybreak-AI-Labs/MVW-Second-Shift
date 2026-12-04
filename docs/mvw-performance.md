@@ -454,3 +454,58 @@ from 53 to 42. Both runs completed all live workflows. The busiest worker
 handled 213 requests with eight slots and 233 with four. The four-slot
 setting remains experimental. Check per-worker readiness and compare fresh
 connections with keepalive reuse before changing admission.
+
+### Worker readiness and connection distribution
+
+The load driver now hands Uvicorn the actual bound loopback TCP socket.
+Uvicorn starts listening after application startup. The previous driver
+opened the TCP file descriptor as a Unix socket and listened before startup.
+On the local IPv4 test, the old driver and the production multi-worker bind
+both accepted connections with TCP_NODELAY disabled. Turning the option on
+for the production-style listener enabled it on the accepted socket.
+
+For the following diagnostics, each of the four workers answered readiness
+and served a signed request to Home, Outside agents and Approvals before the
+timed wave. The probe tracked the accepting worker and whether its connection
+was reused. All runs used PostgreSQL 16, 20,000 synthetic accounts, a pool of
+eight, eight page slots per worker and 25 synthetic agents. The native host
+arm used the production listen backlog of 2,048. The descriptor and
+per-worker listener arms used the benchmark backlog of 4,096. These runs
+share the same four-CPU workspace limit described above.
+
+| 100 simultaneous arrivals | Slowest page p95 | Pages under two seconds | Requests on reused connections |
+| --- | ---: | ---: | ---: |
+| Production-style shared listener, fresh connections, two runs | 1,510–1,523 ms | 100 / 100 in each run | 0 |
+| One listener per worker, fresh connections, two runs | 1,341–1,415 ms | 100 / 100 in each run | 0 |
+| Production-style shared listener, keepalive, two runs | 1,491–2,123 ms | 93–100 / 100 | 32 in each run |
+| One listener per worker, keepalive | 1,217 ms | 100 / 100 | 32 |
+| Shared listener, fresh connections, TCP_NODELAY enabled | 1,470 ms | 100 / 100 | 0 |
+| Historical descriptor path, fresh connections | 1,363 ms | 100 / 100 | 0 |
+
+The busiest worker received 36–37 fresh connections in the two native
+shared-listener runs and 35 in each per-worker run. The two shared-listener
+keepalive runs had the same reuse count and different latency outcomes.
+The TCP_NODELAY result was close to the other fresh-connection results.
+
+| 500 simultaneous arrivals with 25 live agents | Slowest page p95 | Pages under two seconds | Busiest worker |
+| --- | ---: | ---: | ---: |
+| Production-style shared listener, fresh connections | 8,642 ms | 61 / 500 | 188 |
+| One listener per worker, fresh connections | 8,037 ms | 74 / 500 | 133 |
+| Production-style shared listener, keepalive, two runs | 8,651–11,092 ms | 69–70 / 500 | 189–315 |
+| One listener per worker, keepalive, two runs | 7,369–8,379 ms | 70–77 / 500 | 138–140 |
+
+Each mixed run completed all 25 live agent workflows and the Teams decision.
+Each keepalive run reused seven connections, so most page requests still
+opened their own connection. Separate listeners made worker assignment
+more even and lowered the tail in both keepalive comparisons. The largest
+shared-listener queue p95 was 10,403 ms, and the largest per-worker queue
+p95 was 7,777 ms.
+
+The per-worker listener remains experimental. A loopback smoke using
+Uvicorn 0.54's stock supervisor and custom loop factory confirmed that
+replacement workers began listening before the old workers retired. It
+also verified that failed startup left the port closed and shutdown
+closed the workers' sockets. The stock parent returned exit code zero for
+the worker startup failure. Before adoption, verify failure reporting,
+timer ownership, deployment address and proxy behavior, and the sustained
+workload with the deployment resource limits in effect.

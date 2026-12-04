@@ -185,7 +185,7 @@ still require separate reconciliation. [Trust staging tests](../tests/new/test_d
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The latest shared-workspace PostgreSQL comparison reduced the 100-arrival p95 to 2.14 s, with 93/100 pages under two seconds. Verify the release gates with separate resource caps. Repeat the render slot and worker distribution checks and profile serial Teams audit delivery. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Latest comparison](mvw-performance.md#shared-workspace-postgresql-diagnostics) |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The corrected local driver preserves the TCP listener type. Experiments after all four workers were ready found that separate listeners lowered 500-arrival mixed p95 from 8.65–11.09 s to 7.37–8.38 s across two keepalive runs. Verify lifecycle and sustained traffic before adopting the experiment. The release gates still need separate resource caps, and serial Teams audit delivery needs profiling. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Listener diagnostics](mvw-performance.md#worker-readiness-and-connection-distribution) |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -381,6 +381,35 @@ sample and raised the 500-arrival mixed tail. Compare fresh connections
 and keepalive reuse once all four workers are ready before choosing a
 production change.
 [Workload comparison and phase timings](mvw-performance.md#shared-workspace-postgresql-diagnostics).
+
+## Tenth local verification pass
+
+Both full test configurations passed 4,817 tests with 63 skipped using
+PostgreSQL 16. Ruff and whitespace checks passed. Corrected single-worker
+and four-worker benchmark smoke runs each completed 46 signed requests
+without failures.
+
+The load driver now retains the native loopback TCP socket and starts
+listening after app startup. The PostgreSQL diagnostic waited for all four
+workers to respond to readiness and signed warmup requests. On the shared
+listener, the busiest worker received up to 315 of 500 requests while
+another worker received 14. Separate listeners brought the busiest worker
+down to at most 140 in the paired keepalive runs. The lower p95 was still
+above seven seconds at 500 arrivals. Each mixed run completed its 25 live
+agent workflows and Teams decision.
+
+Signed Chromium with two PostgreSQL-backed workers checked viewer and
+approver roles and foreign-origin write refusals on both workers. The same
+signed sessions worked on their replacements after supervisor restart. The
+exact approval and its signed audit entry persisted, and the private
+request stayed owner-only. The local preview retained its sample data.
+
+The loopback prototype kept the old workers serving during replacement and
+left the port closed on startup failure. The stock supervisor returned
+exit code zero for that failure. Verify failure reporting, timer ownership,
+deployment address and proxy handling before enabling the listener. Repeat
+the complete workload with the deployment resource limits in effect.
+[Per-worker and connection timing evidence](mvw-performance.md#worker-readiness-and-connection-distribution).
 
 ## Previous work carried forward
 

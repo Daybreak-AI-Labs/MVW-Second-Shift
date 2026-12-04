@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import multiprocessing
@@ -192,15 +193,42 @@ def seed_recorders(count):
     return recorders
 
 
+@contextmanager
+def _benchmark_listener(workers):
+    # Match asyncio's host/port socket for one worker and Uvicorn's parent
+    # socket for multiple workers. Leave listen() to post-lifespan startup.
+    protocol = socket.IPPROTO_TCP if workers == 1 else 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, protocol) as listener:
+        listener.bind(("127.0.0.1", 0))
+        yield listener
+
+
+def _serve_benchmark(listener, workers):
+    import uvicorn
+    from uvicorn.config import STARTUP_FAILURE
+    from uvicorn.supervisors import Multiprocess
+
+    config = uvicorn.Config("tools.load_check:benchmark_app", factory=True, workers=workers,
+                            backlog=4096, access_log=False, log_level="error", lifespan="on")
+    server = uvicorn.Server(config)
+    if workers == 1:
+        server.run(sockets=[listener])
+        if not server.started:
+            raise SystemExit(STARTUP_FAILURE)
+        return
+
+    listener.set_inheritable(True)
+    # Older supported Uvicorn versions take the worker's serve callable.
+    options = {"target": server.run} if "target" in inspect.signature(Multiprocess).parameters else {}
+    Multiprocess(config, sockets=[listener], **options).run()
+
+
 def run_app(pipe, directory, dsn, people, pool_size, workers=1, population=0, recorders=0):
     """Run the normal app, bound only to loopback, using synthetic identities."""
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(4096)
+    with _benchmark_listener(workers) as listener:
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         session_secret = configure_app(directory, origin, dsn, pool_size, recorders)
 
-        import uvicorn
         from starlette.requests import Request
 
         from maverick import record_documents, teams_identity
@@ -234,8 +262,7 @@ def run_app(pipe, directory, dsn, people, pool_size, workers=1, population=0, re
         if workers > 1:
             os.environ["MAVERICK_AUDIT_SIGNING_KEY"] = signing_key
         with supervisor(workers):
-            uvicorn.run("tools.load_check:benchmark_app", factory=True, workers=workers, fd=listener.fileno(),
-                        backlog=4096, access_log=False, log_level="error", lifespan="on")
+            _serve_benchmark(listener, workers)
 
 
 def expect(response, status, name):
