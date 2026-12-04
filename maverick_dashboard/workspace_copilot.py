@@ -164,6 +164,8 @@ def exact_discovery(request: Request, response: Response) -> dict:
                 raise HTTPException(404, not_found, headers=_PRIVATE)
             enrolled = external_agents._load_sidecar(strict=True)
             claimed = frozenset(str(entry.get("external_ref") or "").casefold() for entry in enrolled.values()) - {""}
+            reserved, _ = external_agents.pending_discovery_enrollments()
+            claimed |= reserved
             checks = _platform_checks_view(claimed)
             if checks is None or config_source_errors():
                 raise ValueError("Discovery unavailable")
@@ -193,7 +195,7 @@ def _enrollment(agent_id: str) -> dict | None:
     if config_source_errors():
         raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE)
     try:
-        return external_agents._load_sidecar(strict=True).get(agent_id)
+        return external_agents.find_enrollment(agent_id)
     except (external_agents.ExternalAgentsDependencyError, OSError, ValueError) as exc:
         raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE) from exc
 

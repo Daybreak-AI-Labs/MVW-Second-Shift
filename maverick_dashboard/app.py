@@ -35,6 +35,7 @@ from . import __version__ as _dashboard_version
 from . import auth_metrics as _auth_metrics
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
+from .api import external_enrollment_actor, external_enrollment_browser_scope
 from .api import router as api_router
 from .auth import (
     PUBLIC_STATIC_PATHS,
@@ -1527,13 +1528,16 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """422 for browser nav becomes 400 with the branded error page."""
     path = route_path(request)
-    if getattr(request.scope.get("route"), "path", None) in {
+    route_template = getattr(request.scope.get("route"), "path", None)
+    if route_template in {
         "/api/v1/external-agents/{agent_id}/credentials",
         "/api/v1/external-agents/{agent_id}/credentials/recover",
     }:
         return JSONResponse({"detail": "Check the access key request fields."}, status_code=422,
                             headers={"Cache-Control": "private, no-store"})
-    if (path in {"/webhook/teams", "/api/v1/external-agents", "/api/v1/workspace-copilot/approval/reject",
+    if (route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"
+            or path in {"/webhook/teams", "/api/v1/external-agents",
+                  "/api/v1/workspace-copilot/approval/reject",
                   "/api/v1/workspace-copilot/approval/approve"}
             or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
                                 "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
@@ -1868,6 +1872,12 @@ def external_agents_page(
     enabled = xa.enabled()
     agents = xa.roster()
     claimed = frozenset(str(agent.get("external_ref") or "").casefold() for agent in agents) - {""}
+    can_manage = enabled and has_permission(request, "admin")
+    pending_enrollments = []
+    if can_manage:
+        actor = external_enrollment_actor(request)
+        reserved, pending_enrollments = xa.pending_discovery_enrollments(actor)
+        claimed |= reserved
     checks = _platform_checks_view(claimed) if enabled else None
     found = (checks or {}).get("not_enrolled") or []
     roster = outside_roster.build(agents, found, level=level, platform=platform)
@@ -1875,7 +1885,6 @@ def external_agents_page(
         row["gate"] = connect_guide.gate_for(row["platform_key"], str(row.get("external_ref") or ""))
     connect_agent = next((dict(a, gate=connect_guide.gate_for(a["platform"], str(a.get("external_ref") or "")))
                           for a in agents if a["id"] == connect), None)
-    can_manage = enabled and has_permission(request, "admin")
     enrollment = None
     prefill = None
     enrollment_refs: set[str] = set()
@@ -1891,6 +1900,8 @@ def external_agents_page(
             "prefill": add if prefill else "",
             "checks": sorted({outside_roster.CHECK_PLATFORMS.get(name, "custom") for name in running}),
             "ids": [agent["id"] for agent in agents],
+            "receipt_scope": external_enrollment_browser_scope(actor),
+            "pending_enrollments": pending_enrollments,
         }
     return templates.TemplateResponse(
         request,

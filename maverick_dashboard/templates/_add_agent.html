@@ -1,6 +1,14 @@
 {% if external_agents_can_manage %}
 <section class="panel xa-enrollment" aria-labelledby="xa-enrollment-title">
   <h2 id="xa-enrollment-title">Add an outside agent</h2>
+  <div id="xa-enrollment-recovery" hidden>
+    <p id="xa-enrollment-recovery-status" role="status" data-user-content></p>
+    <label id="xa-enrollment-recovery-choice" hidden>Enrollment to check
+      <select class="select" id="xa-enrollment-recovery-select"></select>
+    </label>
+    <button type="button" class="btn btn--ghost" id="xa-enrollment-check">Check enrollment</button>
+    <button type="button" class="btn btn--ghost" id="xa-enrollment-refresh" hidden>Refresh Outside agents</button>
+  </div>
   <form id="xa-add" novalidate>
     <fieldset id="xa-add-controls" class="xa-enrollment__fields">
       <legend class="sr-only">Add an outside agent</legend>

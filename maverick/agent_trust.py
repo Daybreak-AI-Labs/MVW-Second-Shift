@@ -81,6 +81,12 @@ _ISSUANCE_FIELDS = frozenset({
     "issuance_id", "workspace", "actor", "surface", "approval_id", "occurred_at", "require_signed", "delivered",
 })
 _ISSUANCE_BEARER_RE = re.compile(r"ss-(?:rest|a2a|grpc|mcp)-[A-Za-z0-9_-]{20,}")
+_DISCOVERY_ENROLLMENT = "_discovery_enrollment"
+_DISCOVERY_FIELDS = frozenset({"enrollment_id", "request_digest", "actor", "metadata"})
+_DISCOVERY_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+_DISCOVERY_PLATFORM_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_DISCOVERY_REF_RE = re.compile(r"[a-z][a-z0-9_]{0,39}:[^\s\x00-\x1f\x7f]{1,250}")
+_MAX_DISCOVERY_METADATA = 32_768
 
 # Serializes the managed-registry load-modify-save. _save_managed is already
 # atomic (no torn read), but the mutators are lock-free RMW: a set_revoked
@@ -120,6 +126,10 @@ class RevokedAgentRemovalRefused(AgentTrustError):
 
 class CredentialIssuancePending(AgentTrustError):
     """A registry change would lose undelivered access key audit evidence."""
+
+
+class DiscoveryEnrollmentPending(AgentTrustError):
+    """The staged discovery must be completed before changing its trust."""
 
 
 def valid_agent_id(agent_id: object) -> bool:
@@ -621,6 +631,7 @@ def load_registry(
     # `maverick trust` add/rotate/revoke take effect without editing TOML.
     try:
         managed = _load_managed()
+        staged = {item["id"] for item in managed if _enrollment_is_pending(item)}
     except AgentTrustError as e:
         # The overlay may contain a revocation or stricter replacement for a
         # TOML entry.  Continuing with TOML after losing that overlay would
@@ -631,6 +642,10 @@ def load_registry(
             ) from e
         log.warning("agent_trust: %s; registry is empty (fail-closed)", e)
         return {}
+    # Staging never opens trust. A matching config fallback, including one
+    # added after staging, stays unavailable until verified completion.
+    for agent_id in staged:
+        out.pop(agent_id, None)
     for item in managed:
         agent = _agent_from_entry(item)
         if agent is None:
@@ -641,6 +656,8 @@ def load_registry(
             log.warning("agent_trust: malformed managed entry; registry is "
                         "empty (fail-closed)")
             return {}
+        if agent.id in staged:
+            continue
         config_agent = out.get(agent.id)
         if config_agent is not None and config_agent.revoked and not agent.revoked:
             # An operator's ``revoked = true`` in config.toml wins over an
@@ -797,6 +814,103 @@ def mark_credential_issuance_delivered(agent_id: str, issuance_id: str) -> bool:
                     _save_managed(entries)
                 return True
     return False
+
+
+def _validate_discovery_intent(intent: object, *, check_metadata: bool = False) -> dict:
+    invalid = "The discovery enrollment record could not be read."
+    if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS | {"state"}:
+        raise AgentTrustError(invalid)
+    enrollment_id, digest, actor = (intent[key] for key in ("enrollment_id", "request_digest", "actor"))
+    metadata = intent["metadata"]
+    if (intent["state"] not in ("pending", "complete") or not isinstance(metadata, dict)
+            or not isinstance(enrollment_id, str) or not _ISSUANCE_ID_RE.fullmatch(enrollment_id)
+            or not isinstance(digest, str) or not _DISCOVERY_DIGEST_RE.fullmatch(digest)
+            or not isinstance(actor, str) or not 0 < len(actor) <= 256 or not actor.isprintable()
+            or actor != actor.strip() or _ISSUANCE_BEARER_RE.search(actor)):
+        raise AgentTrustError(invalid)
+    ref, platform, generation = (metadata.get(key) for key in ("external_ref", "platform", "enrollment_generation"))
+    if (not isinstance(ref, str) or not _DISCOVERY_REF_RE.fullmatch(ref) or not ref.isprintable()
+            or not isinstance(platform, str) or not _DISCOVERY_PLATFORM_RE.fullmatch(platform)
+            or not isinstance(generation, str) or not _ISSUANCE_ID_RE.fullmatch(generation)):
+        raise AgentTrustError(invalid)
+    if not check_metadata:
+        return intent
+
+    import json
+
+    from .safety.secret_detector import scan
+
+    try:
+        encoded = json.dumps(metadata, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise AgentTrustError(invalid) from exc
+    if len(encoded) > _MAX_DISCOVERY_METADATA or _ISSUANCE_BEARER_RE.search(encoded) or scan(encoded):
+        raise AgentTrustError(invalid)
+    return {**intent, "metadata": json.loads(encoded)}
+
+
+def _enrollment_is_pending(entry: dict) -> bool:
+    if _DISCOVERY_ENROLLMENT not in entry:
+        return False
+    if not valid_agent_id(entry.get("id")):
+        raise AgentTrustError("The discovery enrollment record could not be read.")
+    return _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["state"] == "pending"
+
+
+def discovery_enrollment_intents(*, include_completed: bool = True) -> dict[str, dict]:
+    """Read private recovery records or just the pending reservations for a page."""
+    intents = {}
+    seen = set()
+    for entry in _load_managed():
+        if _DISCOVERY_ENROLLMENT in entry:
+            agent_id = entry.get("id")
+            if not valid_agent_id(agent_id) or agent_id in seen:
+                raise AgentTrustError("The discovery enrollment record could not be read.")
+            seen.add(agent_id)
+            intent = entry[_DISCOVERY_ENROLLMENT]
+            if include_completed or _validate_discovery_intent(intent)["state"] == "pending":
+                intents[agent_id] = _validate_discovery_intent(intent, check_metadata=True)
+    return intents
+
+
+def complete_discovery_enrollment(agent_id: str, enrollment_id: str) -> bool:
+    """Activate the exact staged agent once its caller has verified enrollment."""
+    with _managed_locked():
+        entries = _load_managed()
+        matching = [entry for entry in entries if entry.get("id") == agent_id]
+        if len(matching) != 1 or _DISCOVERY_ENROLLMENT not in matching[0]:
+            raise AgentTrustError("No matching discovery enrollment was found.")
+        entry = matching[0]
+        intent = _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT], check_metadata=True)
+        if intent["enrollment_id"] != enrollment_id:
+            raise AgentTrustError("No matching discovery enrollment was found.")
+        if intent["state"] == "pending":
+            if _config_defines(agent_id):
+                raise AgentTrustError("The agent is now defined in the server settings. Review the enrollment again.")
+            entry[_DISCOVERY_ENROLLMENT] = {**intent, "state": "complete"}
+            _save_managed(entries)
+    return True
+
+
+def _update_discovery_enrollment(clean: dict, loaded: list[dict], prior: dict | None,
+                                 intent: dict | None, has_issuance: bool) -> None:
+    if prior is not None and _enrollment_is_pending(prior):
+        raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check that enrollment first.")
+    if intent is None:
+        if prior is not None and _DISCOVERY_ENROLLMENT in prior:
+            clean[_DISCOVERY_ENROLLMENT] = prior[_DISCOVERY_ENROLLMENT]
+        return
+    if prior is not None or _config_defines(clean["id"]):
+        raise AgentTrustError("An agent with that ID already exists. Review the discovery again.")
+    if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS:
+        raise AgentTrustError("The discovery enrollment record could not be read.")
+    if has_issuance or any(key in clean for key in _HASHABLE_TOKEN_ATTRS):
+        raise AgentTrustError("Finish the discovery enrollment before creating an access key.")
+    checked = _validate_discovery_intent({**intent, "state": "pending"}, check_metadata=True)
+    if any(_validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["enrollment_id"] == checked["enrollment_id"]
+           for entry in loaded if _DISCOVERY_ENROLLMENT in entry):
+        raise AgentTrustError("That discovery enrollment is already recorded. Check its current state.")
+    clean[_DISCOVERY_ENROLLMENT] = checked
 
 
 def _entry_from_agent(agent: TrustedAgent) -> dict[str, Any]:
@@ -995,15 +1109,16 @@ def record_change(action: str, agent_id: str, actor: str | None) -> None:
 
 
 def put_agent(entry: dict, *, preserve_existing_identity: bool = False, actor: str | None = None,
-              credential_issuance: dict | None = None) -> TrustedAgent:
+              credential_issuance: dict | None = None, enrollment_intent: dict | None = None) -> TrustedAgent:
     """Add or replace a managed agent (by ``id``). Returns the parsed agent.
 
     Validates via :func:`_agent_from_entry`; raises :class:`AgentTrustError` on a
     malformed entry so the CLI surfaces a clear error instead of silently
     dropping it. A replacement credential and its issuance receipt use one
-    managed document write."""
-    if _CREDENTIAL_ISSUANCES in entry:
-        raise AgentTrustError("Access key issuance history cannot be edited as trust settings.")
+    managed document write. New trust with an enrollment intent stays
+    unavailable until that intent is completed."""
+    if _CREDENTIAL_ISSUANCES in entry or _DISCOVERY_ENROLLMENT in entry:
+        raise AgentTrustError("Private audit or enrollment records cannot be edited as trust settings.")
     # CLI/programmatic callers naturally pass optional values as None/empty;
     # canonicalize those to absence before applying strict on-disk parsing.
     entry = {k: v for k, v in entry.items() if v not in (None, "", [], {})}
@@ -1020,6 +1135,7 @@ def put_agent(entry: dict, *, preserve_existing_identity: bool = False, actor: s
         prior = next((e for e in loaded if str(e.get("id") or "") == agent.id), None)
         clean = {k: v for k, v in entry.items() if v not in (None, "", [], {})}
         clean["id"] = agent.id
+        _update_discovery_enrollment(clean, loaded, prior, enrollment_intent, credential_issuance is not None)
         if prior is None:
             clean.setdefault("allow_legacy_signatures", False)
         else:
@@ -1085,6 +1201,8 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
         kept = [e for e in entries if str(e.get("id") or "") != agent_id]
         if len(kept) == len(entries):
             return False
+        if any(_enrollment_is_pending(entry) for entry in entries if entry.get("id") == agent_id):
+            raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check it before removing the agent.")
         if any(not receipt["delivered"] for entry in entries if entry.get("id") == agent_id
                for receipt in _entry_issuances(entry)):
             raise CredentialIssuancePending("The access key audit is pending. Check issuance before removing the agent.")
@@ -1102,10 +1220,15 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
 
 def _config_defines(agent_id: str) -> bool:
     """Does ``[agent_trust] agents`` name ``agent_id``? Unreadable config raises."""
-    cfg = _registry_config(None, strict=True) or {}
+    from .config import single_read
+
+    with single_read(fresh=True):
+        cfg = _registry_config(None, strict=True) or {}
     raw = (cfg.get("agent_trust") or {}).get("agents")
+    if raw is not None and not isinstance(raw, list):
+        raise AgentTrustError("agent trust registry authority is unavailable")
     return isinstance(raw, list) and any(
-        isinstance(item, dict) and str(item.get("id") or "") == agent_id for item in raw)
+        isinstance(item, dict) and str(item.get("id") or item.get("origin") or "").strip() == agent_id for item in raw)
 
 
 def set_revoked(agent_id: str, revoked: bool, *, actor: str | None = None) -> bool:
@@ -1115,6 +1238,8 @@ def set_revoked(agent_id: str, revoked: bool, *, actor: str | None = None) -> bo
         found = False
         for e in entries:
             if str(e.get("id") or "") == agent_id:
+                if not revoked and _enrollment_is_pending(e):
+                    raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check it before restoring access.")
                 e["revoked"] = bool(revoked)
                 found = True
         if found:

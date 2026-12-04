@@ -5,6 +5,7 @@ Goals run through the shared BackgroundTask runner in ``maverick.runner``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -22,7 +23,14 @@ from starlette.responses import JSONResponse
 from . import step_up
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
-from .api_schemas import ExternalAgentIn, ExternalCredentialIn, ExternalCredentialRecoveryIn, HaltIn, TrustRevokeIn
+from .api_schemas import (
+    ExternalAgentIn,
+    ExternalCredentialIn,
+    ExternalCredentialRecoveryIn,
+    ExternalEnrollmentRecoveryIn,
+    HaltIn,
+    TrustRevokeIn,
+)
 from .approval_decisions import (
     _audit_approval_decision,
     _record_vote_or_raise,
@@ -968,14 +976,40 @@ def _check_external_discovery(payload: ExternalAgentIn, sidecar: dict[str, dict]
             raise xa.DiscoveryEnrollmentConflict
 
 
+_ENROLLMENT_PRIVATE = {"Cache-Control": "private, no-store"}
+_ENROLLMENT_UNAVAILABLE = "The enrollment records could not be read or saved. Open Outside agents and try again."
+
+
+def external_enrollment_actor(request: Request) -> str:
+    """Bind a reviewed write to the signed caller or authorized admin mode."""
+    return caller_principal(request) or ("dashboard-token" if _dashboard_token() else "local-admin")
+
+
+def external_enrollment_browser_scope(actor: str) -> str:
+    from maverick.paths import current_tenant_id_strict
+
+    binding = json.dumps(["second-shift-discovery-enrollment", current_tenant_id_strict(), actor])
+    return hashlib.sha256(binding.encode()).hexdigest()
+
+
 @router.post("/external-agents", status_code=201)
-async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> dict:
+async def external_agent_enroll(request: Request, payload: ExternalAgentIn, response: Response) -> dict:
     """Enroll an agent built on another platform (admin): trust entry +
     fleet-memory roster + platform metadata in one call."""
     require_permission(request, "admin")
     from maverick import connect_guide, starter_rules
     from maverick import external_agents as xa
 
+    reviewed = payload.discovery_revision is not None
+    if payload.enrollment_id is not None and not reviewed:
+        raise HTTPException(422, "An enrollment reference requires a reviewed discovery.", headers=_ENROLLMENT_PRIVATE)
+    receipt = None
+    if reviewed:
+        response.headers.update(_ENROLLMENT_PRIVATE)
+        reviewed_fields = payload.model_dump(exclude_unset=True, exclude={"enrollment_id"})
+        digest = hashlib.sha256(json.dumps(reviewed_fields, sort_keys=True).encode()).hexdigest()
+        receipt = xa.DiscoveryEnrollment(payload.enrollment_id or secrets.token_hex(16),
+                                         external_enrollment_actor(request), digest)
     limits = {
         key: getattr(payload, key)
         for key in ("max_risk", "max_dollars", "expires_days", "budget_period", "approval_at")
@@ -987,7 +1021,7 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
         except ValueError as e:
             raise HTTPException(status_code=400, detail="That starter rule set does not exist.") from e
     try:
-        discovery_check = partial(_check_external_discovery, payload) if payload.discovery_revision is not None else None
+        discovery_check = partial(_check_external_discovery, payload) if reviewed else None
         out = await run_in_threadpool(
             xa.enroll, payload.id, payload.platform,
             description=payload.description,
@@ -1007,14 +1041,39 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
             approval_at=limits["approval_at"],
             starter=payload.starter,
             discovery_check=discovery_check,
+            discovery_receipt=receipt,
         )
     except xa.DiscoveryEnrollmentConflict as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, str(exc), headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsDependencyError as exc:
-        raise HTTPException(503, "The enrollment records could not be read. Open Outside agents and try again.") from exc
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if out.get("status") == "pending":
+        response.status_code = 202
+        return out
     return {**out, "connection_gate": connect_guide.gate_for(payload.platform, payload.external_ref or "")}
+
+
+@router.post("/external-agents/{agent_id}/enrollment/recover")
+async def external_agent_enrollment_recover(request: Request, agent_id: str,
+                                            payload: ExternalEnrollmentRecoveryIn, response: Response) -> dict:
+    require_permission(request, "admin")
+    from maverick import external_agents as xa
+
+    try:
+        out = await run_in_threadpool(xa.recover_discovery_enrollment, agent_id, payload.enrollment_id,
+                                      external_enrollment_actor(request))
+    except xa.DiscoveryEnrollmentNotFound as exc:
+        raise HTTPException(404, "This enrollment attempt was not found.", headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.DiscoveryEnrollmentConflict as exc:
+        raise HTTPException(409, str(exc), headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
+    response.headers.update(_ENROLLMENT_PRIVATE)
+    if out["status"] == "pending":
+        response.status_code = 202
+    return out
 
 
 @router.post("/external-agents/{agent_id}/release")
@@ -1194,14 +1253,19 @@ async def external_agent_unenroll(request: Request, agent_id: str) -> None:
     Prefer revoking (POST /trust/agents/{id}/revoke) to keep the entry."""
     require_permission(request, "admin")
     from maverick import external_agents as xa
-    from maverick.agent_trust import ChangeNotRecorded, CredentialIssuancePending, RevokedAgentRemovalRefused
+    from maverick.agent_trust import (
+        ChangeNotRecorded,
+        CredentialIssuancePending,
+        DiscoveryEnrollmentPending,
+        RevokedAgentRemovalRefused,
+    )
     from maverick.audit import AuditRefused
 
     from .trust_page_api import _UNRECORDED, _UNSAVED, _actor
 
     try:
         removed = xa.unenroll(agent_id, actor=_actor(request))
-    except (RevokedAgentRemovalRefused, CredentialIssuancePending) as e:
+    except (RevokedAgentRemovalRefused, CredentialIssuancePending, DiscoveryEnrollmentPending) as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except (AuditRefused, ChangeNotRecorded) as e:
         raise HTTPException(status_code=503, detail=_UNRECORDED) from e

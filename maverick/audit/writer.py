@@ -180,6 +180,7 @@ def _audit_idempotency_identity(
     field_by_kind = {
         EventKind.APPROVAL_DECISION: "approval_event_id",
         EventKind.EXTERNAL_CREDENTIAL_MINTED: "credential_issuance_id",
+        EventKind.EXTERNAL_AGENT_ENROLLED: "enrollment_event_id",
         EventKind.ACCESS_GRANT_CHANGED: "scim_group_event_id",
         EventKind.LEARNING_UPDATE: "event_id",
         EventKind.PRIVACY_RECORD_CHANGED: "event_id",

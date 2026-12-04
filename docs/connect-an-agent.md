@@ -45,9 +45,16 @@ reads the optional owner email from a metadata entry named `owner_email`.
 
 Administrators can choose **Add all found agents**, review the displayed list,
 and apply one starter rule set. The review lists the proposed agent ID and
-exact platform record for each discovery. If an enrollment fails, the page
-shows how many were added. Refresh and review the remaining records before
-confirming another batch. Each added agent has its own connection guide.
+exact platform record for each discovery. The batch pauses at the first
+unconfirmed enrollment and shows how many were added.
+
+If the reply is interrupted or the enrollment is still saving its records, select
+**Check enrollment** for that exact agent and platform record. When you reopen
+Outside agents in the same workspace and account, use **Enrollment to check**
+to select a saved enrollment. After the check confirms it, you can open its
+connection guide or review and confirm the rest of the batch. If the page
+finds no matching result, refresh Outside agents and review the discovery
+before trying again.
 
 After you add an agent (or press **Connect it** on its row) the page opens
 three steps without leaving the page. You can also enter an enrolled agent's
