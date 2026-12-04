@@ -185,7 +185,7 @@ still require separate reconciliation. [Trust staging tests](../tests/new/test_d
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. Serial Teams decisions missed 200 ms in both modes. Release verification still needs separate resource caps. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. Release verification needs separate resource caps. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -446,9 +446,40 @@ the test supervisor closed its port. The replacement workers kept the signed
 sessions, the completed decision and the exact records visible in native
 navigation and Copilot. The test used a separate PostgreSQL database.
 
-The next serial Teams comparison needs to measure exact approval reads,
-at-rest key loads and durable audit delivery separately. Keep the same
-signed receipt and retry behavior in the acceptance run.
+## Twelfth local verification pass
+
+Teams rejection p95 fell from 500 to 172 ms in the ordinary serial run. All
+144 measured calls finished in under 200 ms. The instrumented repeat cut
+Teams rejection p95 from 520 to 228 ms and still had two Teams decisions
+and one run report over 200 ms. A release pass on the deployment's resource
+limits remains open. [Serial Teams results](mvw-performance.md#serial-teams-decisions).
+
+After a signed decision, the factory callback now makes a fresh exact read
+on the open storage model. It still settles a matching factory release with
+the original checks. Approval audit details use one fresh row. The exact and
+locked PostgreSQL reads use one key resolution for each encrypted row.
+Focused tests cover ordinary and factory decisions, the fallback for missing
+audit details, and stale card binding. No approval or authority is cached
+between requests.
+[Audit regressions](../tests/new/test_approval_audit_reads.py) ·
+[Locked read regressions](../tests/new/test_approvals_queue.py).
+Both full PostgreSQL test runs passed 4,867 tests and skipped 63, covering
+the normal and secure configurations. Ruff passed.
+
+An isolated offline wheel accepted signed Teams Approve and Reject actions
+against PostgreSQL RLS. After a clean restart it returned the same result
+for each repeated click. Exactly two delivered receipts matched two signed
+decision entries. The approved, denied and waiting records stayed encrypted
+and kept their original card bindings and review identities. The saved run
+and spend also survived restart.
+
+Signed Chromium checked exact native and Copilot records, viewer denial,
+private request visibility and browser origin checks across two workers.
+The Teams test connector refused unsigned, unpermitted, private and stale
+actions. The correct signed decision appeared in the native queue and
+removed the exact pending Copilot result. A separate browser run approved
+the exact request from the native queue and showed the updated count.
+Both runs kept one matching signed decision after worker replacement.
 
 ## Previous work carried forward
 

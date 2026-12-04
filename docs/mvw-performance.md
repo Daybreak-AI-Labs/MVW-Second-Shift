@@ -546,3 +546,40 @@ serial run in each mode took four samples of each action. Every page,
 agent screen and run report finished under 200 ms. All four Teams decisions
 in each mode exceeded 200 ms. Release verification needs to repeat the
 measurements with the deployment's separate resource limits.
+
+### Serial Teams decisions
+
+The serial comparison used the shared listener with four ready workers and
+the existing signed Teams test connector. Each run made 24 medium-risk
+rejections, interleaved with the existing serial pages, agent screens and run
+reports. PostgreSQL enforced row-level security and used encryption at rest.
+The app, PostgreSQL and the driver shared four CPUs.
+
+Before the changes, a rejection made 58 outer PostgreSQL transactions.
+Median total transaction time was 230 ms and median server response time
+was 288 ms. Signing and appending the two audit records took 7 ms at the
+median. The factory callback opened a new
+PostgreSQL model to check whether the approval was for a factory release.
+It now uses the open model for the exact read. An approval's audit task link,
+summary and self-approval flag use one fresh row. Exact PostgreSQL reads and
+locked review still decode all three encrypted fields and resolve their
+shared key once per row.
+
+| Serial operation | Baseline p95 | Updated p95 | Instrumented baseline p95 | Instrumented updated p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 132 ms | 97 ms | 228 ms | 96 ms |
+| Outside agents | 113 ms | 91 ms | 100 ms | 92 ms |
+| Approvals | 175 ms | 87 ms | 158 ms | 96 ms |
+| Agent screen | 112 ms | 88 ms | 151 ms | 92 ms |
+| Agent run report | 192 ms | 144 ms | 360 ms | 172 ms |
+| Teams decision | 500 ms | 172 ms | 520 ms | 228 ms |
+
+The baseline was `3248956`. The updated run finished all 144 calls under
+200 ms. The longest serial call was a 180 ms run report. The instrumented
+updated run finished 22 of 24 Teams decisions and 23 of 24 run reports
+under 200 ms. The transaction count dropped from 58 to 19 per decision,
+and median server response fell from 288 ms to 106 ms. The run with only the
+exact approval and audit read changes still took 57 transactions and missed
+200 ms for every Teams decision. All six runs completed without errors. The
+serial gate still needs a repeatable pass with the deployment's resource
+limits.

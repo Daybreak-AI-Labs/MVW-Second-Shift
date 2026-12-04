@@ -2597,7 +2597,7 @@ class PostgresWorldModel:
         with self._tx() as cur:
             cur.execute(sql, tuple(p))
             row = cur.fetchone()
-        return _dec_approval_row(row) if row else None
+        return self._decode_approval_rows((row,))[0] if row is not None else None
 
     def pending_unattached_approvals(self, owner: str, *, limit: int, since: float) -> tuple[list, bool]:
         """Read one bounded snapshot in the exact workspace."""
@@ -2739,7 +2739,7 @@ class PostgresWorldModel:
             values += approval_params
         cur.execute(sql, tuple(values))
         locked = cur.fetchone()
-        exact = _dec_approval_row(locked) if locked is not None else None
+        exact = self._decode_approval_rows((locked,))[0] if locked is not None else None
         cur.execute("SELECT approver, decision FROM approval_signoffs WHERE approval_id = %s ORDER BY decided_at", (int(approval_id),))
         approvers = _single_approver(exact, [row[0] for row in cur.fetchall() if row[1] == "approved"]) if exact is not None else []
         cur.execute(f"SELECT COUNT(*) FROM approval_audit_outbox WHERE approval_id = %s AND delivered_at IS NULL AND {outbox_scope}", tuple([int(approval_id), *outbox_params]))

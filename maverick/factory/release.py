@@ -292,10 +292,11 @@ def settle_all() -> None:
                 log.warning("agent could not be settled", exc_info=True)
 
 
-def on_decision(approval_id: int) -> None:
+def on_decision(approval_id: int, *, world=None) -> None:
     """Called right after any approval decision is recorded; releases at once if it was a factory release."""
     try:
-        approval = _world().get_approval(int(approval_id))
+        world = _world() if world is None else world
+        approval = world.get_approval(int(approval_id))
         target = parse_action(getattr(approval, "action", "")) if approval is not None and approval.provenance == PROVENANCE else None
         if target:
             settle(target[0])

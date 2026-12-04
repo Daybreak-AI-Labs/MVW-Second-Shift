@@ -87,6 +87,66 @@ def test_postgres_queue_opens_its_encryption_key_once_per_read(records_in_postgr
         world.close()
 
 
+@pytest.mark.parametrize("locked_review", [False, True], ids=["exact-read", "locked-review"])
+def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, locked_review):
+    from contextlib import nullcontext
+    from dataclasses import astuple
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from maverick import crypto_at_rest
+    from maverick.approval_cards import encode_approval_detail
+    from maverick.approval_vote_review import approval_review_identity
+    from maverick.channel_approvals import ChannelApprovalRefused
+    from maverick.world_model_backends import postgres
+    from maverick.world_records import Approval
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    card = _card()
+    approval = Approval(id=19, action="records.update", risk="medium", scope="Synthetic target",
+                        detail=encode_approval_detail(card), provenance=None, status="pending",
+                        requested_at=1.0, decided_at=None, requested_by="user:owner")
+    row = list(astuple(approval))
+    for index, field in ((1, "action"), (3, "scope"), (4, "detail")):
+        row[index] = postgres._seal(row[index], f"approvals.{field}")
+        assert row[index] != getattr(approval, field)
+
+    world = object.__new__(postgres.PostgresWorldModel)
+    cursor = Mock()
+    monkeypatch.setattr(world, "_tx", lambda: nullcontext(cursor))
+    policy = Mock(wraps=crypto_at_rest.at_rest_enabled)
+    load = Mock(wraps=crypto_at_rest._load_existing_key)
+    monkeypatch.setattr(crypto_at_rest, "at_rest_enabled", policy)
+    monkeypatch.setattr(crypto_at_rest, "_load_existing_key", load)
+
+    review = {"actor": "user:reviewer", "approval_id": approval.id, "status": "approved",
+              "event_id": "reviewed-event", "identity": approval_review_identity(approval),
+              "content_owner": approval.requested_by, "binding": card["binding_sha256"]}
+
+    def check_review(values):
+        cursor.fetchone.side_effect = [tuple(row), (0,)]
+        cursor.fetchall.return_value = []
+        world._require_locked_approval_review(cursor, approval.id, "approved", review["actor"],
+                                             review["event_id"], values)
+
+    for _ in range(2):
+        if locked_review:
+            check_review(review)
+        else:
+            cursor.fetchone.return_value = (*row, False)
+            assert world.get_approval(approval.id, strict_tenant=True) == approval
+    assert (policy.call_count, load.call_count) == (2, 2)
+
+    if locked_review:
+        with pytest.raises(ChannelApprovalRefused) as refused:
+            check_review({**review, "binding": "0" * 64})
+        assert refused.value.reason == "stale_card"
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_screening_backlog_reads_pending_approvals_together(backend, request, monkeypatch, tmp_path):
     from maverick import external_agents, paths

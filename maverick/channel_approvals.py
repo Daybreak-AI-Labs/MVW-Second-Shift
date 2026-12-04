@@ -130,12 +130,14 @@ def safe_action_label(approval: Any) -> str:
     return (text[:200] or "the reviewed action").replace(".", " ").replace("_", " ")
 
 
-def decision_summary(world: Any, event: Any) -> str:
-    """One plain sentence for the audit log: who decided what."""
+def _read_approval_for_audit(world: Any, event: Any) -> Any:
     try:
-        approval = world.get_approval(int(event.approval_id))
-    except Exception:  # noqa: BLE001 -- the summary is decoration, never authority
-        approval = None
+        return world.get_approval(int(event.approval_id))
+    except Exception:  # noqa: BLE001 -- these details are for display, never authority
+        return None
+
+
+def _decision_summary(approval: Any, event: Any) -> str:
     label = safe_action_label(approval) if approval is not None else "the reviewed action"
     risk = str(getattr(approval, "risk", "") or "").strip() or "unrated"
     verb = "approved" if event.status == "approved" else "rejected"
@@ -147,6 +149,11 @@ def decision_summary(world: Any, event: Any) -> str:
     return f"{event.decided_by} {verb} '{label}' ({risk} risk)."
 
 
+def decision_summary(world: Any, event: Any) -> str:
+    """One plain sentence for the audit log: who decided what."""
+    return _decision_summary(_read_approval_for_audit(world, event), event)
+
+
 def held_for_undo(approval: Any) -> bool:
     """Whether a person's decision on ``approval`` can be undone at all: only
     a request the consent wait holds for the undo window. Every other
@@ -156,13 +163,9 @@ def held_for_undo(approval: Any) -> bool:
     return approval_held_open(approval)
 
 
-def _self_approval(world, event) -> dict[str, bool]:
+def _self_approval(approval, event) -> dict[str, bool]:
     """``{"self_approval": True}`` when the requester approved their own request."""
     if event.status != "approved":
-        return {}
-    try:
-        approval = world.get_approval(int(event.approval_id))
-    except Exception:  # noqa: BLE001 -- the flag is evidence detail, never authority
         return {}
     requester = str(getattr(approval, "requested_by", "") or "").strip()
     if requester and requester == str(event.decided_by or "").strip():
@@ -179,10 +182,7 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
 
     if effect_guard is not None:
         effect_guard()
-    try:
-        approval = world.get_approval(int(event.approval_id))
-    except Exception:  # noqa: BLE001 -- the task link is a reading aid, never authority
-        approval = None
+    approval = _read_approval_for_audit(world, event)
     task = getattr(approval, "goal_id", None)
     acknowledgement = {}
     acknowledged_risk = getattr(event, "acknowledgement", None)
@@ -207,9 +207,9 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
             status=event.status,
             decided_by=event.decided_by,
             occurred_at=float(event.created_at),
-            summary=decision_summary(world, event),
+            summary=_decision_summary(approval, event),
             **acknowledgement,
-            **_self_approval(world, event),
+            **_self_approval(approval, event),
         )
     except AuditRefused as exc:
         # Not refusal swallowing: no approval becomes effective. The exact event
@@ -269,17 +269,17 @@ def audit_approval_decision(world, event, *, effect_guard=None) -> bool:
         return False
     delivered = bool(current and current.delivered_at is not None)
     if delivered:
-        _release_if_factory(event.approval_id)
+        _release_if_factory(world, event.approval_id)
     return delivered
 
 
-def _release_if_factory(approval_id: int) -> None:
+def _release_if_factory(world: Any, approval_id: int) -> None:
     """A decided agent-factory release is acted on at once (see :mod:`maverick.factory.release`). Never raises: the
     factory settles it again whenever its pages are read."""
     try:
         from .factory.release import on_decision
 
-        on_decision(approval_id)
+        on_decision(approval_id, world=world)
     except Exception:
         log.warning("agent factory release was not settled after a decision", exc_info=True)
 
