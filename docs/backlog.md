@@ -97,6 +97,11 @@ An access-gated item stays open until an authorized environment is available.
   Current local browser runs used synthetic registered viewer and
   responder sessions for Agent controls, and administrator, approver,
   viewer and responder sessions for Approvals.
+- **Next verification** — Use the same enrolled agent and two-person
+  approval across signed auditor, operator and governance lead sessions.
+  Compare access to Agent controls, Approvals and Audit, then change the
+  operator's role while a Copilot confirmation is open. Check that the
+  outdated confirmation records neither a change nor a receipt.
 
 ### SS-04 · P0 · Start and resume a testable local preview
 
@@ -185,7 +190,7 @@ still require separate reconciliation. [Trust staging tests](../tests/new/test_d
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. Recent local serial, 100-arrival and steady samples met their limits. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The 500-arrival latency item remains open. Release verification needs separate resource caps. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. The 500-arrival latency item remains open. Release verification needs separate resource caps. [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -551,6 +556,48 @@ The offline wheel made one five-key policy read on each signed page before
 and after restart. It kept the encrypted review records and signed Teams
 receipts. Repeated Teams clicks returned their saved results and kept the
 same two outbox receipts and signed audit entries.
+
+## Fifteenth local verification pass
+
+Each of 39 sampled signed pages used one PostgreSQL checkout for the
+session and its revocation epoch, down from two. Both reads stay current on
+each request. Focused tests cover exact session, subject and installation
+scope under forced row security, individual and principal revocation, and
+the legacy migration. The migration releases the first checkout before
+reading or importing records, then verifies both authorities again. An
+unreadable revocation record denies admission. The PostgreSQL fixture
+starts with its own pool state even when an earlier test has shut down
+pool admission. A focused test run started from that closed state and
+passed all five cases.
+[Cookie tests](../tests/new/test_cookie_session_point_read.py) ·
+[PostgreSQL session tests](../tests/new/test_postgres_signed_session_admission.py).
+Both full PostgreSQL suites passed 4,964 tests and skipped 63 after the
+fixture fix. Ruff and the diff check passed.
+
+All 72 serial calls took less than 200 ms, all 100 pages in the separate
+burst took under two seconds, and all 2,000 pages in the steady run took
+under one second. There were no page or Teams failures. In two comparisons
+with 500 simultaneous arrivals, the updated page p95 was 7.92 and 8.01
+seconds and the direction differed between runs. The 500-arrival item is
+still open. Measure response compression and worker thread wait within the
+page render before tuning either. A 12-page smoke run at each of gzip
+levels 1 and 6 verified the compression measurements. The release gates
+need the documented app and database resource caps. Repeat full browser
+navigation under load to check the previously reported 5.19-second p95.
+[Signed session benchmark](mvw-performance.md#signed-session-and-revocation-reads).
+
+Signed Chromium checked both PostgreSQL-backed workers with native
+navigation and exact Copilot lookup. Ending one session blocked that
+session on the next request and left a second session for the same
+person active. A principal revocation blocked both of another person's
+sessions. Fresh test sessions worked through replacement workers. The
+exact approval and its single signed vote survived restart.
+
+The offline wheel used one combined cookie read and one five-key display
+policy read on Home, Outside agents and Approvals before and after a clean
+two-worker restart. Exact encrypted approval records survived. Replayed
+Teams decisions returned their saved results with the same two delivered
+receipts and matching signed audit entries.
 
 ## Previous work carried forward
 

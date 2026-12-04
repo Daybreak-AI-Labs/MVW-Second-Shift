@@ -680,3 +680,47 @@ reports and ten Teams decisions with zero errors.
 All 72 calls in the serial run finished under 200 ms. The longest was a
 172 ms Teams decision. The local app, database and load driver shared CPU,
 so the deployment release gates still require separate resource limits.
+
+### Signed session and revocation reads
+
+A registered browser session on PostgreSQL reads the exact session and its
+principal's revocation epoch in one statement. Both records are read in the
+installation's scope. When the epoch store has yet to import its legacy data,
+the app releases the connection, runs the existing import and reads both
+records again. Unreadable state denies admission.
+
+The trace sampled 13 successful signed requests on each of Home, Outside
+agents and Approvals. Each of the 39 baseline requests leased two
+connections for cookie admission and ran separate epoch and session reads.
+Each of the 39 updated requests leased one connection and ran the combined
+read. No sampled request needed a session activity update. In these runs,
+median cookie admission took 69 ms before the change and 53 ms after it.
+The benchmark mostly exercised absent epochs in an initialized store.
+The PostgreSQL tests covered existing epochs and both kinds of revocation.
+
+Each simultaneous stress run used 500 page requests, 25 live agents, one
+local Teams fixture decision, four native per-worker listeners and eight
+page slots per worker. The app, database and load driver shared a four-CPU
+quota. The baseline was `7e87a9d`. Each run completed the agent workflows
+and Teams decision with zero errors.
+
+| Local mixed burst | Baseline slowest page p95 | Updated slowest page p95 | Baseline pages under 2 s | Updated pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary, updated run first | 8.10 s | 7.92 s | 58 / 500 | 63 / 500 |
+| With cookie tracing, baseline run first | 7.97 s | 8.01 s | 63 / 500 | 57 / 500 |
+
+Other baseline runs ranged from 7.72 to 11.95 seconds at the slowest page
+p95. The two paired results show no repeatable change in that measure. Both
+updated runs had more than seven seconds of queue time at p95. The
+500-arrival latency item remains open.
+
+In the separate 100-arrival run, all 100 pages finished under two seconds
+and the slowest page p95 was 1.71 seconds. With 500 active people and 100
+agents, all 2,000 pages finished under one second and the slowest page p95
+was 99 ms. That 120-second run also completed 400 screens, 400 run reports
+and ten local Teams fixture decisions with zero errors.
+
+All 72 serial calls took less than 200 ms. The longest was a 177 ms Teams
+decision. The 100-arrival, steady and serial checks used shared host
+resources. They need a release repeat with the app and database resource
+limits from the Round 4 handoff.

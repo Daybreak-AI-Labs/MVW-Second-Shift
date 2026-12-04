@@ -176,6 +176,10 @@ def is_revoked(principal: str, issued_at: float | None) -> bool:
         floor = revocation_epoch(principal)
     except RevocationStoreError:
         return True
+    return _issued_before_epoch(floor, issued_at)
+
+
+def _issued_before_epoch(floor: float, issued_at: object) -> bool:
     if floor <= 0:
         return False
     if issued_at is None:

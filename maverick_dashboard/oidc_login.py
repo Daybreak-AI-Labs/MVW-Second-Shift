@@ -337,27 +337,20 @@ def _principal_from_request_session(request: Request):
         sub = validate_subject(payload.get("sub"))
     except ValueError:
         return None
-    # Revocation: a session minted before the principal's revocation epoch
-    # ("log out everywhere" / SCIM deprovision) is rejected even though its HMAC
-    # signature and exp are still valid.
-    from .session_revocation import is_revoked
-    if is_revoked(sub, payload.get("iat")):
-        return None
-    claims = session_claims(payload, request, via="session")
+    claims = _session_claims(payload, request, via="session", verified_subject=sub)
     if claims is None:
         return None
     return VerifiedPrincipal(sub=sub, issuer="oidc-session", audience="", claims=claims)
 
 
 def session_claims(payload: dict, request: Request, *, via: str) -> dict | None:
-    """Claims for a verified session cookie, or ``None`` when the session was
-    ended on the Sessions page (or its record cannot be read: fail closed).
+    """Build claims from an already verified session payload."""
+    return _session_claims(payload, request, via=via, verified_subject=None)
 
-    A cookie carrying a ``sid`` must be an active row in
-    :mod:`session_registry`; its ``mfa``/``mfa_at`` come from that record's
-    minting, not from the cookie alone. A cookie without a ``sid`` predates
-    session tracking and is accepted, unverified for a second factor, until
-    it expires."""
+
+def _session_claims(payload: dict, request: Request, *, via: str, verified_subject: str | None) -> dict | None:
+    """A browser cookie with a SID needs an active stored session. Its signed
+    MFA claims are returned only for that active session."""
     sid = payload.get("sid")
     claims: dict = {"via": via, "mfa": False, "mfa_at": None, "sid": ""}
     # A workspace invitation needs the email asserted for THIS signed session.
@@ -377,6 +370,10 @@ def session_claims(payload: dict, request: Request, *, via: str) -> dict | None:
         claims[sign_in_roles.CLAIM_KEY] = claim_role
     if not isinstance(sid, str) or not sid:
         from .session_policy import company_ttl, idle_minutes
+        from .session_revocation import is_revoked
+
+        if verified_subject is not None and is_revoked(verified_subject, payload.get("iat")):
+            return None
 
         try:
             if idle_minutes():
@@ -389,7 +386,10 @@ def session_claims(payload: dict, request: Request, *, via: str) -> dict | None:
     from . import session_registry
 
     try:
-        record = session_registry.current(sid, principal=f"user:{payload.get('sub')}")
+        if verified_subject is None:
+            record = session_registry.current(sid, principal=f"user:{payload.get('sub')}")
+        else:
+            record = session_registry.current_for_cookie(sid, subject=verified_subject, issued_at=payload.get("iat"))
         if record is None:
             return None
         state = getattr(request, "state", None)

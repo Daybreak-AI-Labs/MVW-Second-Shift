@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from maverick import postgres_scoped_sql, record_documents
+from maverick import keyed_records, postgres_scoped_sql, record_documents
 from maverick.paths import maverick_home
 
 _LOCK = threading.Lock()
@@ -61,6 +61,17 @@ _PG = postgres_scoped_sql.ScopedStore(
     _SCHEMA.replace("sid TEXT PRIMARY KEY,",
                     f"sid TEXT PRIMARY KEY, workspace TEXT NOT NULL DEFAULT {postgres_scoped_sql.workspace_setting()},"),
     {"sessions": postgres_scoped_sql.workspace_policy("workspace")},
+)
+
+_COOKIE_SESSION_SQL = (
+    "SELECT s.sid, s.principal, s.via, s.mfa, s.mfa_at, s.issued_at, s.expires_at, "
+    "s.last_seen, s.ip, s.user_agent, s.revoked_at, s.revoked_by, "
+    "marker.address IS NOT NULL AS epoch_ready, epoch.body AS epoch_body "
+    "FROM (VALUES (1)) AS lookup(one) "
+    f"LEFT JOIN {keyed_records._SETS} AS marker ON marker.address = ? "
+    f"LEFT JOIN {keyed_records.TABLE} AS epoch ON epoch.address = marker.address "
+    "AND epoch.name = 'people' AND epoch.key_id = ? "
+    "LEFT JOIN sessions AS s ON s.sid = ? AND s.principal = ?"
 )
 
 
@@ -309,32 +320,80 @@ def touch(sid: str, *, ip: str = "", user_agent: str = "", activity: bool = Fals
     _TOUCHED[sid] = now
 
 
+def _session_from_row(row) -> SessionRecord:
+    return SessionRecord(sid=row[0], principal=row[1], via=row[2], mfa=bool(row[3]), mfa_at=row[4],
+                         issued_at=row[5], expires_at=row[6], last_seen=row[7], ip=row[8],
+                         user_agent=row[9], revoked_at=row[10], revoked_by=row[11])
+
+
 def _rows(conn, where: str, params: tuple) -> list[SessionRecord]:
     cur = conn.execute(
         "SELECT sid, principal, via, mfa, mfa_at, issued_at, expires_at, last_seen, ip, "
         f"user_agent, revoked_at, revoked_by FROM sessions {where} "
         "ORDER BY last_seen DESC", params)
-    return [SessionRecord(sid=r[0], principal=r[1], via=r[2], mfa=bool(r[3]), mfa_at=r[4],
-                          issued_at=r[5], expires_at=r[6], last_seen=r[7], ip=r[8],
-                          user_agent=r[9], revoked_at=r[10], revoked_by=r[11])
-            for r in cur.fetchall()]
+    return [_session_from_row(row) for row in cur.fetchall()]
+
+
+def _active_or_expire(conn, record: SessionRecord) -> SessionRecord | None:
+    if record.active:
+        return record
+    if record.revoked_at is None:
+        conn.execute(
+            "UPDATE sessions SET revoked_at = ?, revoked_by = 'sign-in time limit' "
+            "WHERE sid = ? AND revoked_at IS NULL", (time.time(), record.sid),
+        )
+    return None
 
 
 def current(sid: str, *, principal: str) -> SessionRecord | None:
     """Read current own authority and retain an observed time-limit expiry."""
     with _connect(pipeline=True) as conn:
         rows = _rows(conn, "WHERE sid = ? AND principal = ?", (sid, principal))
-        if not rows:
-            return None
-        record = rows[0]
-        if record.active:
+        return _active_or_expire(conn, rows[0]) if rows else None
+
+
+def _read_cookie_session(sid: str, principal: str, issued_at: object, address: str,
+                         key_id: bytes) -> tuple[bool, SessionRecord | None]:
+    from .session_revocation import _epoch, _issued_before_epoch
+
+    # _connect binds the installation's scope before PostgreSQL reads the
+    # session. The keyed epoch is deployment-wide at its existing address.
+    with _connect(pipeline=True) as conn:
+        row = conn.execute(_COOKIE_SESSION_SQL, (address, key_id, sid, principal)).fetchone()
+        if row is None or type(row[12]) is not bool:
+            raise SessionStoreError("The browser session could not be checked. Try signing in again.")
+        if not row[12]:
+            return False, None
+        if _issued_before_epoch(_epoch(row[13]), issued_at) or row[0] is None:
+            return True, None
+        return True, _active_or_expire(conn, _session_from_row(row))
+
+
+def current_for_cookie(sid: str, *, subject: str, issued_at: object) -> SessionRecord | None:
+    """Read current authority for a signed cookie with a verified subject."""
+    from . import session_revocation
+
+    principal = f"user:{subject}"
+    try:
+        if not record_documents.using_postgres():
+            if session_revocation.is_revoked(subject, issued_at):
+                return None
+            return current(sid, principal=principal)
+
+        address, key_id = session_revocation._keyed().indexed_key(subject)
+        ready, record = _read_cookie_session(sid, principal, issued_at, address, key_id)
+        if ready:
             return record
-        if record.revoked_at is None:
-            conn.execute(
-                "UPDATE sessions SET revoked_at = ?, revoked_by = 'sign-in time limit' "
-                "WHERE sid = ? AND revoked_at IS NULL", (time.time(), sid),
-            )
-        return None
+
+        # Run the existing migration after releasing the session lease. Then
+        # read both rows again to see any concurrent sign-out or session change.
+        session_revocation.revocation_epoch(subject)
+        ready, record = _read_cookie_session(sid, principal, issued_at, address, key_id)
+        if ready:
+            return record
+    except (OSError, TypeError, ValueError, IndexError, session_revocation.RevocationStoreError) as exc:
+        raise SessionStoreError("The browser session could not be checked. Try signing in again.") from exc
+    raise SessionStoreError("The browser session could not be checked. Try signing in again.")
 
 
 def revoke(sid: str, *, by: str) -> SessionRecord | None:
