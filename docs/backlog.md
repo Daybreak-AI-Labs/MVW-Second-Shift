@@ -84,24 +84,32 @@ An access-gated item stays open until an authorized environment is available.
   action fails closed. A revoked permission applies even when a confirmation
   panel is already open. Exercise failure handling and the backend-specific
   emergency-stop permissions.
-- **Manual coverage** — Sign-in and role gates are implemented. Recheck the
-  four roles above and the auditor, operator and governance lead where their
-  permissions differ.
+- **Manual coverage** — A signed auditor could open agent history and Audit.
+  The operator could control agents and decide approvals. The governance
+  lead could do both. The three roles were checked against the same enrolled
+  agent and two-person approval.
 - **Copilot coverage** — A signed viewer could read an allowed agent and
   received 403 when calling native pause directly. Hiding Outside agents
   denied both exact detail and Copilot lookup. A signed responder could
-  use the native and Copilot controls. The other workflow and role
-  comparisons remain open.
+  use the native and Copilot controls. Demoting a signed operator to auditor
+  while confirmation dialogs were open blocked both actions and produced no
+  receipt or state change. Restoring the role allowed a fresh review.
 - **Evidence** — [Roles guide](sign-in-roles.md) ·
-  [Copilot role and refusal tests](../tests/new/test_workspace_copilot.py).
-  Current local browser runs used synthetic registered viewer and
-  responder sessions for Agent controls, and administrator, approver,
-  viewer and responder sessions for Approvals.
-- **Next verification** — Use the same enrolled agent and two-person
-  approval across signed auditor, operator and governance lead sessions.
-  Compare access to Agent controls, Approvals and Audit, then change the
-  operator's role while a Copilot confirmation is open. Check that the
-  outdated confirmation records neither a change nor a receipt.
+  [Copilot role and refusal tests](../tests/new/test_workspace_copilot.py) ·
+  [Approval review tests](../tests/new/test_workspace_copilot_approve.py).
+  Signed Chromium completed the two-person approval through the native
+  page and Copilot. The same agent was paused and resumed through those
+  two entry points. Restart preserved the sessions, approval and control
+  state, and the matching audit entries.
+- **Emergency stop** — In signed Chromium on shared PostgreSQL, the
+  responder could pause and resume the enrolled agent and received 403 for
+  both cluster stop and restore. The administrator completed both cluster
+  actions through the native dialogs. Replacement workers read the correct
+  stopped and restored states after separate restarts. On local SQLite, a
+  signed responder stopped and restored work through the native dialogs,
+  with the correct state after each restart. All four signed audit entries
+  verified. See the
+  [automated role matrix](../tests/new/test_narrow_roles.py).
 
 ### SS-04 · P0 · Start and resume a testable local preview
 
@@ -582,8 +590,10 @@ seconds and the direction differed between runs. The 500-arrival item is
 still open. Measure response compression and worker thread wait within the
 page render before tuning either. A 12-page smoke run at each of gzip
 levels 1 and 6 verified the compression measurements. The release gates
-need the documented app and database resource caps. Repeat full browser
-navigation under load to check the previously reported 5.19-second p95.
+need the documented app and database resource caps. The previously
+reported 5.19-second p95 came from the hosted 500-arrival mixed HTTP
+workload. Repeat that workload on comparable resources and measure
+full Chromium navigation separately.
 [Signed session benchmark](mvw-performance.md#signed-session-and-revocation-reads).
 
 Signed Chromium checked both PostgreSQL-backed workers with native
@@ -598,6 +608,47 @@ policy read on Home, Outside agents and Approvals before and after a clean
 two-worker restart. Exact encrypted approval records survived. Replayed
 Teams decisions returned their saved results with the same two delivered
 receipts and matching signed audit entries.
+
+## Sixteenth local verification pass
+
+The 500-arrival mixed workload showed no repeatable page p95 improvement
+at gzip level 1. It sent about 18% more compressed data, so the dashboard
+keeps level 6. The worker trace showed the longest wait before admitting a
+display page, with a full-run p95 of 7.07 seconds. Only two of 195 sampled
+worker submissions observed all thread tokens in use. PostgreSQL checkout
+took 0.11 ms at the median and 18.46 ms at p95.
+[Compression trial](mvw-performance.md#compression-on-signed-pages) ·
+[Worker timing](mvw-performance.md#display-worker-timing).
+
+Home, Outside agents and Approvals now check workspace policy and page
+visibility in one worker call, after tenant pinning. All sampled pages
+used four worker calls instead of five. Median dispatch and return for the
+two checks fell from 39 to 21 ms. The 500-arrival p95 moved in both
+directions across three comparisons. All 72 serial calls took under
+200 ms. All 100 burst pages took under two seconds and all 2,000 pages
+under steady load took under one second, with zero page or Teams failures.
+[Load and worker evidence](mvw-performance.md#combined-workspace-and-visibility-checks) ·
+[Pinned-workspace tests](../tests/new/test_display_page_access.py).
+
+The default and secure-default PostgreSQL suites each passed 4,970 tests
+with 63 skipped. Ruff and the diff check passed.
+
+The installed wheel used one worker call for both checks on all three
+signed pages before and after a clean two-worker restart. It preserved the
+workspace pin, the encrypted approval records, and the signed Teams
+decisions and receipts.
+
+Signed Chromium on the updated build saw live role and visibility changes
+in native pages and Copilot. Ending a session and revoking a subject's
+sessions both took effect on the next request. The approval and its signed
+vote survived restart. The replacement workers still refused the revoked
+sessions and accepted the new sessions.
+
+The six-context Chromium run completed all 144 HTTP and browser observations.
+The slowest HTTP document p95 was 140 ms. Chromium load p95 reached 1.07
+seconds and first contentful paint reached 1.81 seconds at p95. The browser,
+database and app shared the Cloud CPU budget.
+[Signed Chromium navigation](mvw-performance.md#signed-chromium-navigation).
 
 ## Previous work carried forward
 

@@ -30,6 +30,10 @@ _SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
 )
 
 
+def is_read_only_display_page(scope: dict) -> bool:
+    return scope.get("method") == "GET" and scope.get("path") in _READ_ONLY_ROLE_PAGES
+
+
 def memoized(key: str, compute: Callable[[], T]) -> T:
     """``compute()`` once per request scope for ``key``; uncached outside one."""
     memo = _SCOPE.get()
@@ -80,7 +84,7 @@ class RequestMemoMiddleware:
 
         token = _SCOPE.set({})
         try:
-            display_page = scope.get("method") == "GET" and scope.get("path") in _READ_ONLY_ROLE_PAGES
+            display_page = is_read_only_display_page(scope)
             # These requests only display state. Use the same deployment
             # configuration for authorization and rendering, as for the
             # display roles. Every request opens a new read.

@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import unquote
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -33,6 +33,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__ as _dashboard_version
 from . import auth_metrics as _auth_metrics
+from ._request_memo import is_read_only_display_page
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
 from .api import external_enrollment_actor, external_enrollment_browser_scope
@@ -41,6 +42,7 @@ from .auth import (
     PUBLIC_STATIC_PATHS,
     SELF_AUTH_SIGNIN_RECOVERY_PATHS,
     SELF_AUTH_WEBHOOK_PATHS,
+    _authenticate_request,
     caller_role,
     constant_time_equals,
     has_global_permission,
@@ -659,6 +661,20 @@ async def enforce_expected_workspace_tenant(
         )
 
 
+async def _require_dashboard_access(
+    request: Request = None,  # type: ignore[assignment]
+    websocket: WebSocket = None,  # type: ignore[assignment]
+) -> None:
+    if request is not None and is_read_only_display_page(request.scope):
+        # These GETs have no expected-workspace write check. Both current
+        # policy reads can run in order on one worker after the tenant is pinned.
+        await _authenticate_request(request, websocket, page_check=enforce_page_visibility)
+        return
+    await require_principal_in_request_context(request, websocket)
+    await enforce_expected_workspace_tenant(request)
+    await _page_visibility(request)
+
+
 app = FastAPI(
     title="Second Shift Dashboard + REST API",
     docs_url=None,
@@ -670,13 +686,8 @@ app = FastAPI(
     # Global authentication dependency, applied to every route. It composes
     # proxy/OIDC/SAML/invite sessions and the static dashboard bearer, while
     # preserving same-origin loopback mode only when authentication is genuinely
-    # off. `enforce_page_visibility` runs second so role-based page policy sees
-    # the established principal.
-    dependencies=[
-        Depends(require_principal_in_request_context),
-        Depends(enforce_expected_workspace_tenant),
-        Depends(_page_visibility),
-    ],
+    # off. Page visibility runs after identity and workspace policy.
+    dependencies=[Depends(_require_dashboard_access)],
     lifespan=_lifespan,
 )
 app.include_router(api_router)

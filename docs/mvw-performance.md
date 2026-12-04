@@ -724,3 +724,100 @@ All 72 serial calls took less than 200 ms. The longest was a 177 ms Teams
 decision. The 100-arrival, steady and serial checks used shared host
 resources. They need a release repeat with the app and database resource
 limits from the Round 4 handoff.
+
+### Compression on signed pages
+
+Two matched pairs on `a37a2cc` compared gzip levels 6 and 1 on Home, Outside
+agents and Approvals. Each arm used 500 simultaneous signed page requests,
+25 live-agent workflows, one local Teams fixture decision, four native
+per-worker listeners and eight display slots per worker. The app,
+PostgreSQL and client shared a four-CPU quota. All arms completed the agent
+and Teams workflows with zero errors.
+
+| Trial | Level 6 slowest page p95 | Level 1 slowest page p95 | Level 6 pages under 2 s | Level 1 pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Level 6 first | 8.18 s | 8.09 s | 65 / 500 | 72 / 500 |
+| Level 1 first | 7.59 s | 8.60 s | 77 / 500 | 70 / 500 |
+
+Each arm sampled 13 responses per page. Median compressor thread CPU fell
+from 1.32–1.50 ms at level 6 to 0.65–0.67 ms at level 1. All sampled bodies
+were compressed inline. Uncompressed body sizes stayed within 0.2% across
+runs. Level 1 increased combined compressed bytes by about 18% in both
+pairs. Page admission queue p95 ranged from 6.94 to 7.91 seconds. The two
+pairs moved in opposite directions for page p95, so the app keeps level 6.
+
+The earlier 5.19-second p95 came from the hosted mixed HTTP workload. The
+historical runs used separate app and database resource limits. Retest
+under those limits for a direct comparison. [Hosted workload report](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45883132124/job/140127136028)
+
+### Display worker timing
+
+The same local mixed workload recorded 500 complete page responses. The
+display admission queue reached 7.07 seconds at p95. A trace of 39 requests
+recorded five worker handoffs per request and 195 PostgreSQL checkouts
+across the sample.
+
+| Per-request duration | Median | p95 |
+| --- | ---: | ---: |
+| Time to enter a display slot | 4,292 ms | 7,091 ms |
+| Worker dispatch | 64 ms | 152 ms |
+| Work inside the worker | 313 ms | 524 ms |
+| CPU time inside the worker | 26 ms | 40 ms |
+| Time to resume after the worker finishes | 52 ms | 136 ms |
+| PostgreSQL checkout | 0.11 ms | 18.46 ms |
+
+CPU and checkout time are included in worker duration. The AnyIO
+acquisition measurement includes an event-loop checkpoint. Only two of
+195 submissions observed all 16 thread tokens in use at submission. The
+workspace policy handoff took 17 ms at the median. Page visibility took
+21 ms. Each duration includes dispatch and return.
+
+### Combined workspace and visibility checks
+
+The three display GETs now run workspace policy and page visibility in
+one worker call, in that order. The request verifies identity first and
+pins the tenant in its own task. Browser mutations still
+check their expected workspace before page visibility.
+
+| 500-arrival trial | Baseline slowest page p95 | Updated slowest page p95 | Baseline pages under 2 s | Updated pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline first | 10.38 s | 7.34 s | 64 / 500 | 83 / 500 |
+| Updated first | 7.75 s | 8.35 s | 67 / 500 | 62 / 500 |
+| With worker timing, baseline first | 10.29 s | 8.21 s | 25 / 500 | 54 / 500 |
+
+All arms completed 25 live-agent workflows and one local Teams fixture
+decision without errors. Each traced arm sampled 39 requests across the
+three pages. Worker handoffs fell from five to four on every sampled
+request. The median dispatch and return time for the two checks fell
+from 39.43 to 20.70 ms. Both arms used 195 PostgreSQL checkouts across the
+sample. The traced pair showed less worker handoff time for the checks.
+The mixed page p95 results keep the 500-arrival latency item open.
+
+The updated build finished all 100 pages under two seconds in the separate
+arrival test, with a slowest page p95 of 1.25 seconds. With 500 active people
+and 100 agents, all 2,000 pages finished within one second and the slowest
+page p95 was 124 ms. The same run completed 400 screens, 400 run reports
+and ten local Teams fixture decisions without errors.
+
+All 72 serial calls took less than 200 ms. The longest was a 178 ms Teams
+fixture decision. These local checks shared CPU and memory across the app,
+database and load driver. The release comparison needs the documented app
+and database resource limits.
+
+### Signed Chromium navigation
+
+A separate read-only diagnostic on `a37a2cc` used six simultaneous signed
+Chromium contexts, with three saved agents and one pending approval.
+Each page had 24 timed requests per transport. All 144 observations
+completed successfully.
+
+| Page | HTTP document p95 | Chromium response start p95 | Chromium load p95 | Chromium first contentful paint p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 118 ms | 384 ms | 1,039 ms | 1,808 ms |
+| Outside agents | 98 ms | 209 ms | 1,074 ms | 1,672 ms |
+| Approvals | 140 ms | 330 ms | 835 ms | 1,788 ms |
+
+Chromium body transfer finished within 14 ms at p95 on all three pages.
+The two Chromium blocks recorded 66 and 63 CPU throttle periods while
+the browser, app and database shared the Cloud quota. Interpret these
+numbers as a local browser diagnostic with live rendering and asset loading.
