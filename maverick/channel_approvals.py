@@ -408,6 +408,11 @@ def record_vote(world: Any, approval_id: int, status: str, who: str, *,
         if event is None:
             raise decision_error
     if event is not None:
+        revision = (reviewed_card or {}).get("receipt_revision")
+        if revision is not None and event.review_revision != revision:
+            raise ChannelApprovalRefused(
+                "stale_card", "A different review was recorded. Read the request's current status.",
+            )
         return event
 
     st = world.approval_state(approval_id)

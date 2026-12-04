@@ -42,5 +42,5 @@ def require_locked_vote_review(approval, review: dict, *, status: str, actor: st
         raise ChannelApprovalRefused(
             "stale_card", "This exact request, review claim or decision round changed. Read its current status and review it again.",
         )
-    if status == "approved":
+    if status == "approved" or review.get("receipt_revision") is not None:
         require_current_card(approval, binding=review.get("binding"))

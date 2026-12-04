@@ -17,7 +17,10 @@
   var reason = element("reason");
   var pause = element("pause");
   var resume = element("resume");
+  var reject = element("reject");
+  var checkDecision = element("check-decision");
   var selected = null;
+  var rejection = null;
   var busy = false;
   var invalidated = false;
   var reviewOpen = false;
@@ -37,6 +40,8 @@
     pause.disabled = value || invalidated;
     resume.disabled = value || invalidated;
     reason.disabled = value || invalidated;
+    reject.disabled = value || invalidated;
+    checkDecision.disabled = value || invalidated;
   }
 
   function toggle(show) {
@@ -54,6 +59,9 @@
 
   function showRecord(item, approval) {
     selected = approval ? null : item;
+    rejection = approval && item.rejection ? {item: item, waiting: false, decisionId: ""} : null;
+    reject.hidden = !rejection;
+    checkDecision.hidden = true;
     record.hidden = !item;
     reason.value = "";
     if (!item) {
@@ -118,8 +126,14 @@
       cache: "no-store", timeout: 8000, onAccess: invalidate,
       messages: {404: "No available approval has that ID. Check the ID and try again."}
     }, "find this approval");
-    if (!data || String(data.id) !== id || data.href !== "/approvals#approval-" + id ||
-        typeof data.label !== "string") {
+    if (!data || data.id !== Number(id) || data.href !== "/approvals#approval-" + id ||
+        typeof data.label !== "string" ||
+        (data.rejection && (
+          typeof data.target !== "string" || !data.target ||
+          typeof data.rejection.summary !== "string" || !data.rejection.summary ||
+          typeof data.rejection.review_revision !== "string" ||
+          !/^[0-9a-f]{64}$/.test(data.rejection.review_revision)
+        ))) {
       throw new Error("Second Shift could not identify that exact approval. Try again.");
     }
     return data;
@@ -196,7 +210,8 @@
       ? " Second Shift will refuse its next action. The reason saved in its history will be “" + why + "”."
       : " This will remove its pause in Second Shift. Any other restrictions still apply.";
     var actionButton = pausing ? pause : resume;
-    setBusy(true);
+    // Keep the opener focusable for the shared dialog to restore on cancel.
+    busy = true;
     try {
       reviewOpen = !confirmation || !confirmation.open;
       var confirmed = await window.mvConfirm(
@@ -205,6 +220,7 @@
       );
       reviewOpen = false;
       if (!confirmed || invalidated) return;
+      setBusy(true);
       var fresh = await lookup(reviewed.id);
       if (invalidated) return;
       if (!allows(fresh, pausing) || fresh.revision !== reviewed.revision ||
@@ -247,6 +263,85 @@
     }
   }
 
+  function waitForDecision(text, error) {
+    rejection.waiting = true;
+    reject.hidden = true;
+    checkDecision.hidden = false;
+    message(text, error);
+  }
+
+  async function rejectApproval(checking) {
+    if (busy || invalidated || !rejection || rejection.waiting !== checking) return;
+    var reviewed = rejection.item;
+    var submitted = false;
+    busy = true;
+    try {
+      if (!checking) {
+        reviewOpen = !confirmation || !confirmation.open;
+        var confirmed = await window.mvConfirm(
+          "Reject request #" + reviewed.id + " for " + reviewed.target + "? " +
+          reviewed.rejection.summary + ". Second Shift will keep this screened action blocked.",
+          {okText: "Confirm rejection", danger: true}
+        );
+        reviewOpen = false;
+        if (!confirmed || invalidated) return;
+      }
+      setBusy(true);
+      var body = {
+        approval_id: reviewed.id,
+        review_revision: reviewed.rejection.review_revision,
+        confirmed: true
+      };
+      if (checking) body.receipt_only = true;
+      submitted = true;
+      message(checking ? "Checking the decision…" : "Recording the rejection…");
+      var answer = await window.mvFetchJSON("/api/v1/workspace-copilot/approval/reject", {
+        method: "POST", body: body, raw: true, timeout: 10000, onAccess: invalidate
+      }, "check this rejection");
+      if (invalidated) return;
+      var id = answer.headers.get("X-Second-Shift-Decision-Id");
+      var audit = answer.headers.get("X-Second-Shift-Approval-Audit");
+      var state = answer.headers.get("X-Second-Shift-Approval-State");
+      if (!/^approval-v1-[0-9a-f]{64}$/.test(id || "") ||
+          (rejection.decisionId && id !== rejection.decisionId)) {
+        throw new Error("Unverified decision receipt");
+      }
+      if (answer.status === 204 && audit === "delivered" && state === "denied") {
+        rejection = null;
+        reject.hidden = true;
+        checkDecision.hidden = true;
+        open.href = "/approvals";
+        open.textContent = "Open approvals";
+        message("Request rejected.");
+      } else if (answer.status === 202 && audit === "pending" && state === "pending") {
+        if (answer.body) answer.body.cancel().catch(function () {});
+        rejection.decisionId = id;
+        waitForDecision("Decision saved. The signed audit is pending. Check the decision in a moment.");
+      } else {
+        throw new Error("Unverified decision state");
+      }
+    } catch (error) {
+      if (invalidated) return;
+      if (error.status === 409 || error.status === 404) {
+        showRecord(null);
+        message(checking ? "No matching decision could be confirmed. Find the approval to check its current state."
+                         : "The request or its review state changed. Find the approval and review it again.", true);
+      } else if (submitted) {
+        waitForDecision("Second Shift could not confirm the outcome. Check the decision before trying again.", true);
+      } else {
+        message("The confirmation could not be opened. Try again.", true);
+      }
+    } finally {
+      reviewOpen = false;
+      setBusy(false);
+      if (!invalidated && !panel.hidden && document.activeElement === document.body) {
+        (!checkDecision.hidden ? checkDecision : !reject.hidden ? reject : !record.hidden ? open : recordId).focus();
+      }
+    }
+  }
+
   pause.addEventListener("click", function () { act(true); });
   resume.addEventListener("click", function () { act(false); });
+  reject.addEventListener("click", function () { rejectApproval(false); });
+  checkDecision.addEventListener("click", function () { rejectApproval(true); });
 })();

@@ -65,7 +65,7 @@ log = logging.getLogger(__name__)
 # intentional override from the untouched compatibility constant.
 _INITIAL_DEFAULT_DB = data_dir("world.db")
 DEFAULT_DB = _INITIAL_DEFAULT_DB
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 57
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 WAL_SWITCH_BUSY_TIMEOUT_MS = 50
 WAL_SWITCH_RETRY_SECONDS = 5.0
@@ -454,6 +454,8 @@ def _bootstrap_schema(conn: sqlite3.Connection) -> str:
 
 
 MIGRATIONS: dict[int, list[str]] = {
+    # v57: committed reviewed votes keep the exact review receipt for retry.
+    57: ["ALTER TABLE approval_audit_outbox ADD COLUMN review_revision TEXT"],
     # v56: Postgres row policies for the tables that had none. SQLite has no
     # row-level security (each workspace has its own file); this keeps the
     # two schema heads aligned.
@@ -2306,7 +2308,7 @@ class WorldModel:
     ) -> ApprovalAuditEvent | None:
         row = self._read_one(
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision FROM approval_audit_outbox "
             "WHERE event_id = ?",
             (str(event_id),),
         )
@@ -2321,7 +2323,7 @@ class WorldModel:
         """Undelivered approval audit events, oldest first."""
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision FROM approval_audit_outbox "
             "WHERE delivered_at IS NULL"
         )
         params: tuple[Any, ...] = ()
@@ -2412,7 +2414,7 @@ class WorldModel:
 
             prior = conn.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision FROM approval_audit_outbox "
                 "WHERE event_id = ?",
                 (event_id,),
             ).fetchone()
@@ -2496,7 +2498,7 @@ class WorldModel:
                     )
                 prior = conn.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision FROM approval_audit_outbox "
                     "WHERE event_id = ?",
                     (event_id,),
                 ).fetchone()
@@ -2539,10 +2541,11 @@ class WorldModel:
                     if approved >= required:
                         final_status = "approved"
 
+            review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
             conn.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+                "created_at, delivered_at, review_revision) VALUES(?, ?, ?, ?, ?, ?, NULL, ?)",
                 (
                     event_id,
                     int(approval_id),
@@ -2550,6 +2553,7 @@ class WorldModel:
                     approver,
                     final_status,
                     now,
+                    review_revision,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2560,6 +2564,7 @@ class WorldModel:
                 final_status=final_status,
                 created_at=now,
                 delivered_at=None,
+                review_revision=review_revision,
             )
             self._check_effect_guard(effect_guard)
             return result

@@ -71,6 +71,8 @@ class ApprovalAuditEvent:
     final_status: str | None
     created_at: float
     delivered_at: float | None
+    # An opaque receipt for a reviewed vote, absent for native and older votes.
+    review_revision: str | None = None
 
     def matches(self, approval_id: int, status: str, decided_by: str) -> bool:
         """Whether this row is the exact vote represented by its stable id."""

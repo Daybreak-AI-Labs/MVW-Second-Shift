@@ -7,8 +7,10 @@ screen a clear primary action. The Copilot panel should stay compact on the righ
 and use the same permissions, inputs and validation as the manual workflow.
 
 Exact enrolled-agent lookup and confirmed pause and resume are verified.
-Continue with role-based governance verification and in-panel approval decisions. Ekko remains in the backlog at
-lower priority. External access, deployments and material scope decisions
+Exact approval lookup and in-panel rejection of screened outside-agent
+requests are verified. Continue with in-panel approval and role-based
+governance verification. Ekko remains in the backlog at lower priority.
+External access, deployments and material scope decisions
 require authorization. Evaluate a separate AI asset inventory as a scope
 decision before adding functionality beyond the existing roster and model register.
 
@@ -111,7 +113,8 @@ An access-gated item stays open until an authorized environment is available.
   startup. The preview loaded six demo agents and four approval requests.
   Manual navigation, approval cancellation and responsive Settings worked.
   Separate signed-role starts also preserved completed pause and resume
-  actions. The Cloud workspace keeps the sample app on loopback port 3000.
+  actions and approval decisions. The Cloud workspace keeps the sample app
+  on loopback port 3000.
 
 ## Try the local preview
 
@@ -122,29 +125,33 @@ An access-gated item stays open until an authorized environment is available.
    to see the unchanged state. Confirm if you want to try the write on the
    sample agent, then use **Resume agent** to restore it.
 4. In **Approvals**, note a **Request #** on a waiting card. In Copilot, choose
-   **Approval**, enter that number, and select **Open approval** after the
-   lookup to reach the exact card.
+   **Approval**, enter that number, and select **Find approval**. Use **Open
+   approval** to reach the original card. The four sample requests support
+   **Reject request** in Copilot. Review the ID, target and effect, then use
+   **Cancel** to leave the sample pending or **Confirm rejection** to save the
+   decision. **Check decision** reconciles an interrupted confirmation.
 
 The loopback preview uses synthetic data. The separate browser role check
-uses signed viewer and responder test sessions.
+uses signed administrator, approver, viewer and responder test sessions.
 
 ## Core governance verification
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Guided enrollment, bulk review, connection kit and key lifecycle implemented. | Pending. Find the enrolled record and guide the user through the same validated steps. Preserve access key visibility rules. | [PR #29](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/29) · [Connect an agent](connect-an-agent.md). The PR verified the guided browser flow. Current role, restart and Copilot checks are pending. |
-| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Exact waiting-approval lookup and navigation verified. Decisions are completed on the native card. In-panel decisions remain open. | [Approval lookup tests](../tests/new/test_workspace_copilot_approvals.py) passed in both postures. Signed browser tests distinguished same-title requests, recovered a failed lookup, checked viewer and responder refusals, and preserved records after restart. Native approval and rejection dialogs showed the request number and target. Opposing decisions produced one durable outcome and matching signed audit record. |
+| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and confirmed in-panel rejection of screened outside-agent requests. In-panel approval, optional rejection reasons and support for additional approval types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact confirmation, cancellation, viewer and responder refusals, a competing native approval, audit delays, interrupted submission and restart. The audit integrity check passed, with one entry per recorded decision. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). Current role-based browser and restart evidence is pending. |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
-The manual approval dialog now repeats the request identifier and reviewed
-target. Bind the exact pending card, actor, decision round and review state
-under the native vote guard before enabling Copilot approval decisions.
-For an audit-pending or interrupted reply, reconcile the existing decision
-receipt before allowing another submission.
+The rejection review binds the pending card, actor, decision round and
+review state inside the native vote transaction. **Check decision** reads the
+matching receipt and may finish its audit delivery. An interrupted
+submission with no recorded vote requires a fresh review and confirmation.
+Future in-panel approval must also preserve separate-approver and quorum
+rules, acknowledgement and exact action review for supported card types.
 
 ## Release, load and external verification
 
@@ -177,6 +184,25 @@ Chromium approval and agent-control checks covered denied roles, failed
 lookup and write recovery, confirmation, stale revisions and fresh process
 startup. The demo preview kept its six agents and four waiting requests
 across restart.
+
+## Third local verification pass
+
+On `codex/workflow-coverage` after `72132c2`, both PostgreSQL 16 test
+postures finished with 4,706 passed and 63 skipped. Ruff, the JavaScript
+syntax check and `git diff --check` passed. Signed Chromium sessions
+verified in-panel rejection with matching IDs and distinct request details
+on same-title cards. Cancellation sent no vote. After a lost reply or an
+audit delay, an approver could recover the same receipt. A lost request with
+no recorded decision left the request pending. A competing native decision
+refused the stale Copilot review. The SQLite and PostgreSQL v57 upgrades kept
+existing votes and preserved new receipts across reopen. An offline wheel
+build started with clean data and served the Copilot asset and both health
+endpoints. The 390 px and 1440 px preview checks verified cancellation and
+keyboard focus restoration.
+
+The SQLite sample preview returned 60 serial exact-approval lookups with
+a median of 18.5 ms and a p95 of 36.9 ms over a reused loopback connection
+after five warm-ups. The Round 4 browser-load gates remain open under SS-12.
 
 ## Previous work carried forward
 

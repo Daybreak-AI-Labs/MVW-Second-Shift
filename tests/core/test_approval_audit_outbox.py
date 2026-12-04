@@ -140,6 +140,7 @@ def test_sqlite_v30_migration_creates_outbox_and_reports_head(tmp_path):
         "final_status",
         "created_at",
         "delivered_at",
+        "review_revision",
     }
 
 
@@ -154,6 +155,96 @@ def test_postgres_v30_migration_is_additive_tenant_scoped_and_rls_bound():
     assert "delivered_at" in joined
     assert "approval_audit_outbox" in postgres._RLS_TABLES
     assert (30, statements) in postgres.pending_migrations(29)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_review_revision_survives_outbox_delivery_and_reopen(tmp_path, request, backend):
+    from functools import partial
+
+    from maverick.approval_cards import decode_approval_detail, encode_operation_approval_detail
+    from maverick.approval_vote_review import approval_review_identity
+    from maverick.world_model import WorldModel
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    if backend == "postgres":
+        open_world = partial(PostgresWorldModel, request.getfixturevalue("postgres_test_dsn"))
+    else:
+        open_world = partial(WorldModel, tmp_path / "world.db")
+
+    actor = "reviewer"
+    receipt = "a" * 64
+    action = "reviewed decision"
+    detail = encode_operation_approval_detail(
+        action=action, summary="Review the operation", target_label="Sample record",
+        target={"id": 1}, parameters={}, parameter_summary=["Sample operation"],
+        actor="requester", role="agent", known_effects=["Records a decision"],
+        unresolved_assumptions=[], before="Pending operation", after="Decided",
+        irreversible=False,
+    )
+    with open_world() as world:
+        native_id = world.create_approval("native decision", risk="low")
+        native_event = world.decide_approval_audited(native_id, "denied", decided_by=actor)
+        approval_id = world.create_approval(action, risk="low", detail=detail)
+        row = world.get_approval(approval_id)
+        reviewed = {
+            "actor": actor, "approval_id": approval_id, "status": "denied",
+            "event_id": world.approval_audit_event_id(approval_id, "denied", actor),
+            "identity": approval_review_identity(row), "content_owner": "",
+            "binding": decode_approval_detail(detail)["binding_sha256"],
+            "state": world.approval_state(approval_id), "receipt_revision": receipt,
+        }
+        event = world.decide_approval_audited(approval_id, "denied", decided_by=actor,
+                                              reviewed_card=reviewed)
+        assert native_event.review_revision is None
+        assert event.review_revision == receipt
+        assert world.pending_approval_audit_events(approval_id=approval_id) == [event]
+
+    with open_world() as reopened:
+        assert reopened.get_approval_audit_event(event.event_id) == event
+        assert reopened.decide_approval_audited(approval_id, "denied", decided_by=actor) == event
+        assert reopened.mark_approval_audit_delivered(event.event_id)
+        assert reopened.get_approval_audit_event(event.event_id).review_revision == receipt
+        assert reopened.get_approval_audit_event(native_event.event_id).review_revision is None
+        assert reopened.get_approval(approval_id).status == "denied"
+
+
+def test_sqlite_v57_upgrade_preserves_existing_outbox(tmp_path, monkeypatch):
+    from maverick import world_model
+
+    path = tmp_path / "world.db"
+    with monkeypatch.context() as prior:
+        prior.setattr(world_model, "SCHEMA_VERSION", 56)
+        with world_model.WorldModel(path) as old:
+            approval_id = old.create_approval("old decision", risk="low")
+            event_id = old.approval_audit_event_id(approval_id, "denied", "reviewer")
+            with old._writing() as conn:
+                conn.execute(
+                    "INSERT INTO approval_audit_outbox "
+                    "(event_id, approval_id, status, decided_by, final_status, created_at) "
+                    "VALUES (?, ?, 'denied', 'reviewer', 'denied', 123)",
+                    (event_id, approval_id),
+                )
+
+    with world_model.WorldModel(path) as upgraded:
+        event = upgraded.get_approval_audit_event(event_id)
+        assert upgraded.schema_version == 57
+        assert event.matches(approval_id, "denied", "reviewer")
+        assert event.review_revision is None
+
+
+def test_postgres_v57_upgrade_preserves_existing_outbox(postgres_test_dsn):
+    from maverick.world_model_backends import postgres
+
+    with postgres.PostgresWorldModel(postgres_test_dsn) as old:
+        approval_id = old.create_approval("old decision", risk="low")
+        original = old.decide_approval_audited(approval_id, "denied", decided_by="reviewer")
+        with old._tx() as cur:
+            cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN review_revision")
+            cur.execute("DELETE FROM schema_migrations WHERE version = 57")
+
+    with postgres.PostgresWorldModel(postgres_test_dsn) as upgraded:
+        assert upgraded.schema_version == 57
+        assert upgraded.get_approval_audit_event(original.event_id) == original
 
 
 def test_quorum_does_not_become_effective_until_every_vote_is_audited(tmp_path):

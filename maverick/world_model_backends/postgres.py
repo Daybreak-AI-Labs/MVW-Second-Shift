@@ -893,6 +893,10 @@ MIGRATIONS.append((56, [
       "END IF; END $$"
       for table in _V56_RLS_TABLES),
 ]))
+# v57: retain the exact review receipt on a committed reviewed vote.
+MIGRATIONS.append((57, [
+    "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS review_revision TEXT;",
+]))
 #: Rows of an event or episode table filled per transaction when row-level
 #: security is turned on (``PostgresWorldModel._fill_stamped_tenants``).
 _STAMP_FILL_BATCH = 10_000
@@ -1308,6 +1312,7 @@ def _dec_approval_audit_row(r):
         final_status=str(r[4]) if r[4] is not None else None,
         created_at=float(r[5]),
         delivered_at=float(r[6]) if r[6] is not None else None,
+        review_revision=r[7],
     )
 
 
@@ -2672,7 +2677,7 @@ class PostgresWorldModel:
         with self._tx() as cur:
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {scope}",
                 tuple([str(event_id), *params]),
             )
@@ -2688,7 +2693,7 @@ class PostgresWorldModel:
         scope, params = _approval_outbox_scope()
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision FROM approval_audit_outbox "
             f"WHERE delivered_at IS NULL AND {scope}"
         )
         values: list = list(params)
@@ -2799,7 +2804,7 @@ class PostgresWorldModel:
 
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {outbox_scope}",
                 tuple([event_id, *outbox_params]),
             )
@@ -2871,7 +2876,7 @@ class PostgresWorldModel:
                     )
                 cur.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision FROM approval_audit_outbox "
                     f"WHERE event_id = %s AND {outbox_scope}",
                     tuple([event_id, *outbox_params]),
                 )
@@ -2912,11 +2917,12 @@ class PostgresWorldModel:
                     if distinct_people(row[0] for row in cur.fetchall()) >= required:
                         final_status = "approved"
 
+            review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
             cur.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, tenant_id) "
-                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s)",
+                "created_at, delivered_at, tenant_id, review_revision) "
+                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s, %s)",
                 (
                     event_id,
                     int(approval_id),
@@ -2925,6 +2931,7 @@ class PostgresWorldModel:
                     final_status,
                     now,
                     tenant,
+                    review_revision,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2935,6 +2942,7 @@ class PostgresWorldModel:
                 final_status=final_status,
                 created_at=now,
                 delivered_at=None,
+                review_revision=review_revision,
             )
             if effect_guard:
                 effect_guard()
