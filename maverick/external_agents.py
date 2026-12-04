@@ -399,7 +399,8 @@ def enroll(
     organisation-wide floor still applies and the stricter of the two wins).
     ``starter`` names the starter rule set the person began from (see
     ``starter_rules``); it is recorded, never applied here."""
-    from .agent_trust import AgentTrustError, put_agent
+    from .agent_trust import AgentTrustError, put_agent, valid_agent_id
+    from .revocation import shared
     from .safety.tool_risk import RISK_LEVELS
     from .starter_rules import STARTERS
     if approval_at is not None and approval_at != "" and approval_at not in RISK_LEVELS:
@@ -449,53 +450,60 @@ def enroll(
         if not isinstance(expires_days, (int, float)) or expires_days <= 0:
             raise ExternalAgentsError("expires_days must be a positive number")
         entry["expires_at"] = time.time() + float(expires_days) * 86400
-    try:
-        agent = put_agent(entry, preserve_existing_identity=True)
-    except AgentTrustError as e:
-        raise ExternalAgentsError(
-            _safe_exception_text(e, fallback="external-agent enrollment failed")
-        ) from e
-    with _sidecar_locked():
-        sidecar = _load_sidecar()
-        prior = sidecar.get(agent.id, {})
-        _require_period_change_allowed(sidecar.get(agent.id), budget_period)
-        _require_external_ref_free(sidecar, agent.id, external_ref)
-        # Re-enrollment updates the enrollment fields and keeps everything
-        # else the entry carries (execution and mint ledgers, last contact).
-        sidecar[agent.id] = {
-            **prior,
-            "platform": platform,
-            "description": str(description or "")[:500],
-            "owner": str(owner or "")[:200],
-            # Chosen in the Entra people picker; only kept alongside an owner.
-            "owner_object_id": (str(owner_object_id or "").strip().lower()
-                                if owner and _OWNER_OBJECT_ID.fullmatch(str(owner_object_id or "").strip()) else ""),
-            "department": str(department or "")[:100],
-            "enrolled_by": str(enrolled_by or "")[:200],
-            "enrolled_at": prior.get("enrolled_at") or time.time(),
-            "external_ref": (str(prior.get("external_ref") or "")
-                             if external_ref is None else external_ref),
-            "spent_dollars": float(prior.get("spent_dollars") or 0.0),
-            "runs": int(prior.get("runs") or 0),
-            "last_run_at": prior.get("last_run_at"),
-            # v1.1 governance state (re-enrollment preserves the meters and
-            # NEVER silently lifts a containment — that's the release action).
-            "period": budget_period or (prior.get("period", "total") if prior else "monthly"),
-            "period_key": prior.get("period_key") or _month_key(),
-            "period_spent": float(prior.get("period_spent") or 0.0),
-            # A re-enrollment that names no tools keeps the allow-list (see
-            # agent_trust.put_agent), so it keeps the tools' ratings too.
-            "tool_risks": tool_risks if tool_names else dict(prior.get("tool_risks") or {}),
-            "run_keys": dict(prior.get("run_keys") or {}),
-            "denials": list(prior.get("denials") or []),
-            "contained": bool(prior.get("contained")),
-            "wall_violations": int(prior.get("wall_violations") or 0),
-            "approval_at": (str(prior.get("approval_at") or "")
-                            if approval_at is None else approval_at),
-            "starter": (str(prior.get("starter") or "")
-                        if starter is None else starter),
-        }
-        _save_sidecar(sidecar)
+    locked_id = agent_id.strip() if isinstance(agent_id, str) else ""
+    if not valid_agent_id(locked_id):
+        raise ExternalAgentsError("Enter a valid outside-agent ID.")
+    # Trust and enrollment are separate records. Reviewers must never see the
+    # newer trust entry paired with the enrollment being replaced.
+    with shared().containment_authority(f"agent:{locked_id}"):
+        try:
+            agent = put_agent(entry, preserve_existing_identity=True)
+        except AgentTrustError as e:
+            raise ExternalAgentsError(
+                _safe_exception_text(e, fallback="external-agent enrollment failed")
+            ) from e
+        with _sidecar_locked():
+            sidecar = _load_sidecar()
+            prior = sidecar.get(agent.id, {})
+            _require_period_change_allowed(sidecar.get(agent.id), budget_period)
+            _require_external_ref_free(sidecar, agent.id, external_ref)
+            # Re-enrollment updates the enrollment fields and keeps everything
+            # else the entry carries (execution and mint ledgers, last contact).
+            sidecar[agent.id] = {
+                **prior,
+                "platform": platform,
+                "description": str(description or "")[:500],
+                "owner": str(owner or "")[:200],
+                # Chosen in the Entra people picker; only kept alongside an owner.
+                "owner_object_id": (str(owner_object_id or "").strip().lower()
+                                    if owner and _OWNER_OBJECT_ID.fullmatch(str(owner_object_id or "").strip()) else ""),
+                "department": str(department or "")[:100],
+                "enrolled_by": str(enrolled_by or "")[:200],
+                "enrolled_at": prior.get("enrolled_at") or time.time(),
+                **({"control_generation": secrets.token_hex(16)} if not prior else {}),
+                "external_ref": (str(prior.get("external_ref") or "")
+                                 if external_ref is None else external_ref),
+                "spent_dollars": float(prior.get("spent_dollars") or 0.0),
+                "runs": int(prior.get("runs") or 0),
+                "last_run_at": prior.get("last_run_at"),
+                # v1.1 governance state (re-enrollment preserves the meters and
+                # NEVER silently lifts a containment — that's the release action).
+                "period": budget_period or (prior.get("period", "total") if prior else "monthly"),
+                "period_key": prior.get("period_key") or _month_key(),
+                "period_spent": float(prior.get("period_spent") or 0.0),
+                # A re-enrollment that names no tools keeps the allow-list (see
+                # agent_trust.put_agent), so it keeps the tools' ratings too.
+                "tool_risks": tool_risks if tool_names else dict(prior.get("tool_risks") or {}),
+                "run_keys": dict(prior.get("run_keys") or {}),
+                "denials": list(prior.get("denials") or []),
+                "contained": bool(prior.get("contained")),
+                "wall_violations": int(prior.get("wall_violations") or 0),
+                "approval_at": (str(prior.get("approval_at") or "")
+                                if approval_at is None else approval_at),
+                "starter": (str(prior.get("starter") or "")
+                            if starter is None else starter),
+            }
+            _save_sidecar(sidecar)
     from .audit import EventKind, audit_event
     audit_event(EventKind.EXTERNAL_AGENT_ENROLLED, agent="external_agents",
                 external_agent=agent.id, platform=platform,
@@ -524,13 +532,18 @@ def unenroll(agent_id: str, *, actor: str | None = None) -> bool:
     """Remove the managed trust entry + sidecar metadata. The fleet-memory
     roster entry (learning provenance) is kept — history is not rewritten.
     With ``actor`` the removal is audited first (see ``agent_trust.record_change``)."""
-    from .agent_trust import remove_agent
-    removed = remove_agent(agent_id, actor=actor)
-    with _sidecar_locked():
-        sidecar = _load_sidecar()
-        if sidecar.pop(agent_id, None) is not None:
-            _save_sidecar(sidecar)
-            removed = True
+    from .agent_trust import remove_agent, valid_agent_id
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id):
+        return False
+    with shared().containment_authority(f"agent:{agent_id}"):
+        removed = remove_agent(agent_id, actor=actor)
+        with _sidecar_locked():
+            sidecar = _load_sidecar()
+            if sidecar.pop(agent_id, None) is not None:
+                _save_sidecar(sidecar)
+                removed = True
     if removed:
         try:
             from . import agent_drift
@@ -1770,6 +1783,22 @@ def _deny_and_count(agent_id: str, tool: str, rule: str, reason: str) -> dict:
                     window_hours=_CONTAIN_WINDOW_SECONDS // 3600,
                     last_rule=rule)
     return _screen_verdict(agent_id, tool, False, rule, reason)
+
+
+def advance_control_generation(agent_id: str) -> None:
+    """Invalidate prior previews under the caller's principal authority.
+
+    Persist the new generation before applying the control. If a later step
+    fails, a retry must read the current state. Do not create an enrollment.
+    """
+    if agent_id not in _load_sidecar(strict=True):
+        return
+    with _sidecar_locked():
+        sidecar = _load_sidecar(strict=True)
+        enrollment = sidecar.get(agent_id)
+        if enrollment is not None:
+            enrollment["control_generation"] = secrets.token_hex(16)
+            _save_sidecar(sidecar)
 
 
 def containment_state(agent_id: str) -> bool | None:

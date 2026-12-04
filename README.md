@@ -47,9 +47,10 @@ Early. What works today:
   emergency stop). See [docs/sign-in-roles.md](docs/sign-in-roles.md).
 - **Emergency stop.** While it is on, an outside agent is told no before it
   acts, told to stop at its next heartbeat, and cannot start live work.
-- **Dashboard Copilot.** Find an enrolled agent by exact ID and open its
-  scorecard. Responders with access to Agent controls can review and confirm
-  a pause or resume through the same controls used on that page.
+- **Dashboard Copilot.** Find an enrolled agent or waiting approval by its
+  exact ID and open the matching scorecard or approval card. Responders with
+  access to Agent controls can review and confirm a pause or resume through
+  the same controls used on that page.
 - **Agent factory.** Draft, test, review and release agents when the Second
   Shift runtime is installed. [Agent factory guide](docs/agent-factory.md)
 - **Ekko work discovery.** The desktop recorder and Ekko page support

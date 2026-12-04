@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import json
 from hashlib import sha256
+from hmac import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from maverick import agent_control_plane as control_plane
 from maverick import agent_trust, external_agents
 from maverick.config import config_source_errors, load_config, single_read
+from maverick.paths import current_tenant_id_strict
 from maverick.safety.secret_detector import redact
 
-from .auth import has_permission, require_page_permission
+from .auth import caller_principal, has_permission, require_page_permission, require_permission
 from .identity_format import humanize
 from .ui_visibility import VisibilityStoreError, display_visibility_reads
 
 router = APIRouter(prefix="/api/v1/workspace-copilot", tags=["workspace-copilot"])
 _PRIVATE = {"Cache-Control": "private, no-store"}
+_STALE_REVIEW = "The agent or its controls changed. Find the agent and review the current state before trying again."
 
 
 def _configured_as_revoked(config: dict, agent_id: str) -> bool:
@@ -27,7 +31,7 @@ def _configured_as_revoked(config: dict, agent_id: str) -> bool:
                for entry in configured)
 
 
-def _controls(request: Request, agent_id: str, enrollment: dict) -> dict | None:
+def _controls(request: Request, agent_id: str, enrollment: dict, *, strict: bool = False) -> dict | None:
     from .api import halt_status
     from .app import page_visible
 
@@ -49,14 +53,65 @@ def _controls(request: Request, agent_id: str, enrollment: dict) -> dict | None:
         # enabling its agent controls.
         halt_status(request)
         paused = revocation is not None or agent.revoked
+        can_resume = revocation is not None and not _configured_as_revoked(trust_config, agent_id)
+        generation = enrollment.get("control_generation")
+        if generation is not None and (
+                not isinstance(generation, str) or len(generation) != 32
+                or any(char not in "0123456789abcdef" for char in generation)):
+            raise ValueError("Saved agent-control generation is unreadable.")
+        # Bind what this person reviewed and the particular pause being lifted.
+        # The legacy trust-only flag has no pause generation, so a reviewed
+        # resume requires a revocation with an observed timestamp.
+        material = [
+            current_tenant_id_strict(),
+            caller_principal(request),
+            agent_id,
+            enrollment["enrolled_at"],
+            generation,
+            enrollment.get("platform"),
+            enrollment.get("description"),
+            enrollment.get("external_ref"),
+            agent.revoked,
+            revocation.revoked_at if revocation is not None else None,
+            revocation.generation if revocation is not None else None,
+            can_resume,
+        ]
+        review_revision = sha256(json.dumps(material, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
         return {
             "principal": principal,
             "paused": paused,
             "can_pause": not paused,
-            "can_resume": paused and not _configured_as_revoked(trust_config, agent_id),
+            "can_resume": can_resume,
+            "review_revision": review_revision,
         }
-    except Exception:  # noqa: BLE001 -- uncertainty disables the optional actions
+    except Exception as exc:  # noqa: BLE001 -- uncertainty disables the optional actions
+        if strict:
+            raise HTTPException(503, "Agent controls could not be read. Try again.", headers=_PRIVATE) from exc
         return None
+
+
+def require_current_control_review(request: Request, agent_id: str, verb: str, revision: str) -> None:
+    """Check the exact reviewed state inside the principal's mutation guard."""
+    from .app import require_page_visible
+
+    with single_read(fresh=True):
+        require_permission(request, "respond")
+        require_page_permission(request, "/external-agents")
+        try:
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/external-agents")
+                require_page_visible(request, "/agent-control-plane")
+                if not external_agents.enabled():
+                    raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
+                enrollment = _enrollment(agent_id)
+                controls = (_controls(request, agent_id, enrollment, strict=True)
+                            if enrollment is not None and _has_enrollment_time(enrollment) else None)
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+    required = "can_pause" if verb == "suspend" else "can_resume"
+    if (controls is None or not controls[required]
+            or not compare_digest(revision, controls["review_revision"])):
+        raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
 
 
 @router.get("/agent")
@@ -73,6 +128,21 @@ def exact_agent(request: Request, response: Response) -> dict:
             raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
 
 
+def _enrollment(agent_id: str) -> dict | None:
+    load_config()
+    if config_source_errors():
+        raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE)
+    try:
+        return external_agents._load_sidecar(strict=True).get(agent_id)
+    except (external_agents.ExternalAgentsDependencyError, OSError, ValueError) as exc:
+        raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE) from exc
+
+
+def _has_enrollment_time(enrollment: dict) -> bool:
+    enrolled_at = enrollment.get("enrolled_at")
+    return type(enrolled_at) in {float, int} and 0 < enrolled_at < 253402300800
+
+
 def _lookup_agent(request: Request, response: Response) -> dict:
     load_config()
     if config_source_errors():
@@ -83,10 +153,7 @@ def _lookup_agent(request: Request, response: Response) -> dict:
     if len(values) != 1 or not agent_trust.valid_agent_id(values[0]):
         raise HTTPException(422, "Enter one exact agent ID from Outside agents.", headers=_PRIVATE)
     agent_id = values[0]
-    try:
-        enrollment = external_agents._load_sidecar(strict=True).get(agent_id)
-    except (external_agents.ExternalAgentsDependencyError, OSError, ValueError) as exc:
-        raise HTTPException(503, "Outside agents could not be read. Try again.", headers=_PRIVATE) from exc
+    enrollment = _enrollment(agent_id)
     if enrollment is None:
         raise HTTPException(404, "No enrolled outside agent has that exact ID.", headers=_PRIVATE)
 
@@ -96,7 +163,7 @@ def _lookup_agent(request: Request, response: Response) -> dict:
     except Exception:  # noqa: BLE001 -- do not echo description text when it cannot be checked
         description = ""
     enrolled_at = enrollment.get("enrolled_at")
-    has_enrollment_time = type(enrolled_at) in {float, int} and 0 < enrolled_at < 253402300800
+    has_enrollment_time = _has_enrollment_time(enrollment)
     revision = sha256(f"{agent_id}:{enrolled_at if has_enrollment_time else 'legacy'}".encode()).hexdigest()
     response.headers.update(_PRIVATE)
     return {

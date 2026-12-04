@@ -54,6 +54,17 @@ class PrincipalReasonIn(ReasonIn):
     principal: OpaquePrincipal
 
 
+ReviewRevision = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-f0-9]{64}$")]
+
+
+class PrincipalResumeIn(PrincipalIn):
+    review_revision: ReviewRevision | None = None
+
+
+class PrincipalSuspendIn(PrincipalReasonIn):
+    review_revision: ReviewRevision | None = None
+
+
 class AttenuateIn(_StrictModel):
     deny_tools: list[ToolName] = Field(default_factory=list, max_length=64)
     max_risk: str | None = Field(default=None, pattern=r"^(low|medium|high)$")
@@ -409,6 +420,26 @@ def _timebox_projection(records: list[dict]) -> list[dict]:
     return [{field: record[field] for field in visible if field in record} for record in records]
 
 
+def _reviewed_external_control(
+    request: Request, principal: str, verb: str, revision: str, *, reason: str | None = None,
+):
+    """Hold the native principal authority from confirmation check to mutation."""
+    from maverick.agent_trust import valid_agent_id
+    from maverick.revocation import shared
+
+    from .workspace_copilot import require_current_control_review
+
+    if not acp.is_external(principal) or not valid_agent_id(principal[len(acp.EXTERNAL_PREFIX):]):
+        raise HTTPException(422, "Choose an enrolled outside agent for a reviewed change.")
+    agent_id = principal[len(acp.EXTERNAL_PREFIX):]
+    actor = _actor(request)
+    with shared().containment_authority(principal):
+        require_current_control_review(request, agent_id, verb, revision)
+        if verb == "suspend":
+            return acp.suspend(principal, reason=reason, actor=actor, reviewed=True)
+        return acp.resume(principal, actor=actor)
+
+
 def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-local authority gates
     router = APIRouter(prefix="/agent-control-plane", tags=["agent-control-plane"])
 
@@ -527,8 +558,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return {"principal": principal, "items": rows, "count": len(rows)}
 
     @router.post("/principals/suspend")
-    async def opaque_suspend(request: Request, body: PrincipalReasonIn):
+    async def opaque_suspend(request: Request, body: PrincipalSuspendIn):
         require_permission(request, "respond")
+        if body.review_revision is not None:
+            from .app import _require_same_origin
+
+            _require_same_origin(request)
+            result = await _mutation_call(
+                "suspend", body.principal, _reviewed_external_control,
+                request, body.principal, "suspend", body.review_revision, reason=body.reason,
+            )
+            return _result_response(result)
         result = await _mutation_call(
             "suspend",
             body.principal,
@@ -540,8 +580,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return _result_response(result)
 
     @router.post("/principals/resume")
-    async def opaque_resume(request: Request, body: PrincipalIn):
+    async def opaque_resume(request: Request, body: PrincipalResumeIn):
         require_permission(request, "respond")
+        if body.review_revision is not None:
+            from .app import _require_same_origin
+
+            _require_same_origin(request)
+            result = await _mutation_call(
+                "resume", body.principal, _reviewed_external_control,
+                request, body.principal, "resume", body.review_revision,
+            )
+            return _result_response(result)
         result = await _mutation_call(
             "resume",
             body.principal,

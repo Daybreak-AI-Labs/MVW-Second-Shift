@@ -7,7 +7,9 @@
   var panel = element("panel");
   var close = element("close");
   var find = element("find");
-  var agentId = element("id");
+  var recordId = element("id");
+  var kind = element("kind");
+  var findButton = find.querySelector("button");
   var status = element("status");
   var record = element("record");
   var open = element("open");
@@ -29,8 +31,9 @@
 
   function setBusy(value) {
     busy = value;
-    agentId.disabled = value || invalidated;
-    find.querySelector("button").disabled = value || invalidated;
+    recordId.disabled = value || invalidated;
+    findButton.disabled = value || invalidated;
+    if (kind) kind.disabled = value || invalidated;
     pause.disabled = value || invalidated;
     resume.disabled = value || invalidated;
     reason.disabled = value || invalidated;
@@ -39,7 +42,7 @@
   function toggle(show) {
     panel.hidden = !show;
     launch.setAttribute("aria-expanded", String(show));
-    if (show) (invalidated ? close : agentId).focus();
+    if (show) (invalidated ? close : recordId).focus();
     else launch.focus();
   }
 
@@ -49,11 +52,11 @@
     if (event.key === "Escape") toggle(false);
   });
 
-  function showRecord(agent) {
-    selected = agent;
-    record.hidden = !agent;
+  function showRecord(item, approval) {
+    selected = approval ? null : item;
+    record.hidden = !item;
     reason.value = "";
-    if (!agent) {
+    if (!item) {
       element("name").textContent = "";
       element("identity").textContent = "";
       element("description").textContent = "";
@@ -62,18 +65,24 @@
       controls.hidden = true;
       return;
     }
-    element("name").textContent = agent.label;
-    element("identity").textContent = agent.id + (agent.platform ? " · " + agent.platform : "");
-    element("description").textContent = agent.description || "";
-    element("description").hidden = !agent.description;
-    open.href = agent.href;
-    var control = agent.control;
+    element("name").textContent = item.label;
+    var identity = approval ? "Request #" + item.id : item.id;
+    var detail = approval
+      ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
+      : item.platform;
+    element("identity").textContent = identity + (detail ? " · " + detail : "");
+    var description = approval ? item.target : item.description;
+    element("description").textContent = description || "";
+    element("description").hidden = !description;
+    open.href = item.href;
+    open.textContent = approval ? "Open approval" : "Open agent";
+    var control = approval ? null : item.control;
     var state = element("agent-state");
     state.hidden = !control;
     state.textContent = control ? (control.paused ? "Paused" : "Not paused") : "";
-    pause.hidden = !control || !control.can_pause;
+    pause.hidden = approval || !allows(item, true);
     element("reason-label").hidden = pause.hidden;
-    resume.hidden = !control || !control.can_resume;
+    resume.hidden = approval || !allows(item, false);
     controls.hidden = pause.hidden && resume.hidden;
   }
 
@@ -82,7 +91,7 @@
     if (reviewOpen && confirmation && confirmation.open) {
       confirmation.dispatchEvent(new Event("cancel", {cancelable: true}));
     }
-    agentId.value = "";
+    recordId.value = "";
     showRecord(null);
     setBusy(false);
     message("Your access or workspace changed. Reopen the page to use Copilot.", true);
@@ -104,29 +113,63 @@
     return data;
   }
 
-  agentId.addEventListener("input", function () {
+  async function lookupApproval(id) {
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/approval?" + new URLSearchParams({approval_id: id}), {
+      cache: "no-store", timeout: 8000, onAccess: invalidate,
+      messages: {404: "No available approval has that ID. Check the ID and try again."}
+    }, "find this approval");
+    if (!data || String(data.id) !== id || data.href !== "/approvals#approval-" + id ||
+        typeof data.label !== "string") {
+      throw new Error("Second Shift could not identify that exact approval. Try again.");
+    }
+    return data;
+  }
+
+  function lookingForApproval() {
+    return (kind ? kind.value : find.dataset.defaultKind) === "approval";
+  }
+
+  recordId.addEventListener("input", function () {
     showRecord(null);
     message("");
+  });
+
+  if (kind) kind.addEventListener("change", function () {
+    var approval = lookingForApproval();
+    element("id-label").textContent = approval ? "Approval ID" : "Agent ID";
+    findButton.textContent = approval ? "Find approval" : "Find agent";
+    element("agent-help").hidden = approval;
+    element("approval-help").hidden = !approval;
+    recordId.maxLength = approval ? 10 : 64;
+    recordId.inputMode = approval ? "numeric" : "text";
+    recordId.value = "";
+    showRecord(null);
+    message("");
+    recordId.focus();
   });
 
   find.addEventListener("submit", async function (event) {
     event.preventDefault();
     if (busy || invalidated) return;
-    var id = agentId.value.trim();
+    var id = recordId.value.trim();
+    var approval = lookingForApproval();
     showRecord(null);
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) {
-      message("Enter the exact ID shown in Outside agents.", true);
+    var valid = approval
+      ? /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647
+      : /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id);
+    if (!valid) {
+      message(approval ? "Enter the request number shown in Approvals." : "Enter the exact ID shown in Outside agents.", true);
       return;
     }
     setBusy(true);
-    message("Finding agent…");
+    message(approval ? "Finding approval…" : "Finding agent…");
     try {
-      var result = await lookup(id);
+      var result = approval ? await lookupApproval(id) : await lookup(id);
       if (invalidated) return;
-      showRecord(result);
-      message("Agent found.");
+      showRecord(result, approval);
+      message(approval ? "Approval found." : "Agent found.");
     } catch (error) {
-      if (!invalidated) message(error.message || "The agent could not be read. Try again.", true);
+      if (!invalidated) message(error.message || "The record could not be read. Try again.", true);
     } finally {
       setBusy(false);
     }
@@ -134,8 +177,9 @@
 
   function allows(agent, pausing) {
     var control = agent && agent.control;
-    return control && (pausing ? control.can_pause === true && control.paused === false
-                              : control.can_resume === true && control.paused === true);
+    return control && /^[0-9a-f]{64}$/.test(control.review_revision) &&
+      (pausing ? control.can_pause === true && control.paused === false
+               : control.can_resume === true && control.paused === true);
   }
 
   async function act(pausing) {
@@ -163,13 +207,13 @@
       if (!confirmed || invalidated) return;
       var fresh = await lookup(reviewed.id);
       if (invalidated) return;
-      if (!allows(fresh, pausing) || fresh.revision !== reviewed.revision || fresh.label !== reviewed.label ||
-          fresh.platform !== reviewed.platform || fresh.description !== reviewed.description) {
+      if (!allows(fresh, pausing) || fresh.revision !== reviewed.revision ||
+          fresh.control.review_revision !== reviewed.control.review_revision) {
         showRecord(fresh);
         message("The agent or its controls changed. Review the current record before trying again.", true);
         return;
       }
-      var body = {principal: fresh.control.principal};
+      var body = {principal: fresh.control.principal, review_revision: reviewed.control.review_revision};
       if (pausing) body.reason = why;
       var verb = pausing ? "suspend" : "resume";
       var options = {method: "POST", body: body, timeout: 10000, onAccess: invalidate};
@@ -188,10 +232,12 @@
       message(stateKnown ? (pausing ? "Agent paused." : "Agent resumed.")
                          : "Change recorded. Open the agent to check its current state.");
       if (!panel.hidden) open.focus();
-    } catch (_) {
+    } catch (error) {
       if (invalidated) return;
       showRecord(null);
-      message("Second Shift could not confirm the change. Find the agent again and check its current state before retrying.", true);
+      message(error.status === 409
+        ? "The agent or its controls changed. Find the agent again and review the current record."
+        : "Second Shift could not confirm the change. Find the agent again and check its current state before retrying.", true);
     } finally {
       reviewOpen = false;
       setBusy(false);

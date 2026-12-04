@@ -695,6 +695,9 @@ app.include_router(m365_copilot_router)
 from .workspace_copilot import router as workspace_copilot_router  # noqa: E402
 
 app.include_router(workspace_copilot_router)
+from .workspace_copilot_approvals import router as workspace_copilot_approvals_router  # noqa: E402
+
+app.include_router(workspace_copilot_approvals_router)
 from .directory_api import router as directory_router  # noqa: E402
 
 app.include_router(directory_router)

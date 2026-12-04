@@ -40,6 +40,7 @@
              data-label="{{ title }}" aria-labelledby="approval-title-{{ a.id }}">
       <h2 id="approval-title-{{ a.id }}" style="margin-top: 0;">{{ title }}</h2>
       <p style="margin: 0 0 var(--space-3);">
+        <span class="badge">Request #{{ a.id }}</span>
         <span class="badge {{ 'failure' if a.risk in ('high', 'critical') else 'pending' }}">{{ a.risk | humanize }} risk</span>
         {% if source %}<span class="badge">{{ source }}</span>{% endif %}
         {% if card_status == 'expired' %}<span class="badge failure">Expired</span>{% endif %}
@@ -52,7 +53,7 @@
         <dt class="muted">Asked by</dt><dd style="margin: 0;">{% if card %}{{ card.authority.actor | identity }}{% elif a.requested_by %}{{ a.requested_by | identity }}{% else %}Not recorded{% endif %}</dd>
         <dt class="muted">Asked</dt><dd style="margin: 0;">{{ a.requested_at | datetime }}</dd>
         {% if card %}<dt class="muted">Decide by</dt><dd style="margin: 0;">{{ card.expires_at | datetime }}</dd>{% endif %}
-        {% if card and card.target and card.target.label %}<dt class="muted">What it changes</dt><dd style="margin: 0;">{{ card.target.label }}</dd>{% endif %}
+        {% if card and card.target and card.target.label %}<dt class="muted">What it changes</dt><dd data-ap-target style="margin: 0;">{{ card.target.label }}</dd>{% endif %}
         {% if card and card.consequences and card.consequences.irreversible %}<dt class="muted">Can it be undone</dt><dd style="margin: 0;">No. Once done, it cannot be reversed.</dd>{% endif %}
       </dl>
       <p>{{ approval_details.get(a.id, '') }}</p>

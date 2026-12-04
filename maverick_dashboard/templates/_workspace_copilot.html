@@ -9,14 +9,25 @@
     <h2 id="workspace-copilot-title">Copilot</h2>
     <button type="button" class="btn btn--ghost" id="workspace-copilot-close" aria-label="Close Copilot">Close</button>
   </div>
-  <form id="workspace-copilot-find" autocomplete="off">
-    <label for="workspace-copilot-id">Agent ID</label>
+  {% set _kind = 'agent' if _copilot_agents else 'approval' %}
+  <form id="workspace-copilot-find" autocomplete="off" data-default-kind="{{ _kind }}">
+    {% if _copilot_agents and _copilot_approvals %}
+    <label for="workspace-copilot-kind">Record type</label>
+    <select class="select" id="workspace-copilot-kind">
+      <option value="agent">Agent</option>
+      <option value="approval">Approval</option>
+    </select>
+    {% endif %}
+    <label for="workspace-copilot-id" id="workspace-copilot-id-label">{{ 'Agent ID' if _copilot_agents else 'Approval ID' }}</label>
     <div class="workspace-copilot__find">
-      <input class="input" id="workspace-copilot-id" maxlength="64" required
-             spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
-      <button class="btn btn--primary" type="submit">Find agent</button>
+      <input class="input" id="workspace-copilot-id" maxlength="{{ 64 if _copilot_agents else 10 }}" required
+             {% if not _copilot_agents %}inputmode="numeric"{% endif %} spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
+      <button class="btn btn--primary" type="submit">{{ 'Find agent' if _copilot_agents else 'Find approval' }}</button>
     </div>
-    <small class="muted" id="workspace-copilot-id-help">Use the ID shown in <a href="/external-agents">Outside agents</a>.</small>
+    <small class="muted" id="workspace-copilot-id-help">Use the ID shown in
+      {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents">Outside agents</a>{% endif %}
+      {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _copilot_agents %} hidden{% endif %}>Approvals</a>{% endif %}.
+    </small>
   </form>
   <p class="workspace-copilot__status muted" id="workspace-copilot-status" role="status" hidden></p>
   <section id="workspace-copilot-record" class="workspace-copilot__record" aria-labelledby="workspace-copilot-name" hidden>

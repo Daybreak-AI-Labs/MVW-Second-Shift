@@ -40,7 +40,7 @@ import logging
 import math
 import secrets
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1077,7 +1077,7 @@ def _retire_timeboxes_after_manual_release(
     return _mutate_timebox_state(_mutate)
 
 
-def suspend(principal: str, *, reason: str, actor: str = "") -> ControlResult:
+def suspend(principal: str, *, reason: str, actor: str = "", reviewed: bool = False) -> ControlResult:
     """Revoke ``principal`` (reversible with :func:`resume`).
 
     Native: the next tool call under that principal is denied. External: the
@@ -1091,16 +1091,26 @@ def suspend(principal: str, *, reason: str, actor: str = "") -> ControlResult:
     result = ControlResult("suspend", principal, ok=False)
     try:
         registry = shared()
-        registry.revoke(principal, reason=f"{actor}: {reason}")
-        landed = registry.is_revoked(principal)
-        if not landed:
-            result.detail = "revocation did not persist"
-        elif is_external(principal) and not _set_trust_revoked(
-                _external_id(principal), True, result.notes):
-            result.detail = "capability revoked but the trust entry did not flip"
-        else:
-            result.ok = True
-            result.detail = "revoked; the next tool call is denied"
+        external = is_external(principal)
+        with registry.containment_authority(principal) if external else nullcontext():
+            if external:
+                from .external_agents import advance_control_generation
+
+                advance_control_generation(_external_id(principal))
+            revocation = registry.revoke(principal, reason=f"{actor}: {reason}")
+            # A subtree containment can publish this child's protected row
+            # without its per-principal lock. revoke keeps that row unchanged.
+            if reviewed and revocation.protected:
+                raise ControlPlaneStaleSelection("The agent was isolated. Read its current state before deciding.")
+            if not registry.is_revoked(principal):
+                result.detail = "revocation did not persist"
+            elif external and not _set_trust_revoked(_external_id(principal), True, result.notes):
+                result.detail = "capability revoked but the trust entry did not flip"
+            else:
+                result.ok = True
+                result.detail = "revoked; the next tool call is denied"
+    except ControlPlaneStaleSelection:
+        raise
     except Exception as exc:
         _dependency_failure(result, authority="revocation authority", exc=exc)
     return _audit_result(result, actor, reason)
@@ -1126,16 +1136,23 @@ def resume(principal: str, *, actor: str = "") -> ControlResult:
                 if not _set_trust_revoked(agent_id, False, result.notes):
                     raise RuntimeError("trust entry is still revoked")
 
-            observed = registry.revoked().get(principal)
-            if observed is None:
-                # The trust overlay can be independently revoked. Guard its
-                # restore with the same authority lock so a concurrent security
-                # containment either refuses this callback or lands afterward
-                # and re-applies the restrictive projection.
-                registry.run_if_unprotected(principal, _restore_trust)
-                result.notes.append("principal was not revoked")
-            else:
-                registry.unrevoke(principal, durable_clear=_restore_trust)
+            with registry.containment_authority(principal):
+                from .external_agents import advance_control_generation
+                from .revocation import ProtectedRevocationError
+
+                observed = registry.revoked().get(principal)
+                if observed is not None and observed.protected:
+                    raise ProtectedRevocationError("principal is security-contained; use release")
+                advance_control_generation(agent_id)
+                if observed is None:
+                    # The trust overlay can be independently revoked. Guard its
+                    # restore with the same authority lock so a concurrent security
+                    # containment either refuses this callback or lands afterward
+                    # and re-applies the restrictive projection.
+                    registry.run_if_unprotected(principal, _restore_trust)
+                    result.notes.append("principal was not revoked")
+                else:
+                    registry.unrevoke(principal, durable_clear=_restore_trust)
         elif not registry.unrevoke(principal):
             result.notes.append("principal was not revoked")
         if registry.is_revoked(principal):

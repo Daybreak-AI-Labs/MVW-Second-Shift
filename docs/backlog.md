@@ -6,8 +6,8 @@ reference product has not been named. Keep the shared glass design and give each
 screen a clear primary action. The Copilot panel should stay compact on the right
 and use the same permissions, inputs and validation as the manual workflow.
 
-Work first on exact enrolled-agent lookup and confirmed pause and resume. Then
-verify the related governance flows by role. Ekko remains in the backlog at
+Exact enrolled-agent lookup and confirmed pause and resume are verified.
+Continue with role-based governance verification and in-panel approval decisions. Ekko remains in the backlog at
 lower priority. External access, deployments and material scope decisions
 require authorization. Evaluate a separate AI asset inventory as a scope
 decision before adding functionality beyond the existing roster and model register.
@@ -61,16 +61,16 @@ An access-gated item stays open until an authorized environment is available.
 - **Manual coverage** — Verified as a responder through Agent controls with
   the native pause and resume endpoints.
 - **Copilot coverage** — Verified. A missing reason, cancellation and a
-  changed enrollment revision sent no write. The confirmed request used
-  the same native endpoint and exact principal as the manual path. A
-  simulated interrupted write required a fresh lookup before retry.
-- **Evidence** — [Native action and role tests](../tests/new/test_workspace_copilot.py).
-  The signed responder browser checked a native pause, a Copilot pause,
-  and a Copilot resume across fresh process starts. The Copilot path
+  changed enrollment during review sent no write. The native endpoint
+  also refused a stale revision sent after confirmation. An interrupted
+  write required a fresh lookup before retry.
+- **Evidence** — [Native action and role tests](../tests/new/test_workspace_copilot.py)
+  covered concurrent removal, same-ID replacement, a previously applied
+  confirmation after a full pause and resume cycle, and an unavailable
+  generation write on SQLite and PostgreSQL. In Chromium a signed
+  responder received the native stale-review refusal, retried with a fresh
+  record, and verified the pause and resume states after restart. Copilot
   requires the native audit receipt before showing a confirmed result.
-- **Remaining** — Bind the reviewed enrollment revision inside the native
-  write boundary to cover an agent replacement between the final browser
-  read and the mutation. Verify the concurrent replacement case.
 
 ### SS-03 · P0 · Verify permissions through both entry points
 
@@ -121,6 +121,9 @@ An access-gated item stays open until an authorized environment is available.
 3. Enter a reason and select **Pause agent**. First cancel the confirmation
    to see the unchanged state. Confirm if you want to try the write on the
    sample agent, then use **Resume agent** to restore it.
+4. In **Approvals**, note a **Request #** on a waiting card. In Copilot, choose
+   **Approval**, enter that number, and select **Open approval** after the
+   lookup to reach the exact card.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed viewer and responder test sessions.
@@ -130,18 +133,16 @@ uses signed viewer and responder test sessions.
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Guided enrollment, bulk review, connection kit and key lifecycle implemented. | Pending. Find the enrolled record and guide the user through the same validated steps. Preserve access key visibility rules. | [PR #29](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/29) · [Connect an agent](connect-an-agent.md). The PR verified the guided browser flow. Current role, restart and Copilot checks are pending. |
-| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Pending. Start with exact card navigation. Complete decisions through the existing authorization and an exact change confirmation. | Local Chromium distinguished same-title requests with different targets, confirmed one approval and one rejection, refused viewer and responder decisions, and preserved decisions and signed audit after restart. Opposing concurrent votes recorded one outcome and one matching audit decision. |
+| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Exact waiting-approval lookup and navigation verified. Decisions are completed on the native card. In-panel decisions remain open. | [Approval lookup tests](../tests/new/test_workspace_copilot_approvals.py) passed in both postures. Signed browser tests distinguished same-title requests, recovered a failed lookup, checked viewer and responder refusals, and preserved records after restart. Native approval and rejection dialogs showed the request number and target. Opposing decisions produced one durable outcome and matching signed audit record. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). Current role-based browser and restart evidence is pending. |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
-The manual approval dialog currently repeats the action title but leaves the
-exact target on the originating card. Repeat the request identifier and target
-inside the confirmation before expanding decision coverage in SS-06. Bind the
-exact pending card, actor, decision round and review state under the native vote
-guard before enabling Copilot approval decisions.
+The manual approval dialog now repeats the request identifier and reviewed
+target. Bind the exact pending card, actor, decision round and review state
+under the native vote guard before enabling Copilot approval decisions.
 For an audit-pending or interrupted reply, reconcile the existing decision
 receipt before allowing another submission.
 
@@ -156,7 +157,7 @@ receipt before allowing another submission.
 | **SS-16 · P2 · Verify live platform checks and incident delivery** | Verify discovery and setup in Entra Agent ID, Foundry, Copilot Studio, ServiceNow and Workday. Confirm the documented identity and credential modes and provider permission and response contracts. Verify Copilot Studio gate identity, bound decisions and timeout behavior. Confirm ServiceNow open, retry and resolve without duplicate incidents. | Mock provider tests exist. Track the actual provider workflow and panel coverage separately. | Access-gated. Requires authorized test projects, environments and vendor tenants. [Platform checks](platform-checks.md#limits) · [Copilot Studio gate](copilot-studio-gate.md#limits) · [ServiceNow incidents](servicenow-incidents.md#requests-and-verification) · [Agent connections](connect-an-agent.md#what-to-do-on-each-platform) |
 | **SS-17 · P3 · Verify live factory exports and runtime** | Deploy and verify the generated Azure and AWS artifacts and the Foundry version and skills flow in authorized test environments. Exercise real model calls, Brave Search and guarded TLS fetches where configured. Record permissions, connectivity, allowed retries and provider errors. | Local browser export and build are in SS-10. Track any applicable Copilot display and navigation separately. | Access-gated. [Factory verification gaps](agent-factory.md#what-was-not-tested) · [Runtime verification gaps](../runtime/README.md#what-was-not-tested-against-real-services) |
 | **SS-18 · P3 · Verify recorder devices and sustained load** | Prove consent and pause on authorized Windows and macOS test machines with native app detection, network failures, sleep and wake, restart and packaging. Re-run 2,000 recorders for one hour, reconcile scheduled polls and hand-overs, and report capacity refusals and successful delivery. | Local simulated recorder, privacy and failure tests exist. Copilot does not take part in recording. | Deferred. Earlier hour totals disagree with the configured poll cadence and the follow-up still showed capacity limits. [Load evidence](deploy-azure.md#local-load-check) · [Recorder verification gaps](../recorder/README.md#what-was-run-and-what-was-not) |
-| **SS-19 · P3 · Confirm the separate AI asset inventory scope** | Determine whether users need a separate cross-platform inventory beyond Outside agents and Models. If included, define records, permissions and workflows before implementation. | The existing roster and model register cover their documented records. Copilot requirements depend on the scope decision. | Scope decision pending. The [pre-goal README](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/blob/7f048df796391f6dcf1882ea0daa484ac248968f/README.md#status) listed a future AI asset inventory. |
+| **SS-19 · P3 · Confirm the separate AI asset inventory scope** | Determine whether users need a separate cross-platform inventory beyond Outside agents and Models. If included, define records, permissions and workflows before implementation. | The existing roster and model register cover their documented records. Copilot requirements depend on the scope decision. | Scope decision pending. The [pre-goal README](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/blob/7f048df796391f6dcf1882ea0daa484ac248968f/README.md#status) listed a future AI asset inventory. The current navigation taxonomy mentions an inventory path that the dashboard does not register. |
 
 ## First local verification pass
 
@@ -166,6 +167,16 @@ JavaScript syntax check and `git diff --check` passed. The focused check
 covering Copilot, narrow roles, served routes and the Agent controls page
 passed 278 tests. Chromium checked the six-agent preview, and separate
 signed-role fixtures exercised refusals, retries and process restarts.
+
+## Second local verification pass
+
+On `codex/workflow-coverage` after `6c9046d`, the default and secure
+PostgreSQL 16 suites each finished with 4,685 passed and 63 skipped. Ruff,
+both changed scripts' syntax checks and `git diff --check` passed. The signed
+Chromium approval and agent-control checks covered denied roles, failed
+lookup and write recovery, confirmation, stale revisions and fresh process
+startup. The demo preview kept its six agents and four waiting requests
+across restart.
 
 ## Previous work carried forward
 

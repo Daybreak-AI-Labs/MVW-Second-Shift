@@ -33,7 +33,9 @@
   async function decide(button) {
     var item = button.closest("[data-approval]"), action = button.getAttribute("data-ap-decide");
     var id = item.getAttribute("data-approval"), label = item.getAttribute("data-label") || "this request";
-    var body = action === "approve" ? await acknowledge(label, item.getAttribute("data-risk")) : await reason(label);
+    var target = item.querySelector("[data-ap-target]");
+    var reviewed = label + " (request #" + id + ")" + (target ? " for " + target.textContent.trim() : "");
+    var body = action === "approve" ? await acknowledge(reviewed, item.getAttribute("data-risk")) : await reason(reviewed);
     if (body === null) return;
     var buttons = item.querySelectorAll("[data-ap-decide]");
     var was = Array.prototype.map.call(buttons, function (b) { return b.disabled; });
