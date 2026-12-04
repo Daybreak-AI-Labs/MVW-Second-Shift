@@ -583,3 +583,63 @@ exact approval and audit read changes still took 57 transactions and missed
 200 ms for every Teams decision. All six runs completed without errors. The
 serial gate still needs a repeatable pass with the deployment's resource
 limits.
+
+### Page admission under a 500-person burst
+
+This trial used four native per-worker listeners, 20,000 synthetic accounts,
+25 live agent workflows and one Teams decision. The app, database and load
+driver shared four CPUs. Each browser slot covers the current permission
+checks and page render.
+
+| Display slots per worker | Slowest page p95 | Queue p95 | Render p95 | Pages under two seconds |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 8.08 s | 7.54 s | 817 ms | 54 / 500 |
+| 12 | 10.21 s | 8.94 s | 1,570 ms | 30 / 500 |
+| 16 | 8.60 s | 7.45 s | 1,415 ms | 64 / 500 |
+
+All three runs completed the live workflows and the Teams decision with zero
+errors. Raising admission increased the time an admitted request needed to
+render. The dashboard keeps the eight-slot limit.
+
+### Text validation and worker sockets
+
+The opt-in worker TCP sockets identify themselves as TCP so that the
+asyncio transport enables `TCP_NODELAY` on the accepted connection. The
+transport-only mixed run observed the option on all 500 accepted sockets.
+Its slowest page p95 was 8.26 seconds, and 67 pages completed under two
+seconds. The unlistened parent socket keeps the original protocol metadata.
+
+The card validator checks printable text and lowercase digests with bulk
+string operations. It still strips controls, preserves the command spacing
+that reviewers see and calls the same redaction and card-integrity checks.
+The trust registry uses a compiled search for the same ASCII controls in
+its credential fields. The length, type and whitespace rules still apply.
+
+| Eight-slot mixed burst | Baseline p95 | Updated p95 | Baseline pages under 2 s | Updated pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| First pair | 8.08 s | 11.45 s | 54 / 500 | 29 / 500 |
+| Second pair | 10.74 s | 8.29 s | 41 / 500 | 66 / 500 |
+
+Every burst completed its 25 live-agent workflows and one Teams decision
+with zero errors. The baseline varied by 2.66 seconds and the pairs moved
+in opposite directions. The 500-arrival latency item remains open.
+
+With the updated code, all 100 pages in the separate arrival burst finished
+under two seconds. Home had the slowest p95 at 1.61 seconds. The steady run
+with 500 active people and 100 agents completed all 2,000 pages under one
+second, with a slowest page p95 of 93 ms. The same 120-second run returned
+400 screens, 400 run reports and ten Teams decisions without errors.
+
+The serial comparison held the per-worker listener topology constant and
+changed only the worker's TCP protocol metadata. The median across twelve
+Home samples fell from 94 to 38 ms, Outside agents from 80 to 33 ms and
+Approvals from 76 to 28 ms. With the socket change, all 72 measured serial
+calls took less than 200 ms. The longest was a 145 ms Teams decision.
+The fully updated run also finished all 72 calls below 200 ms, with one
+178 ms Teams decision as the longest.
+
+In a separate local timing of the validation code, 26 cards took
+3.48–3.50 ms before the change and 3.02–3.22 ms after it. Reading 25 trust
+entries took 0.29–0.32 ms before and 0.17–0.18 ms after. Each value is a
+median over five batches of 20 iterations. These checks used synthetic
+records and isolated the code from I/O.

@@ -111,7 +111,7 @@ def test_worker_uses_one_independent_socket_and_never_starts_the_anchor(configur
     try:
         listener, = server.sockets
         assert listener.getsockname() == anchor.getsockname()
-        assert listener.proto == anchor.proto == 0
+        assert anchor.proto == 0
         assert listener.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) == socket.IPPROTO_TCP
         assert os.fstat(listener.fileno()).st_ino != os.fstat(anchor.fileno()).st_ino
         assert listener.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT) == 1
@@ -124,6 +124,29 @@ def test_worker_uses_one_independent_socket_and_never_starts_the_anchor(configur
         server.close()
         loop.run_until_complete(server.wait_closed())
     assert anchor.fileno() >= 0
+
+
+@requires_linux
+def test_worker_accepted_tcp_connection_disables_nagle(configured_loop):
+    loop, anchor = configured_loop
+    accepted = loop.create_future()
+
+    class ObserveSocket(asyncio.Protocol):
+        def connection_made(self, transport):
+            connection = transport.get_extra_info("socket")
+            try:
+                accepted.set_result((connection.proto, connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)))
+            finally:
+                transport.close()
+
+    server = loop.run_until_complete(loop.create_server(ObserveSocket, sock=anchor))
+    try:
+        with socket.create_connection(anchor.getsockname(), timeout=2):
+            assert loop.run_until_complete(asyncio.wait_for(accepted, timeout=2)) == (socket.IPPROTO_TCP, 1)
+        assert not anchor.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+    finally:
+        server.close()
+        loop.run_until_complete(server.wait_closed())
 
 
 @requires_linux

@@ -84,9 +84,8 @@ def _read_anchor() -> _Anchor:
     return _Anchor(parent, device, inode, host, port)
 
 
-def _bind(host: str, port: int) -> socket.socket:
-    # Match the native multiworker socket's protocol metadata and TCP defaults.
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def _bind(host: str, port: int, protocol: int = 0) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, protocol)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
@@ -108,7 +107,9 @@ class _ListenerLoop(asyncio.SelectorEventLoop):
         super().__init__()
         self._anchor = anchor
         try:
-            self._listener = _bind(anchor.host, anchor.port)
+            # The selector transport enables TCP_NODELAY when accepted
+            # sockets carry explicit TCP protocol metadata.
+            self._listener = _bind(anchor.host, anchor.port, socket.IPPROTO_TCP)
         except OSError:
             self.close()
             raise _startup_failure("The dashboard worker could not bind its TCP listener.") from None

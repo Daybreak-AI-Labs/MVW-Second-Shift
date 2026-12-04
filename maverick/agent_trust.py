@@ -71,6 +71,7 @@ log = logging.getLogger(__name__)
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # Raw Ed25519 public key, hex-encoded: exactly 32 bytes.
 _PUBKEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_ASCII_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RISK_LEVELS = ("low", "medium", "high")
 _DIRECTIONS = frozenset({"inbound", "outbound", "both"})
 _MAX_AGENTS = 256
@@ -528,7 +529,7 @@ def _agent_from_entry(entry: dict) -> TrustedAgent | None:
             not isinstance(value, str)
             or value != value.strip()
             or len(value) > 4096
-            or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+            or _ASCII_CONTROL_RE.search(value) is not None
         ):
             log.warning(
                 "[agent_trust] agent %r: malformed %s; dropping entry",
