@@ -371,7 +371,13 @@ changing its settings, trust or key state. Verify this under the existing
 enrollment lock, including when an independent enrollment is already present
 at the point of settlement. Preserve retry after a partial save using exact
 Factory ownership evidence, and allow later versions to update only their
-original enrollment. A legacy pending enrollment without that evidence needs
+original enrollment. Plan a private receipt for the exact approved version
+and saved enrollment generation. Stage trust and the roster before activation,
+checkpoint that same generation in Factory, and resume only the matching
+step after an interruption. A later update must match the saved generation
+in both stores and preserve existing keys, meters, and containment. A simple
+collision refusal without a durable receipt would strand an interrupted first
+release. A legacy pending enrollment without that evidence needs
 reconciliation, not automatic adoption. Native Factory release is the path
 to verify first. Check that a rollback build cannot treat a private staged
 receipt as active trust or expose it through ordinary enrollment recovery.
@@ -390,6 +396,17 @@ unchanged. The browser and automated evidence is in the
 [fifty-sixth verification pass](#fifty-sixth-local-verification-pass).
 [Approval display policy](../maverick_dashboard/approval_decisions.py) ·
 [Factory role tests](../tests/new/test_agent_factory.py).
+
+For SS-09, **P2 · Open the exact owned agent in My agents**. An eligible owner
+should be able to find the stable ID in Copilot and open its current native
+card with attention, spend and status. The lookup is read-only. Reuse the
+native page's verified identity, workspace, visibility and strict roster
+checks. Copilot should expose only the record ID, label and local link, and
+the page must filter again if ownership changed. Verify same-name records,
+nonowners, unreadable trust, and a saved record after restart. This is separate
+from the general agent scorecard, spend and drift navigation.
+[Native page](../maverick_dashboard/templates/my_agents.html) ·
+[Owner checks](../tests/new/test_my_agents_page.py).
 
 ## Release, load and external verification
 
@@ -3368,6 +3385,55 @@ the workload, first-write gate, receipt checks and original evidence. Only
 the socket-free staging and fake checks have run. Start with the unchanged
 send path to diagnose a missing or late first write before making a timing
 comparison.
+
+## Seventy-third local verification pass
+
+For SS-12, the instrumented control on frozen `65f7def` witnessed all 211
+original header writes. All 200 signed pages matched their original sockets
+and expected content. All ten five-step live workflows and the local signed
+Teams decision completed. There were no first-write failure categories in
+this run. That does not establish what happened to the missing writes in the
+earlier run.
+
+None of the 211 writes met the 200 ms placement gate. Page tasks began to
+be offered about 0.08 ms after release, but the first observed header write
+did not complete until about 251 ms. The last task was offered at about
+218 ms. The write completions clustered from about 251 to 269 ms. These
+are client-side HTTP write boundaries, not server arrival or browser
+response times. The control outcome remains `not-qualified` and was not
+retried.
+
+The separate prebuilt variant moved construction of 200 page requests
+before release, keeping the same workload and gate. Its initial launcher
+stopped at the fixed-port bind check before the fixture or workload began.
+After both ports were bindable again, a fresh source-identical bundle ran
+once. Neither measured arm was retried.
+
+| Local harness | Original writes | Within 200 ms | First to last write after release | Verified pages |
+| --- | ---: | ---: | ---: | ---: |
+| Original request construction | 211 / 211 | 0 / 211 | 251–269 ms | 200 / 200 |
+| Prebuilt page requests | 211 / 211 | 75 / 211 | 195–212 ms | 200 / 200 |
+
+In the prebuilt arm, all tasks were offered within 166 ms, before the
+first write completed. All 75 in-window writes were pages. The live and
+Teams first writes remained outside the gate. Both arms saw no first-write
+failures or reconnect attempts. Each is a single observation on a fresh
+fixture, and both remain `not-qualified`. These counts do not establish a
+causal speed gain, browser p95 or a Round 4 pass. The next diagnostic needs
+to time header start separately from write completion, so driver work before
+the transport call can be distinguished from the write interval. A
+source-only probe for that split is staged. It samples the existing monotonic
+clock once at the first-header start and reports matched phases without
+changing the gate. Fifteen fake tests passed. No live diagnostic has used
+the new probe yet.
+
+In each arm, restricted PostgreSQL and signed Audit checks found one start,
+finish, episode, and $0.125 synthetic charge per live workflow. One delivered
+Teams rejection and its signed audit record persisted. The other 25 approvals
+did not change. Fresh reads after app shutdown and a clean restart matched the
+expected records. Cleanup closed both test ports and removed the databases
+and private fixture material. No app code changed. The sample preview stayed
+running with both health checks passing.
 
 ## Previous work carried forward
 
