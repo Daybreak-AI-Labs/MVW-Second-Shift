@@ -4296,6 +4296,59 @@ their exact hold and end the schedule as superseded. Unreadable
 authority must retain the hold and allow a later retry. Static checks
 passed. The new cases have not run. The local preview did not change.
 
+## Ninety-second local verification pass
+
+For SS-05 and SS-10, the signed due-release cases first passed at
+`2f27a82`, which adds only tests to guarded `91c02b1`. A matching marked
+hold stayed in place and the schedule ended as superseded, with a
+signed refusal and no future
+claim for that schedule. Unreadable authority returned unavailable,
+kept the hold, and left the schedule retryable with its lease cleared.
+A subsequent healthy check released only the intended ordinary hold,
+once. The tests use a controlled clock and the real manual due-check
+route. They do not start an unattended timer or a Factory writer.
+
+The initial PostgreSQL verification also found that an empty sweep
+rewrote the same timetable bytes and advanced the row revision. The
+dormant `d5766a7` draft on `codex/factory-reservation-due-release-guard`
+still validates and scans the timetable under its strict lock, but does
+not save it unless the sweep claimed a schedule. The exact draft passed
+339 focused SQLite tests with 42 skips in each posture. Cases included
+empty sweeps before and after an ordinary release, exact lease
+ownership, replacement generations, arming recovery, and audit
+acknowledgment. Ruff and whitespace checks passed.
+
+All six signed cases passed in each posture against restricted
+PostgreSQL 16 with the deployment kit's eight-connection pool. Ten
+empty checks per posture left the timetable revision and all three
+authority records unchanged and recorded no audit event. An actual
+claim still saved its lease and result. Marked holds stayed intact and
+an unreadable case remained retryable. The successful retry and
+the ordinary release persisted through fresh pools. These checks do
+not eliminate the read
+or lock used to make an empty decision. The database was removed.
+
+On the exact installed SQLite wheel, signed Chromium used the native
+scheduled releases page and a controlled server clock. The review
+only read records, and Cancel made no release request. The Administrator
+confirmed two due checks. The marked schedule ended as superseded with
+the same protected generation, and the ordinary hold cleared once.
+Across clean restarts, the Auditor verified both signed outcomes. Three
+empty checks made no timetable save. The Auditor could read but not
+run the check, and Viewer and Responder could not read the schedule.
+The isolated fixture was removed.
+
+A cold start of `2f27a82` is not a downgrade from `91c02b1`, since the
+runtime is identical. The empty-sweep fix changes runtime behavior but
+not storage format. Neither build was qualified to roll back a future
+Factory writer. Source review identified further exact credential,
+gateway admission, and export checks needed before a split reservation
+can be treated as a safe rollback state. The tests-only `e233b51` draft
+specifies six native access-key refusal cases for a marked roster with
+ordinary trust. Static checks passed. The new cases have not run. No
+rollback or Factory staging writer was verified. The local preview did
+not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
