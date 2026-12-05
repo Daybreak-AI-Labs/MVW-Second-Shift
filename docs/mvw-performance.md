@@ -906,3 +906,36 @@ fixture decisions without errors.
 All 72 serial calls took less than 200 ms. The longest was a 157 ms
 Teams fixture decision. These three timing checks used the shared host;
 the resource-capped release check remains open.
+
+### Connection acceptance on the shared listener
+
+The default launcher was tested on `36df6f5` with four workers sharing
+one loopback listening socket. Each mixed burst brought in 500 signed
+page requests, 25 live-agent workflows and one local Teams decision.
+The dashboard, PostgreSQL and the load driver shared four CPUs. Each
+worker used four display slots and the kernel listen backlog stayed at
+2,048. The experiment changed only how many connections the event loop
+could accept in one readiness callback.
+
+The first capped run ended in warm-up when repeated fresh connections
+missed a signed route on one worker. The timing runs each verified
+readiness and all three signed pages on one connection per worker, then
+closed those connections before the usual 32-connection warm-up. Both
+matched pairs used the same warm-up, instrumentation and traffic.
+
+| Run order | Accepts per callback | Busiest worker | Slowest page p95 | Page queue p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First pair, stock | 2,048 | 229 / 500 | 7.96 s | 7.53 s | 73 / 500 |
+| First pair, cap | 16 | 207 / 500 | 7.77 s | 7.39 s | 68 / 500 |
+| Second pair, cap | 16 | 340 / 500 | 10.17 s | 9.61 s | 72 / 500 |
+| Second pair, stock | 2,048 | 212 / 500 | 7.52 s | 7.13 s | 81 / 500 |
+| Tighter cap follow-up | 4 | 266 / 500 | 8.51 s | 8.01 s | 69 / 500 |
+
+All runs completed every page, agent workflow and Teams decision. Seven
+timed page requests reused a connection in each run. Admitted render
+p95 stayed between 382 and 436 ms. The cap of 16 cut slowest page p95 by
+195 ms in the first pair and added 2.65 seconds in the second. The cap of
+four also trailed both stock runs. The experiment rules out these caps
+as a reliable way to distribute the burst, so the dashboard keeps the
+stock accept behavior. The hosted 5.19-second comparison still needs the
+separate application and PostgreSQL resource budgets.
