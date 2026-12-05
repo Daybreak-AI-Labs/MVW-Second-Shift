@@ -2297,6 +2297,41 @@ An initial setup failed before requests due to a missing import. The
 corrected diagnostic kept the same data shape, clocks and limits.
 Both disposable fixtures were cleared. No app or preview code changed.
 
+#### Check the Approvals plans inside PostgreSQL
+
+The separate database-only run compared the exact original pending
+and vote statements in `58b7925` (current product code) with the held
+`d4de60c` joined statement, in two fixed execution orders. The fresh
+synthetic fixtures used encrypted cards and signed first votes. The
+same restricted runtime login, transaction workspace and forced
+row-level security applied to the approvals and votes in each case.
+The decoded cards and votes matched, and the saved rows and audit bytes
+stayed unchanged. No app or browser started for this diagnostic.
+
+| Cards | Original two executor times, summed | Joined executor time |
+| --- | ---: | ---: |
+| 26, original first | 0.357 ms | 0.687 ms |
+| 26, joined first | 0.130 ms | 0.126 ms |
+| 1, original first | 0.079 ms | 0.052 ms |
+| 1, joined first | 0.098 ms | 0.316 ms |
+
+Both 26-card plans made 26 signoff primary-key probes and one tenant
+index scan for the row-level policy. The joined statement used 26
+in-memory sorts where the original vote query used one incremental
+sort. The original statements hit 39 and 36 shared buffers in total
+and the join hit 34 in each order. There were no disk reads. The
+suspected increase in signoff probes did not occur, and the executor
+differences were sub-millisecond and changed direction. This does
+not explain the earlier full-page latency or worker CPU regression.
+Leave the join held. There is no evidence here to justify a grouped
+rewrite of this query.
+
+The first fixture setup stopped without running any plans. The fresh
+database-only setup followed the two fixed orders and kept all 12
+allowlisted plans. The fixture and ports were cleared. These are
+PostgreSQL executor times, not query round trips, browser time or a
+Round 4 qualification run.
+
 ### Format only the Audit rows needed for the current page
 
 The list still decodes the whole bounded tail and checks read warnings, row

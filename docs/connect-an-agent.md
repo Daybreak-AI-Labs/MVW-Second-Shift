@@ -80,8 +80,9 @@ The question the page asks needs the view permission and returns only the
 agent's level, when it was last heard from and what that call was.
 
 Only an administrator can create an access key. If the installation requires
-approval for this action, open the linked request and have an eligible
-approver decide it. Return to the same tab to check the decision, then review
+approval for this action, choose **Open approval** with the request number.
+It opens just that request for review. An eligible approver must decide it.
+Return to the same tab to check the decision, then review
 the agent ID, the connection type and the effect on the old key before
 confirming. Refreshing the page checks the request without issuing a key.
 

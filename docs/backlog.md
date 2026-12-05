@@ -3920,6 +3920,66 @@ pre-release cancellation without a send and continued peer draining
 after a failure while the busy retry did not replace its original
 witness. The real adapter has not run or been changed.
 
+## Eighty-fourth local verification pass
+
+For SS-12, the direct PostgreSQL plan check compared the original
+queue statements and the held join on encrypted 1-card and 26-card
+synthetic fixtures. All 12 plans ran under the same restricted role
+and forced row-level security. The original and joined queries made
+the same 26 signoff index probes in the larger fixture. The held
+join did more small sorts, but executor times stayed under 1 ms and
+changed direction across orders. That does not explain the earlier
+full-page regression or justify a grouped rewrite. The records
+matched and the disposable fixture was removed. No browser or HTTP
+timing reran. The held draft and local preview are unchanged.
+[PostgreSQL plan check](mvw-performance.md#check-the-approvals-plans-inside-postgresql).
+
+For SS-05, the pending access-key link in the guide and roster now
+opens exact review (`5ba3d3e`). It sends the already
+validated request number to the existing native exact view. The full
+queue and the later approval and issuance confirmations are unchanged.
+Tests reproduced the old whole-queue link before changing the renderer.
+The draft passed both focused SQLite postures with 36 tests and 12
+PostgreSQL-only skips each. The signed native test verified the same
+card and binding, no full queue read, a viewer refusal, one independent
+approval and the unavailable pending-only link after the decision.
+The installed candidate also passed restricted PostgreSQL signed
+Chromium checks. The guide and roster links opened the exact request
+without reading the full queue or making a write. A separate approver
+cancelled once and recorded one vote. A viewer was refused. Restart
+preserved the approved receipt and its signed audit entry. The approved
+key action still opened its own confirmation, which was cancelled
+without issuing a key. The disposable fixture was removed.
+
+Both full PostgreSQL suites then passed 5,847 tests with 63 skips per
+posture. Ruff and controller checks passed. The refreshed local preview
+serves the new controller and kept the original SQLite records,
+settings, six agents, four waiting approvals and eight Audit files.
+Both health endpoints, the sample connection guide and the full queue
+returned HTTP 200. Opening an exact existing key approval avoids
+loading the rest of the queue. This pass did not time that journey.
+
+For SS-12, the 211-request driver has an isolated `combined_once` overlay.
+Eight socket-blocked tests passed with the archived Workload, a mock
+transport and 200 simulated page connections. The tests exercised one
+release in the original order, late role refusal and cancellation before
+any send, peer draining after one failure, and the existing busy retry
+without letting it count as the original. Simulated connections supplied
+no header-write evidence. The real benchmark and preview are unchanged.
+Native connection ownership, cold workflow connects, the original
+200 ms gate and receipt persistence still need a fresh isolated run.
+Two fresh matched launch sources are sealed. The control preserves the
+original harness and the second adds only the dispatch overlay and its
+helpers. File parity and syntax passed. Neither arm has run.
+
+For SS-05 and SS-10, the Factory read guard is now a separate dormant
+draft (`36cd9e1`). It excludes a tagged reservation from public
+enrollment projections and refuses generic recovery before it can
+write or audit an activation. It does not add a Factory writer or
+change raw enrollment storage. Ruff and whitespace checks passed.
+Its 12 regression cases, installed restart and rollback compatibility
+remain unverified.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
