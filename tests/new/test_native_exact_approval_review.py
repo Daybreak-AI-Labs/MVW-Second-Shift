@@ -84,6 +84,7 @@ def test_exact_view_uses_the_same_card_and_no_pending_list(installation, monkeyp
     client = installation("approver")
     legacy = client.get(f"/approvals#approval-{wanted}")
     assert legacy.status_code == 200
+    assert legacy.headers["Referrer-Policy"] == "same-origin"
     assert 'id="ap-count">2 waiting' in legacy.text
     assert "1 more you cannot open" in legacy.text
     assert f'id="approval-{first}"' in legacy.text
@@ -102,6 +103,7 @@ def test_exact_view_uses_the_same_card_and_no_pending_list(installation, monkeyp
         result = exact(client, wanted)
     assert result.status_code == 200, result.text
     assert result.headers["Cache-Control"] == "private, no-store"
+    assert result.headers["Referrer-Policy"] == "no-referrer"
     assert seen == [wanted]
     assert article(result, wanted) == expected
     assert f'id="approval-{first}"' not in result.text

@@ -2343,7 +2343,9 @@ def _exact_approval_review(request: Request) -> HTMLResponse:
                 context.update(_approval_queue_context(approvals, request, world=world))
     return templates.TemplateResponse(
         request, "approvals.html", context, status_code=200 if approvals else 404,
-        headers={"Cache-Control": "private, no-store"},
+        # The bookmark contains an exact request ID. Keep it out of subrequest
+        # referrers. Native approval decisions use a same-origin fetch.
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
