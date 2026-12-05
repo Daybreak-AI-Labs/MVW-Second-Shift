@@ -1456,39 +1456,40 @@ def _decider_name(principal) -> str:
     return humanize_principal(principal).name
 
 
-def _approval_decision_response(world, event, audit_delivered: bool, *, report_state_read: bool = False) -> Response:
-    """Make pending-vs-effective state explicit at the HTTP boundary."""
+def _approval_decision_response(world, event, audit_delivered: bool) -> Response:
+    """Keep the durable receipt independent of the availability of current progress."""
     try:
-        state = world.approval_state(event.approval_id) or {}
+        state = world.approval_state(event.approval_id)
     # The decision/outbox transaction has already committed. A diagnostic read
     # failure must not turn that into a misleading 500/retry; fall back to the
     # conservative state derivable from the delivery result.
     # failure-policy: fail_soft_with_audit
     except Exception:
-        log.error(
-            "approval state read failed after accepted decision (event_id=%s)",
-            event.event_id,
-            exc_info=not report_state_read,
-        )
-        state = {}
+        # Storage exceptions can carry private values. The accepted vote and
+        # audit receipt still identify the decision on the authorized surface.
+        log.error("approval state read failed after accepted decision")
+        state = None
     fallback_status = (
-        event.final_status if audit_delivered and event.final_status is not None else "pending"
+        event.final_status if audit_delivered and event.final_status in ("approved", "denied") else "pending"
     )
-    approval_status = str(state.get("status") or fallback_status)
+    state = state if isinstance(state, dict) else {}
+    observed_status = state.get("status")
+    status_known = observed_status in ("pending", "approved", "denied")
+    approval_status = observed_status if status_known else fallback_status
+    count, required = state.get("approved_count"), state.get("approvals_required")
+    tally_known = status_known and type(count) is int and count >= 0 and type(required) is int and required > 0
     common_headers = {
         "X-Second-Shift-Decision-Id": event.event_id,
         "X-Second-Shift-Approval-Audit": ("delivered" if audit_delivered else "pending"),
         "X-Second-Shift-Approval-State": approval_status,
+        "X-Second-Shift-Approval-State-Read": "current" if tally_known else "unavailable",
         "X-Second-Shift-Decided-By": (
             _decider_name(event.decided_by).encode("ascii", "backslashreplace").decode("ascii")
         ),
     }
-    current_state = bool(state.get("status")) and {"approved_count", "approvals_required"} <= state.keys()
-    if report_state_read:
-        common_headers["X-Second-Shift-Approval-State-Read"] = "current" if current_state else "unavailable"
-    if current_state or not report_state_read:
-        common_headers["X-Second-Shift-Approval-Count"] = str(state.get("approved_count", 0))
-        common_headers["X-Second-Shift-Approval-Required"] = str(state.get("approvals_required", 1))
+    if tally_known:
+        common_headers["X-Second-Shift-Approval-Count"] = str(count)
+        common_headers["X-Second-Shift-Approval-Required"] = str(required)
     if audit_delivered and approval_status != "pending" and _held_for_undo(world, event.approval_id):
         from maverick.safety.consent import approval_undo_grace_seconds
 
@@ -1554,7 +1555,7 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
     event = _record_vote_or_raise(world, approval_id, status, who, reviewed_card=vote_guard,
                                   rejection_reason=reason, **effect_options)
     delivered = _audit_approval_decision(world, event, **effect_options)
-    return _approval_decision_response(world, event, delivered, report_state_read=reviewed_approval)
+    return _approval_decision_response(world, event, delivered)
 
 
 @router.post(

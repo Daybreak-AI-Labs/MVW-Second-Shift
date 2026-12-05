@@ -270,7 +270,7 @@ def _decision_response(request: Request, world, approval: Approval, command: Dec
         require_approval_authority(request, action="approval.approve" if approving else "approval.deny",
                                    resource=str(approval_id))
         delivered = event.delivered_at is not None or _audit_approval_decision(world, event)
-        return _approval_decision_response(world, event, delivered, report_state_read=approving)
+        return _approval_decision_response(world, event, delivered)
 
     receipt = read_receipt()
     if receipt is not None:
