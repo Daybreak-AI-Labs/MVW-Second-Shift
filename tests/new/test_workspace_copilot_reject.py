@@ -298,17 +298,36 @@ def test_card_expiring_during_native_vote_leaves_no_receipt(person, monkeypatch)
 
 
 @pytest.mark.parametrize("show", [True, False])
-def test_rejection_summary_uses_only_policy_permitted_redacted_card_detail(person, tmp_path, show):
+def test_rejection_summary_uses_only_policy_permitted_redacted_card_detail(person, tmp_path, monkeypatch, show):
+    from maverick_dashboard import workspace_copilot_approvals
+
     signin_kit.configure(tmp_path, f"[external_agents]\nshow_request_detail = {str(show).lower()}\n")
     example_key = "sk-ant-" + "a" * 40
     parked = _park(detail=f"Send the sample contract for invoice 5082 using {example_key}")
+    revision = "5082" + "a" * 60
+    digest = workspace_copilot_approvals.digest
+
+    def digest_with_overlapping_digits(value):
+        if isinstance(value, dict) and value.get("kind") == "workspace-copilot-rejection-v1":
+            return revision
+        return digest(value)
+
+    monkeypatch.setattr(workspace_copilot_approvals, "digest", digest_with_overlapping_digits)
     response = _lookup(person("approver"), parked["approval_id"])
     assert response.status_code == 200, response.text
-    summary = response.json()["rejection"]["summary"]
+    display = response.json()
+    rejection = display["rejection"]
+    assert set(rejection) == {"review_revision", "summary"}
+    assert rejection["review_revision"] == revision
     assert example_key not in response.text
-    assert ("The agent says: Send the sample contract for invoice 5082" in summary) is show
+    assert ("The agent says: Send the sample contract for invoice 5082" in rejection["summary"]) is show
     if not show:
-        assert "5082" not in response.text
+        # Opaque SHA-256 revisions can coincidentally contain invoice digits.
+        # Check their format and exclude only those two fields from the content check.
+        for control in ("rejection", "approval"):
+            if control in display:
+                assert re.fullmatch(r"[a-f0-9]{64}", display[control].pop("review_revision"))
+        assert "5082" not in json.dumps(display)
 
 def _other_kind(kind, monkeypatch):
     world = _world()
