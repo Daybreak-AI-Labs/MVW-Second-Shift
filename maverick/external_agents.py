@@ -43,9 +43,12 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .constant_time import text_equals
+
+if TYPE_CHECKING:
+    from .agent_trust import TrustDecision
 
 log = logging.getLogger("maverick.external_agents")
 
@@ -1711,6 +1714,34 @@ def _meter_spend(meta: dict, gid: int, *, cost: float, idem: str,
     return over_budget
 
 
+def _live_run_authority(agent_id: str) -> tuple[TrustDecision, dict[str, Any] | None]:
+    """Read current trust and enrollment, never the gateway's credential-time view."""
+    from .agent_trust import (
+        AgentTrustError,
+        TrustDecision,
+        decide_inbound,
+        managed_path,
+        registry_from_managed_record,
+    )
+    from .record_documents import read_texts, using_postgres
+
+    if not using_postgres():
+        decision = decide_inbound(agent_id, enforced=True)
+        return decision, _load_sidecar().get(agent_id) if decision.allowed else None
+
+    try:
+        # Read both workspace records in one statement, so admission sees a
+        # single fresh snapshot without two separate checkouts.
+        trust_text, sidecar_text = read_texts(managed_path(), registry_path())
+        registry = registry_from_managed_record(trust_text)
+        decision = decide_inbound(agent_id, enforced=True, registry=registry)
+        meta = _decode_sidecar(sidecar_text, strict=False).get(agent_id) if decision.allowed else None
+    except (AgentTrustError, OSError, ValueError) as exc:
+        log.warning("external_agents: live run authority could not be read (%s)", type(exc).__name__)
+        return TrustDecision(False, "The current outside agent controls could not be read.", "authority_unavailable"), None
+    return decision, meta
+
+
 def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_factory=None,
               halt_world_factory=None) -> dict:
     """Open a LIVE external run on the Operating Record.
@@ -1723,14 +1754,13 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
         raise ExternalAgentsError("external agents plane is disabled")
     if _emergency_stop_on(halt_world_factory):
         raise ExternalAgentsError("denied: the emergency stop is on; nothing is allowed until an administrator lifts it")
-    from .agent_trust import decide_inbound, record_denied
-    decision = decide_inbound(agent_id, enforced=True)
+    from .agent_trust import record_denied
+
+    decision, meta = _live_run_authority(agent_id)
     if not decision.allowed:
         record_denied(agent_id, decision, direction="inbound",
                       correlation_id="start_run")
         raise ExternalAgentsError(f"denied: {decision.reason}")
-    sidecar = _load_sidecar()
-    meta = sidecar.get(agent_id)
     if meta is None:
         raise ExternalAgentsError(
             f"agent {agent_id!r} has a trust entry but no enrollment")
@@ -1781,11 +1811,9 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
         return {"continue": False, "reason": "external agents plane disabled"}
     if _emergency_stop_on(halt_world_factory):
         return {"continue": False, "reason": "the emergency stop is on; nothing is allowed until an administrator lifts it"}
-    from .agent_trust import decide_inbound
-    decision = decide_inbound(agent_id, enforced=True)
+    decision, meta = _live_run_authority(agent_id)
     if not decision.allowed:
         return {"continue": False, "reason": decision.reason}
-    meta = _load_sidecar().get(agent_id)
     if meta is None or meta.get("contained"):
         return {"continue": False,
                 "reason": "agent is contained or unenrolled"}
