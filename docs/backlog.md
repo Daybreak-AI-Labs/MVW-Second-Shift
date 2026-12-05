@@ -4635,6 +4635,61 @@ in-place reservation change on an active enrollment would require a
 writer-qualified authority check. No new Heartbeat lock was added.
 The sample preview did not change.
 
+## Ninety-ninth local verification pass
+
+For SS-05 and SS-10, the dormant `0d50567` candidate on
+`codex/factory-live-enrollment-reuse-cutoff` adds a private read-only
+World check for exact-identity live work. The future reservation writer
+can use it to refuse reusing an ID with an active run or a blocked
+prepared Start. A missing or old heartbeat does not prove retirement.
+An unresolved exact prepared origin still blocks if its receipt cannot
+be read. A finish receipt or expiry event takes priority over an active
+status. Unrelated owners, origins and workspaces do not block.
+
+Both backends use a single existence query that returns only a boolean,
+without opening the receipt body or altering records. SQLite verifies
+the caller's workspace matches the open store, and PostgreSQL uses the
+exact tenant predicate. Invalid identity and read failures do not return
+clearance. Local SQLite query planning used an existing exact owner
+index. No migration, new route, Copilot command or enrollment write was
+added. Both SQLite postures passed 124 focused tests with 62 skips,
+including seven new cutoff cases in each posture. Ruff and whitespace
+checks passed.
+
+With disposable PostgreSQL 16 available, the cutoff module passed all
+15 tests in each posture without skips. Each run included seven SQLite
+cases, seven PostgreSQL cases with RLS off to check the explicit tenant
+filter, and one PostgreSQL case using the restricted login and forced
+RLS with an eight-connection pool. Read failures raised instead of
+clearing the identity, and a healthy retry found the same saved work.
+The read-only checks left the fixture rows unchanged. This was not a
+load, lease-count or write-transaction test.
+
+Three cold processes using the same offline-installed wheel saw the
+same exact synthetic goal persist, first prepared, then active.
+Each cutoff call ran with SQLite writes denied, and the DB and WAL bytes
+were unchanged by the query. An unrelated active goal was identified
+only when queried by its own ID. A completed goal with an active status
+still did not block. The fixture performed activation through World
+storage alone, not through native release or signed Start. There is no
+manual browser or Copilot path for the private cutoff. The installed
+fixture was removed.
+
+This query does not authorize a release. A future writer still needs
+exact approved-version and raw enrollment checks, plus a final admission
+rule for an older Start preparing outside the activation fence. A false
+result does not settle pending charge or audit delivery. The Factory
+writer, live completion, no-key export and rollback remain open. The
+sample preview did not change.
+
+Native no-key export is a single administrator POST with no download GET.
+Its next guard must refuse an unfinished Factory release before building
+or auditing the package, while preserving exports of eligible older
+versions and completed releases without a current enrollment. A fast
+path for an exact completed envelope is a design option only if the
+future writer cannot write that envelope before activation. This pass
+made no export changes.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
