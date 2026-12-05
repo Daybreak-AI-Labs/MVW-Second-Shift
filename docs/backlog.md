@@ -4690,6 +4690,61 @@ path for an exact completed envelope is a design option only if the
 future writer cannot write that envelope before activation. This pass
 made no export changes.
 
+## One hundredth local verification pass
+
+For SS-05 and SS-10, the dormant `a483774` candidate on
+`codex/factory-reservation-no-key-export-guard` checks the native
+administrator no-key download before building a package or recording
+an export event. An exact completed release uses one Factory read and
+no trust or roster reads. For an ambiguous released version, the
+existing local fence protects a fresh read of the exact version and its
+raw enrollment authority. A known reservation on either record gives a
+private 409, and unreadable authority gives a private 503. An eligible
+unmarked older version can still be exported without an enrollment or
+access key. The mint and Foundry push paths were not given a new guard.
+
+The no-roster path depends on the future writer never publishing the
+exact approved, finalized enrollment envelope before activation is
+durable. This pass does not add that writer or verify a mixed-version
+rollout or rollback build. Its fence linearizes an ambiguous export's
+eligibility check, not the delivery of an already eligible archive.
+
+The selected SQLite suite passed 162 tests in each posture, with nine
+skips and five deselections. The 26 new signed-request cases included
+split marks, duplicate and unreadable authority, a healthy retry, exact
+version recheck after the fence, role and input refusals, an eligible
+legacy package and the completed release's no-roster path. The selected
+compatibility tests also covered Factory, the export templates and the
+existing enrollment guards. Ruff and whitespace checks passed.
+
+All 26 cases also passed in each posture on restricted PostgreSQL 16
+with forced RLS and size-eight pools. The completed release took one
+physical Factory SELECT and checkout. The ambiguous path took one
+Factory SELECT before and one inside the fence, then one joined raw
+authority SELECT inside it. No checkout was held at fence entry and the
+reads never held two at once. The exact and neighboring stored records
+did not change. This fixture used stands-ins for package build and
+export audit and did not measure latency.
+
+Three clean starts of the installed SQLite wheel passed the health
+probes. A signed administrator downloaded the finalized package in
+Chromium. A released older version still downloaded through the native
+API, while a retired version and a signed viewer were refused. The
+held release produced the same private refusal and no package or audit
+across restart. Restoring the synthetic authority allowed an exact
+retry to download the unchanged version. ZIP entries, definition bytes,
+archive digest and all six signed request and completion events verified.
+No key was issued and no package was run. Copilot has no download
+action. The scratch service was removed and the shared preview did not
+change.
+
+The same deterministic ZIP is currently compressed once for its
+metadata and again for its response bytes. A separate performance
+candidate can compress once after the existing requested-audit check,
+then hash and return those same bytes. Preserve archive parity, failure
+ordering and credential issuance. This pass made no ZIP performance
+claim. Factory writing, live completion and rollback remain open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
