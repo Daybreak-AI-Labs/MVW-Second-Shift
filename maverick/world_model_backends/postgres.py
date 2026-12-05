@@ -2036,7 +2036,9 @@ class PostgresWorldModel:
     def _create_live_external_goal(self, title: str, description: str, *,
                                    agent_id: str, domain: str) -> int:
         """Insert a new live run for an agent already authorized by the gateway."""
-        with self._tx() as cur:
+        # New fields are sealed and no existing text is opened, so the
+        # migration marker for legacy reads is not needed here.
+        with self._tx(observe_encryption_posture=False) as cur:
             now = time.time()
             cur.execute(
                 "INSERT INTO goals(title, description, status, created_at, updated_at, "
