@@ -3079,6 +3079,46 @@ closing the other. Five fake cases also passed for the adapter that assigns
 not a speed measurement. The real 200-connection fixture, observation
 overhead, and saved-receipt checks remain open.
 
+## Sixty-sixth local verification pass
+
+For SS-12, the local mixed-load preflight brought up four native workers
+on the frozen runtime under comparison (`65f7def`). It used a separate
+restricted PostgreSQL fixture with enforced row-level security, genuine
+signed operator and auditor sessions, and a sealed 10,000-row Audit day.
+It verified ten enrolled agents and 26 current bound approvals. It also
+checked role denials, the exact ordered Audit rows and links, and the
+expected warning for a deliberately unreadable day. The unreadable day
+initially blocked strict key issuance. It was moved into its own read
+check in the disposable fixture. No app checks were relaxed.
+
+The first full-size readiness attempt rejected a signed page read when
+the HTTP client tried to open a replacement for a warmed connection. A
+reconnected page does not prove that the original worker served it. This
+was the preflight that releases signed pages in groups of 16, not a timed
+run. A separate immediate release verified all 200 original connections
+before sending the reads, with exactly 50 owned by each native worker.
+The unchanged three-second HTTP read deadline expired after six Approvals
+and six Outside agents responses passed full validation. The remaining
+checks were canceled by the driver and do not count as 188 failed pages.
+This did not qualify the 200-page workload or produce a p95 comparison.
+
+With only the read deadline relaxed to 15 seconds, all 200 full signed
+responses passed the exact content checks on their original client sockets.
+That included 56 Home, 56 Outside agents, 56 Approvals, and 32 Audit pages,
+with no reconnect detected. The final snapshot did not prove at least one
+original TCP pair was still established after the whole cohort had finished.
+This does not establish when it closed or invalidate its earlier body
+check, but it does not pass the required end-of-run ownership gate. Keep
+the original three-second result separate. Next check native ownership
+at each response's completion and bound the cost of that observation
+before a timed comparison. No live agent or Teams workload ran.
+
+The draft receipt validator passed six fake cases for exact run IDs,
+one successful finish and spend charge per synthetic run, and one bound
+Teams decision. It does not yet read actual workflow or Teams evidence.
+All disposable app processes, database resources, and private inputs were
+removed, and the local preview stayed ready on the previous verified build.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
