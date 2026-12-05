@@ -1092,3 +1092,79 @@ runs completed every workflow and request without errors.
 The mixed-burst p95 moved in opposite directions across the two pairs, along
 with the busiest worker's share and page queue time. The 5.19-second hosted
 comparison still needs the separate application and database resource limits.
+
+### Exact approval reads and encryption posture
+
+PostgreSQL exact approval reads previously checked the workspace's encryption
+migration marker in a separate statement. The exact read now gets the approval
+and any unknown marker in the same statement and the same snapshot. A missing
+or foreign approval still returns the caller's workspace marker. A missing
+marker is checked on the next read. A known positive marker continues to apply
+before any approval field is decrypted.
+
+The disposable PostgreSQL fixture alternated the old and combined reads on
+one leased connection. The workspace used forced row security and an encrypted
+approval. Each comparison used 128 adjacent pairs, with alternating order.
+
+| Database transport | Separate statements median | Combined statement median | Median paired time saved | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Direct loopback | 2.26 ms | 1.96 ms | 0.29 ms | 94 / 128 |
+| Loopback with 1.5 ms added per direction | 22.47 ms | 17.87 ms | 4.39 ms | 119 / 128 |
+
+A separate trial that pipelined the old statements added 0.20 ms to the median
+paired read on direct loopback and 2.41 ms on the delayed connection. The
+combined exact read uses the ordinary transaction. The regression test covers
+an independently committed marker, an absent or foreign approval, a late
+negative observation and reads inside an existing transaction.
+[Exact approval regression tests](../tests/new/test_approvals_queue.py).
+
+In a matched native four-worker run, each signed Teams decision made six
+exact approval reads. Median total time for those reads fell from 23.46 to
+20.21 ms. The trace counted six waits for the separate marker statement in
+the baseline and zero with the combined statement. The signed vote and the
+channel Activity entry each retained its own audit sync. Each of those syncs
+finished within 7 ms in both runs.
+
+| Serial operation | Baseline p95 | Updated p95 | Baseline calls under 200 ms | Updated calls under 200 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 92.72 ms | 45.22 ms | 24 / 24 | 24 / 24 |
+| Outside agents | 62.93 ms | 36.57 ms | 24 / 24 | 24 / 24 |
+| Approvals | 71.71 ms | 39.66 ms | 24 / 24 | 24 / 24 |
+| Screen | 58.27 ms | 42.93 ms | 24 / 24 | 24 / 24 |
+| Report run | 132.26 ms | 111.15 ms | 24 / 24 | 24 / 24 |
+| Teams decision | 219.84 ms | 115.20 ms | 21 / 24 | 24 / 24 |
+
+All 288 calls succeeded. The updated run's slowest call took 165 ms. Both
+runs shared the Cloud CPU quota with PostgreSQL and the load driver.
+Unrelated operations also ran faster on the shared host. The interleaved
+test measures the effect of the query itself.
+
+The mixed 500-arrival pair used the same shared listener and 25 live-agent
+workflows per run. The busiest worker took 249 pages on the baseline and
+280 on the updated build. All pages, agent workflows and Teams decisions
+succeeded in both runs.
+
+| 500 arrivals | Home p95 | Outside agents p95 | Approvals p95 | Queue p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 9.11 s | 8.88 s | 9.03 s | 8.56 s | 71 / 500 |
+| Combined approval read | 9.23 s | 9.19 s | 9.20 s | 8.79 s | 74 / 500 |
+
+The 500-arrival tail remains dominated by page admission and uneven worker
+load. The comparison against the hosted 5.19-second result remains open under
+the separate application and database resource budgets.
+
+The updated 100-arrival run finished all 100 pages under two seconds with
+zero errors. Its slowest page p95 was 1.27 seconds. With 500 people and 100
+agents active for two minutes, all 2,000 pages finished within one second.
+The slowest page p95 was 88.47 ms. All 400 screens, 400 run reports and ten
+Teams decisions succeeded. The arrival and steady checks shared the Cloud
+CPU quota.
+
+A separate 500-arrival trace recorded when each page entered the queue,
+acquired a display slot, and released it. After the final page entered the
+queue, a worker had all four slots occupied and pages waiting while a peer
+had spare slots and an empty queue for 11.40 of the remaining 13.37 seconds.
+Those peers had 70.06 slot-seconds of spare capacity in that interval. Peak
+admission reached 16 pages. The slowest page p95 was 13.02 seconds in this
+run and all requests succeeded. The trace identifies when the busiest
+worker could have used capacity from its peers.

@@ -882,6 +882,51 @@ release run with independent resource limits.
 [Channel decision](../maverick_dashboard/approval_decisions.py#L398) ·
 [Encryption posture check](../maverick/world_model_backends/postgres.py#L1622).
 
+## Twenty-third local verification pass
+
+For SS-12, the PostgreSQL exact approval read now returns the scoped approval
+and its workspace's unknown encryption migration marker in one statement.
+A missing or foreign approval still returns the workspace marker. A later
+negative observation cannot erase a known positive marker. Pooled, unpooled
+and nested reads preserve the correct encryption policy, including when an
+independent connection commits the marker between reads.
+[Approval regression tests](../tests/new/test_approvals_queue.py).
+
+Alternating 128 pairs on the same connection saved a median of 0.29 ms per
+read on loopback and 4.39 ms with 1.5 ms of added delay per direction. In a
+matched native run, cumulative exact read time per Teams decision fell from
+23.46 to 20.21 ms. Teams client p95 moved from 220 to 115 ms and all 144
+updated serial requests finished under 200 ms. All baseline and updated
+requests succeeded. The original signed approval and the Teams Activity
+entry each retained its own audit sync.
+[Serial and database measurements](mvw-performance.md#exact-approval-reads-and-encryption-posture).
+
+The updated 100-arrival run completed every page under two seconds. Under
+steady load with 500 people and 100 agents, all 2,000 pages finished within
+one second and every page and Teams request succeeded. In the mixed 500-arrival
+run, the slowest page p95 moved from 9.11 to 9.23 seconds. The busiest worker
+accepted 280 of the 500 pages, up from 249 in the baseline. Both mixed runs
+completed every page, agent workflow and Teams decision. The hosted comparison
+still needs a release run with separate application and database resource
+limits.
+
+In a separate 500-arrival trace, busy workers still had pages queued while
+peers had free display slots for 11.40 of the 13.37 seconds after the final
+page entered the queue. The slowest page p95 reached 13.02 seconds. Test
+sharing unused capacity without increasing the 16-slot replica limit.
+[Browser burst and display-slot measurements](mvw-performance.md#exact-approval-reads-and-encryption-posture).
+
+Signed Chromium checked exact native and Copilot approval views using
+encrypted records and a PostgreSQL login subject to forced row security.
+It exercised viewer, private requester, administrator, approver and other
+workspace access, and the browser Origin check. After restarting the native
+workers, exact state and the signed outcome persisted, replay returned the
+same decision and the other workspace's approval stayed pending. A clean
+stock CLI startup returned 200 on both health probes over IPv4 and IPv6.
+
+Both full PostgreSQL suites passed 4,999 tests and skipped 63. Ruff and the
+diff check passed.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

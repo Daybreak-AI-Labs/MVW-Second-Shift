@@ -550,7 +550,7 @@ the request reaches the agent operation. Both connection kits honor that
 hint and bound retries. Each worker admits
 up to eight bodyless recorder polls and 40 other recorder requests. Per-key
 recorder quotas apply across the replica. Each worker queues Home,
-Outside agents and Approvals requests before more than eight begin processing.
+Outside agents and Approvals requests before more than four begin processing.
 
 The round 4 load driver scheduled 2,000 synthetic recorders for one hour.
 Each asked for instructions every five seconds and sent one synthetic

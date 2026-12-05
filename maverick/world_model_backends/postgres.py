@@ -1500,7 +1500,8 @@ class PostgresWorldModel:
         )
 
     @contextmanager
-    def _tx(self, *, snapshot: bool = False, pipeline: bool = False) -> Iterator:
+    def _tx(self, *, snapshot: bool = False, pipeline: bool = False,
+            observe_encryption_posture: bool = True) -> Iterator:
         """Cursor scope that commits on success and ROLLS BACK on error.
 
         Critical for autocommit=False: a single failed statement aborts
@@ -1523,6 +1524,7 @@ class PostgresWorldModel:
 
         Fixed reads can pipeline the scope bind and query. PostgreSQL applies
         the local settings before executing subsequent statements in order.
+        The exact approval read can supply the migration marker in its query.
         """
         if getattr(self._tx_depth, "value", 0):
             yield from self._nested_tx()
@@ -1542,7 +1544,8 @@ class PostgresWorldModel:
                         if snapshot:
                             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                         self._set_tenant_guc(cur)
-                        self._note_encryption_posture(cur)
+                        if observe_encryption_posture:
+                            self._note_encryption_posture(cur)
                         self._tx_depth.value, self._tx_depth.conn = 1, conn
                         self._tx_depth.scope = (_active_tenant(), _active_workspace())
                         try:
@@ -1562,7 +1565,8 @@ class PostgresWorldModel:
                     if snapshot:
                         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     self._set_tenant_guc(cur)
-                    self._note_encryption_posture(cur)
+                    if observe_encryption_posture:
+                        self._note_encryption_posture(cur)
                     self._tx_depth.value, self._tx_depth.conn = 1, self.conn
                     self._tx_depth.scope = (_active_tenant(), _active_workspace())
                     try:
@@ -1619,18 +1623,34 @@ class PostgresWorldModel:
         finally:
             cur.close()
 
-    def _note_encryption_posture(self, cur) -> None:
+    def _encryption_posture_key(self) -> tuple[str, str | None] | None:
         if not getattr(self, "_posture_ready", False):
+            return None
+        return self._posture_identity, _active_tenant()
+
+    @staticmethod
+    def _remember_encryption_posture(key: tuple[str, str | None], migrated: bool) -> None:
+        from ..world_model import _POSTGRES_STORE_POSTURES
+
+        if migrated:
+            _POSTGRES_STORE_POSTURES[key] = True
+        else:
+            # A concurrent reader may have seen the marker in a newer snapshot.
+            # A missing marker is checked again and cannot erase that knowledge.
+            _POSTGRES_STORE_POSTURES.setdefault(key, False)
+
+    def _note_encryption_posture(self, cur) -> None:
+        key = self._encryption_posture_key()
+        if key is None:
             return
         from ..encryption_migrate import postgres_migration_scope
         from ..world_model import _POSTGRES_STORE_POSTURES
 
-        tenant = _active_tenant()
-        if _POSTGRES_STORE_POSTURES.get((self._posture_identity, tenant)):
+        if _POSTGRES_STORE_POSTURES.get(key):
             return  # The marker is never removed, so a rebound tenant stays rebound.
         cur.execute("SELECT 1 FROM encryption_migrations WHERE scope=%s",
-                    (postgres_migration_scope(tenant),))
-        _POSTGRES_STORE_POSTURES[(self._posture_identity, tenant)] = cur.fetchone() is not None
+                    (postgres_migration_scope(key[1]),))
+        self._remember_encryption_posture(key, cur.fetchone() is not None)
 
     def _set_tenant_guc(self, cur) -> None:
         """Under RLS, bind this transaction to the active tenant.
@@ -2585,19 +2605,44 @@ class PostgresWorldModel:
         WorldModel._emit_approval_event(self, event, approval_id, payload)
 
     def get_approval(self, approval_id: int, *, strict_tenant: bool = False):
+        from ..encryption_migrate import postgres_migration_scope
+        from ..world_model import _POSTGRES_STORE_POSTURES
+
         if strict_tenant:
             tenant = _active_tenant()
             frag, params = ("tenant_id = %s", [tenant]) if tenant is not None else ("tenant_id IS NULL", [])
         else:
             frag, params = _tenant_scope()
-        sql = f"SELECT {_APPROVAL_READ_COLUMNS} FROM approvals WHERE id = %s"
+        predicate = "id = %s"
         p: list = [approval_id]
         if frag:
-            sql += " AND " + frag
+            predicate += " AND " + frag
             p += params
-        with self._tx() as cur:
+
+        nested = getattr(getattr(self, "_tx_depth", None), "value", 0)
+        posture = None if nested else self._encryption_posture_key()
+        read_marker = posture is not None and not _POSTGRES_STORE_POSTURES.get(posture)
+        if read_marker:
+            # The anchor keeps the marker visible when the exact approval is
+            # absent or belongs to a different workspace.
+            sql = (
+                "SELECT EXISTS(SELECT 1 FROM encryption_migrations WHERE scope = %s), "
+                f"{_APPROVAL_READ_COLUMNS} FROM (VALUES (1)) AS anchor(present) "
+                f"LEFT JOIN approvals ON {predicate}"
+            )
+            p.insert(0, postgres_migration_scope(posture[1]))
+        else:
+            sql = f"SELECT {_APPROVAL_READ_COLUMNS} FROM approvals WHERE {predicate}"
+
+        transaction = self._tx(observe_encryption_posture=False) if posture is not None else self._tx()
+        with transaction as cur:
             cur.execute(sql, tuple(p))
             row = cur.fetchone()
+        if read_marker:
+            if row is None:
+                raise RuntimeError("The approval encryption migration status could not be read.")
+            self._remember_encryption_posture(posture, row[0])
+            row = row[1:] if row[1] is not None else None
         return self._decode_approval_rows((row,))[0] if row is not None else None
 
     def pending_unattached_approvals(self, owner: str, *, limit: int, since: float) -> tuple[list, bool]:

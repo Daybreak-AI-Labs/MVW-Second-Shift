@@ -92,7 +92,7 @@ def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, l
     from contextlib import nullcontext
     from dataclasses import astuple
     from hashlib import sha256
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
 
     from maverick import crypto_at_rest
     from maverick.approval_cards import encode_approval_detail
@@ -117,7 +117,8 @@ def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, l
 
     world = object.__new__(postgres.PostgresWorldModel)
     cursor = Mock()
-    monkeypatch.setattr(world, "_tx", lambda: nullcontext(cursor))
+    transaction = Mock(return_value=nullcontext(cursor))
+    monkeypatch.setattr(world, "_tx", transaction)
     policy = Mock(wraps=crypto_at_rest.at_rest_enabled)
     load = Mock(wraps=crypto_at_rest._load_existing_key)
     monkeypatch.setattr(crypto_at_rest, "at_rest_enabled", policy)
@@ -145,6 +146,93 @@ def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, l
         with pytest.raises(ChannelApprovalRefused) as refused:
             check_review({**review, "binding": "0" * 64})
         assert refused.value.reason == "stale_card"
+    else:
+        assert transaction.call_args_list == [call(), call()]
+
+
+@pytest.mark.parametrize("pool_size", ["0", "1"], ids=["unpooled", "one-connection-pool"])
+def test_postgres_exact_approval_observes_late_migration_with_its_scoped_read(
+    records_in_postgres, monkeypatch, pool_size,
+):
+    from hashlib import sha256
+
+    import psycopg
+
+    from maverick import paths, world_model
+    from maverick.encryption_migrate import postgres_migration_scope
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "0")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    monkeypatch.setenv("MAVERICK_PG_POOL_SIZE", pool_size)
+    monkeypatch.setenv("MAVERICK_PG_RLS", "0")
+    monkeypatch.setattr(world_model, "_POSTGRES_STORE_POSTURES", {})
+    monkeypatch.setattr(world_model, "_MIGRATED_STORES", set())
+    monkeypatch.setattr(world_model, "_LEGACY_STORES", set())
+
+    with PostgresWorldModel(dsn=records_in_postgres) as world:
+        other = paths.set_tenant("exact-approval-other")
+        try:
+            foreign = world.create_approval("Other workspace action", detail="Other workspace detail")
+        finally:
+            paths.reset_tenant(other)
+
+        tenant = paths.set_tenant("exact-approval-main")
+        try:
+            approval_id = world.create_approval("Encrypted action", scope="Encrypted target", detail="Encrypted detail")
+            sql_tenant = paths.current_tenant_strict()
+            with psycopg.connect(records_in_postgres) as independent:
+                sealed, = independent.execute(
+                    "SELECT action FROM approvals WHERE id = %s AND tenant_id = %s",
+                    (approval_id, sql_tenant),
+                ).fetchone()
+                assert sealed != "Encrypted action"
+                independent.execute(
+                    "UPDATE approvals SET detail = %s WHERE id = %s AND tenant_id = %s",
+                    ("Synthetic pre-migration detail", approval_id, sql_tenant),
+                )
+
+            notes = []
+            original_note = world._note_encryption_posture
+
+            def note(cursor):
+                notes.append(1)
+                original_note(cursor)
+
+            monkeypatch.setattr(world, "_note_encryption_posture", note)
+            old = world.get_approval(approval_id, strict_tenant=True)
+            assert (old.action, old.scope, old.detail) == (
+                "Encrypted action", "Encrypted target", "Synthetic pre-migration detail",
+            )
+            assert world.get_approval(max(approval_id, foreign) + 1, strict_tenant=True) is None
+            assert not world_model.auto_strict_at_rest()
+            assert notes == []
+
+            with psycopg.connect(records_in_postgres) as independent:
+                independent.execute(
+                    "INSERT INTO encryption_migrations (scope, tenant_id, migrated_at) VALUES (%s, %s, %s)",
+                    (postgres_migration_scope(sql_tenant), sql_tenant, time.time()),
+                )
+
+            assert world.get_approval(foreign, strict_tenant=True) is None
+            assert world_model.auto_strict_at_rest()
+            # A pre-migration read may publish its result after a newer read.
+            posture = world._encryption_posture_key()
+            assert posture is not None
+            world._remember_encryption_posture(posture, False)
+            current = world.get_approval(approval_id, strict_tenant=True)
+            assert (current.action, current.scope, current.detail) == (
+                old.action, old.scope, world_model._UNSEALED_WITHHELD,
+            )
+            assert notes == []
+            with world._tx():
+                assert world.get_approval(approval_id, strict_tenant=True) == current
+                assert notes == [1]
+        finally:
+            paths.reset_tenant(tenant)
 
 
 def test_postgres_approval_state_reads_one_scoped_snapshot(request, monkeypatch):
