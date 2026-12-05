@@ -24,6 +24,19 @@ sends an alert; those keep their own schedule and buttons. Nothing is cached
 between requests. If one source cannot be read, its section shows one line
 saying so, the rest still show, and Home does not say "all clear".
 
+## Review a request
+
+Open the exact request on **Approvals** and choose **Approve** or **Reject**.
+Check the request number and what the action applies to before confirming.
+High-risk and critical approvals still have their additional acknowledgement
+steps. Cancel to leave the request unchanged.
+
+If your vote was recorded but the current count cannot be read, reopen
+Approvals to check the latest status. A saved vote is not proof that the
+request has enough approvals. A vote still waiting for audit delivery does
+not take effect yet. If the page could not confirm a save, check the current
+request before deciding again.
+
 ## Audit trail
 
 The audit trail (`/audit`) is open to people who hold the audit permission

@@ -205,6 +205,11 @@ An access-gated item stays open until an authorized environment is available.
     same result from elsewhere, paste its address into **Audit entry** in
     Copilot. The sample's viewer scorecard has no Audit link. [Live run
     walkthrough](connect-an-agent.md#live-runs-and-check-ins).
+16. In **Approvals**, choose **Approve** on a sample card and check the
+    action, request number and target in the confirmation. Cancel to keep
+    the request waiting. If the count ever cannot be read after recording
+    a vote, reopen Approvals for the current status. [Approval
+    walkthrough](home-and-audit-trail.md#review-a-request).
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -337,6 +342,31 @@ administrators, with the same current-value check as the native save.
 Other in-panel confirmations and live-provider checks remain open.
 [Native Settings navigation](../maverick_dashboard/static/second-shift-settings.js) ·
 [Settings tests](../tests/new/test_settings_page.py).
+
+For SS-05 and SS-10, **P1 · Keep a Factory release bound to its own
+enrollment**. A Factory approver needs assurance that a first release
+creates its own enrollment rather than changing an independent one with the
+same ID. Review of the current code found a mismatch between the Factory
+release preview and its shared enrollment write. This is not yet verified
+in a local release fixture. Refuse an independent same-ID enrollment before
+changing its settings, trust or key state. Verify this under the existing
+enrollment lock, including when an independent enrollment is already present
+at the point of settlement. Preserve retry after a partial save using exact
+Factory ownership evidence, and allow later versions to update only their
+original enrollment. Native Factory release is the path to verify first.
+In-panel release remains open.
+[Factory settlement](../maverick/factory/release.py) ·
+[Existing enrollment writer](../maverick/external_agents.py).
+
+For SS-06 and SS-10, **P1 · Show the existing Factory reviewer limits**.
+The native release card should explain when the last editor or submitter
+cannot approve. Source review found that the ordinary requester and quorum
+hints can skip that warning, even though the vote path refuses the approval.
+Verify the exact card and status for both ineligible roles and an unrelated
+approver, including a policy that allows self-approval for other requests.
+Keep legitimate rejection and the existing server restrictions unchanged.
+[Approval display policy](../maverick_dashboard/approval_decisions.py) ·
+[Factory role tests](../tests/new/test_agent_factory.py).
 
 ## Release, load and external verification
 
@@ -2490,6 +2520,53 @@ A separate local two-core harness was prepared, not timed. It holds total
 page slots and database pool capacity fixed while changing worker count.
 Its live worker, pool, and workload checks remain unverified. It cannot
 replace the independent-resource listener comparison.
+
+## Fifty-fifth local verification pass
+
+For SS-12, the previously staged two-core diagnostic verified live worker
+count, slot caps, both pool families and identical route totals before
+accepting a result. All 2,000 signed pages succeeded. Two workers with
+eight slots each made the worst-route p95 25.2% and 13.6% slower than
+four workers with four slots each. Keep the existing layout. The diagnostic
+used frozen `6c426fc` on shared Cloud resources and did not run the hosted
+or warm-proxy comparison. The 5.19-second hosted result stays open.
+[Matched worker timing](mvw-performance.md#compare-two-and-four-workers-on-two-app-cores).
+
+For SS-06, native low- and medium-risk approvals now confirm the exact
+request number, target and action before applying a vote. High-risk and
+critical acknowledgements remain. Cancel and an invalidated review send
+no decision. Neither authority nor the existing binding changed.
+
+Native and Copilot decision responses now include a tally only when it
+was read successfully. An audited vote and an unavailable tally are two
+different facts. The native page confirms the save without inventing a
+count or saying how many more votes are needed. A save waiting for Audit
+remains ineffective. An interrupted reply advises checking the saved
+request before trying again. No automatic decision retries were added.
+[Receipt tests](../tests/new/test_approval_receipt_tally.py) ·
+[Native walkthrough](home-and-audit-trail.md#review-a-request).
+
+The installed `67f0416` wheel passed signed Chromium checks on SQLite and
+encrypted PostgreSQL with same-title, different-target requests. Native and
+Copilot cancel sent no decision. The first native vote on the selected
+two-person request
+saved and delivered its exact audit receipt before a one-shot tally read
+failure. The response omitted both tally headers and the page disabled
+repeat approval without guessing. Reload and clean restart showed the real
+one of two votes. A distinct approver confirmed the second vote and the next
+restart retained both signed decisions exactly once. The viewer and responder
+were denied. The neighboring request stayed pending and no agent execution,
+episode or spend was recorded. PostgreSQL verified encrypted approval data,
+forced row-level security and no foreign rows. The served approval script
+matched the installed wheel. Both focused postures passed 137 tests and six
+client protocol checks passed.
+
+Both full PostgreSQL postures passed 5,745 tests with 63 skips each on
+frozen `67f0416`. Ruff, JavaScript syntax, and whitespace checks passed.
+The preview restarted and passed both probes and a read-only Approvals
+check. It serves the verified receipt controller and retained the original
+SQLite rows, settings, eight audit history files, six sample agents, and
+four pending approvals.
 
 ## Previous work carried forward
 

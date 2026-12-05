@@ -2103,3 +2103,47 @@ resolve the intermittent observation. No paired paint result was accepted.
 The experiment was not promoted and the preview's glass rendering did
 not change. This client-only experiment would not have shortened the
 hosted HTTP p95 in the first place.
+
+### Compare two and four workers on two app cores
+
+This local diagnostic froze `6c426fc` in both modes. It predates the latest
+Audit interface and does not test a hosted or proxy load. Four workers with
+four page slots each were compared with two workers with eight slots each.
+Both used the same native per-worker listener, app cores 0–1, PostgreSQL
+core 2 and driver core 3. The processes still shared the same four-CPU Cloud
+quota. Each mode served the same 500 signed pages per arm and all 2,000
+requests succeeded. The timed pages did not overlap agent or Teams work.
+
+The live checks verified 16 total page slots, 32 maximum world-store
+connections and 32 maximum named and governed-store connections. Setup
+pools closed before the serving workers started. Each worker exercised
+its configured slot cap. The per-pool minimum stayed at one connection,
+so warm occupancy could still differ across layouts. Page counts were
+pinned at 125 per worker in the four-worker mode and 250 in the two-worker
+mode, with the same 167/167/166 route totals.
+
+| Local HTTP p95 | Four workers A | Two workers A | Four workers B | Two workers B |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 6.200 s | 7.760 s | 6.734 s | 7.650 s |
+| Outside agents | 6.151 s | 7.726 s | 6.715 s | 7.613 s |
+| Approvals | 6.090 s | 7.715 s | 6.719 s | 7.637 s |
+| Worst route | 6.200 s | 7.760 s | 6.734 s | 7.650 s |
+
+Worst-route p95 was 25.2% and 13.6% slower with two workers. Median
+Approvals slot hold increased by 75.2 and 40.5 ms. Median worker dispatch
+and resume were slower across the routes in both orders. The median measured
+pool checkout was at most 0.187 ms and fell on all routes in both pairs.
+App worker CPU shifted by +0.49 and −0.49 seconds and no shared-limit throttling was
+observed. The slowest same-request tails spent at least 93.3% of their time
+waiting for a page slot. This rejects the two-worker layout in this local
+setup. It does not settle how the production listener behaves with a
+realistic warm upstream pool, or change the current deployment defaults.
+
+One remaining local hypothesis is an opt-in compact Approvals view. Preserve
+the canonical full list and its existing `#approval-N` bookmarks, even
+without JavaScript. In a compact view keep the same authorization checks,
+exact totals and order. A short list can open a fresh exact native review
+before it offers any decision. Compare the time to a usable queue and the
+time to the full requested card so that moving work behind a click does
+not count as a speed gain. This is a hypothesis, not an implemented view
+or a substitute for the hosted test.
