@@ -1625,11 +1625,32 @@ its previous SQLite records, configuration, and eight audit history files.
 Home, Outside agents, and Approvals still show the launcher without declaring
 an eager controller script.
 
-Next compare a pinned page-only burst with the same burst under live agent
-and Teams traffic. Match route assignments, worker distribution, and seeded
-approval rows. Separate wait to start rendering from database execution and
-response delivery before choosing the next server optimization. This local
-test still does not replace the hosted load comparison.
+The [next pass](#fortieth-local-verification-pass) compares the same signed
+page burst with and without live agent and Teams traffic.
+
+## Fortieth local verification pass
+
+For SS-12, four runs on `176443f` pinned 500 signed page requests to the same
+worker and route distribution. Each run started with the same 26 pending
+approvals. With no mixed traffic, the slowest document p95 was 5.344–5.512
+seconds. With live agents and Teams, it was 7.512–8.179 seconds. All 2,000
+documents, both sets of 25 agent workflows, and both signed Teams decisions
+completed successfully.
+
+The added wait was mostly in the server queue. Connection checkout stayed
+cheap, and driver ingress and response delivery were much smaller than the
+queue. Sampled database socket waits and shared CPU throttling both rose. No
+runtime change shipped in this benchmark pass, and the 5.19-second hosted
+comparison remains open. An isolated Home projection saved 0.856 ms per
+read without changing private grant matching. It has not demonstrated a
+mixed-burst gain. The sample preview stayed up and both health probes passed.
+[Workload and timing evidence](mvw-performance.md#equal-worker-load-with-and-without-live-traffic).
+
+Next, attribute database work on the signed Approvals page and live run
+start and finish on the same mixed fixture. Use named database phases and
+wait categories to select one measured redundant operation. Verify the change
+in both run orders with no visibility or audit regressions and compare
+document p95. The hosted Round 4 speed targets remain the release gate.
 
 ## Previous work carried forward
 

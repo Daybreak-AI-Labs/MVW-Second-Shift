@@ -1386,3 +1386,59 @@ The release follow-up, `987e19d`, handles an explicit sign-in refusal in the
 existing session check. It does not add a check or change when the controller
 is requested. The timing tables describe `cf465da`, measured before that
 refusal-handling correction.
+
+### Equal worker load, with and without live traffic
+
+Four local runs on `176443f` used four native per-worker listeners and four
+display slots on each. Every arm used the same signed Home, Outside agents,
+and Approvals mix, 26 matching pending approvals, 20,000 synthetic people,
+and 500 established connections pinned to exactly 125 per worker. The page
+only arms left the 25 enrolled agents idle. The mixed arms ran their 25 live
+workflows and one signed Teams decision. The Teams decision could finalize
+one of the seeded requests during the burst. The driver scheduled the first
+agent tasks before the page tasks in both mixed arms.
+
+| Arm in measurement order | Home p95 | Outside agents p95 | Approvals p95 | Combined page queue p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Page only | 5.344 s | 5.326 s | 5.339 s | 5.170 s | 171 / 500 |
+| Mixed | 8.150 s | 8.117 s | 8.179 s | 7.902 s | 63 / 500 |
+| Mixed | 7.512 s | 7.480 s | 7.482 s | 7.305 s | 80 / 500 |
+| Page only | 5.512 s | 5.477 s | 5.458 s | 5.278 s | 153 / 500 |
+
+All 2,000 documents, 50 live agent workflows, and two Teams decisions
+completed without errors. Adding live traffic increased the slowest page
+p95 by 2.835 seconds in the first order and 2.000 seconds in the reverse
+order. The increase was mostly in the application queue. Client start to
+ASGI entry p95 was 25–38 ms with pages alone and 100–105 ms with mixed
+traffic. Delivery after the server wrote headers had p95 below 13 ms in
+every route and arm.
+
+The sampled PostgreSQL socket-wait median increased for every route in both
+comparisons. Approvals moved from 108 to 140 ms and from 92 to 132 ms.
+Median pool checkout stayed below 0.3 ms. Mixed arms also consumed more CPU
+and were throttled in 20–21 shared CPU periods, compared with 1–5 in the
+page-only arms. Socket wait is nested within database operations and includes
+scheduling and transport. It does not isolate PostgreSQL execution time or
+establish that larger pools would help.
+
+These are HTTP-document times, not browser paint. The established connections
+held worker assignment constant and excluded fresh accept imbalance. The app,
+database and driver shared four CPUs. This isolates a local traffic-mix
+effect, not a comparison with the hosted 5.19-second mixed result or a new
+Round 4 release test. The default listener and application code are unchanged.
+
+An isolated follow-up alternated 64 pairs of Home approval-queue reads on
+one warm PostgreSQL connection with encryption and RLS. Omitting unused
+scope and detail only for the two governance sources reduced encrypted
+field opens from 93 to 41 and saved a median 0.856 ms per read. The result
+preserved ordering, the rendered Home fields, and the full private records
+and exact private grant digest. SQL time did not improve. This does not
+establish a gain at mixed-burst p95.
+
+The next mixed test should separate PostgreSQL execute, fetch, and commit on
+signed approval rendering and live run start and finish. Record database
+wait categories separately from application queueing and shared CPU. Use
+those measurements to select one redundant operation to remove, then check
+it in both run orders while verifying role visibility and signed audit
+receipts. Pool enlargement and the Home-only projection are not the first
+changes to test against this queue.
