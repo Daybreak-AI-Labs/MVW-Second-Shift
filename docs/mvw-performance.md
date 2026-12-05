@@ -2066,3 +2066,40 @@ reuse. Test the same one-replica image with the app and PostgreSQL at their
 separate deployment limits, and report proxy wait, pre-ASGI time, page-slot
 wait and the agent call timings separately. This workspace does not
 have the CPU headroom to reserve those separate budgets.
+
+### Check listener test capacity before traffic
+
+The target-like listener runbook fixes one synthetic HTTP/1.1 proxy pool
+at 64 warmed upstream connections. Both launch modes get the same seed
+and arrival schedule. The proxy must reuse the same sockets without
+retry, recycling or forced worker assignment. Otherwise it cannot test
+the distribution difference. Record proxy wait separately from app
+admission wait and actual slot hold. This declared pool is not a claim
+about the real Azure ingress.
+
+The read-only cgroup preflight declined the current Cloud before any
+traffic. It has four CPUs of quota and 16 GiB shared. The proposed
+co-located test needs separate budgets of four CPUs and 8 GiB for one app
+replica, two CPUs and 8 GiB for PostgreSQL, and one CPU and 1 GiB each for
+proxy and driver. No app, proxy or database ran for this preflight. The
+existing listener default and hosted speed qualification are unchanged.
+
+### Check whether offscreen Approval cards can render later
+
+Scratch `e4d0145` kept the signed Approval cards, permissions, controls and
+glass styling, but let Chromium delay rendering offscreen cards after the
+first two. The first two cards, a linked or focused card, and print kept
+normal rendering. The private fixture used 26 screened approvals, one
+inaccessible neighboring request, a signed approver, and a signed viewer.
+
+Both initial browser calibrations passed desktop and mobile checks for
+the exact link, keyboard order, accessibility heading, printing and cancel.
+The baseline arm completed 56 measured navigations. The first candidate
+arm stopped when the exact late card was not in view at one browser
+checkpoint. Its earlier log did not distinguish between the direct link,
+in-page fragment and keyboard checkpoints. A separate stage-labelled
+diagnostic passed all six checks across desktop and mobile, but did not
+resolve the intermittent observation. No paired paint result was accepted.
+The experiment was not promoted and the preview's glass rendering did
+not change. This client-only experiment would not have shortened the
+hosted HTTP p95 in the first place.

@@ -162,6 +162,10 @@ To try the flow locally, open a disposable live run with a sample agent and
 leave it idle without taking any actions. After the check-in window, find
 that agent in **Outside agents** or Copilot and check **Live run status**.
 An auditor can filter **Audit** to the same agent under **Outside agents**.
+Open **Exact entry** on the signed **Run expired** result to see its task,
+expiry time and recording time. Save the address or paste it into Copilot's
+**Audit entry** lookup from the same workspace. The exact entry is available
+only to people who can open Audit. [Audit trail](home-and-audit-trail.md#audit-trail)
 
 Finish in-flight runs before upgrading from a version that did not mark
 live runs. An older run without a saved live-run mark is not assumed to

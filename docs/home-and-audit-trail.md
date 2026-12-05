@@ -14,7 +14,7 @@ newest first. Each line opens the place where it is dealt with.
 | Agents behaving differently | everyone who can view | drift findings nobody has acknowledged, linking to the agent |
 | Agents that are blocked, over budget or paused | everyone who can view | agents blocked for rule breaks, over their budget, or paused |
 | Found on your platforms | everyone who can view | platform checks that failed or need settings attention, agents added here that left their platform, and agents found on a platform that nobody added |
-| Access keys that are ending | administrators | agents whose access ended or ends within 14 days |
+| Access keys that are ending | administrators | agents whose access ended or ends within the warning window, 14 days by default |
 | Alerts | administrators | alerts that are switched off, have nowhere to go, or are not ready |
 
 When nothing needs attention Home says so and lists what it is watching.
@@ -32,17 +32,20 @@ and changes nothing, except that an export is itself recorded.
 
 - **Entries** show who acted, what happened, which agent was involved and when.
   Open **Rejection reason** on a rejected request to read the optional reason
-  saved with the vote. **Raw fields** shows the entry as recorded.
-- **Exact entry** opens one signed, successful **Limit** change and shows its
-  recorded limits. Bookmark its address to reopen the same event in the
-  current workspace. **Check this entry** checks the signatures and chain
-  links in the saved day file. Exact links look within the newest 10,000
-  rows for that day. A complete check can read up to 10,000 rows and 16 MiB.
+  saved with the vote. **Raw fields** is available where shown, but not for a
+  run expiry.
+- **Exact entry** opens a signed **Limit** change or a signed **Run expired**
+  record. A run expiry shows the exact task and separates when the run expired
+  from when Audit recorded it. Opening an expiry entry checks the row's
+  signature. Bookmark its address to reopen the same event in the current
+  workspace. **Check this entry** checks the signatures and chain links in
+  the saved day file. Exact links look within the newest 10,000 rows for that
+  day. A complete check can read up to 10,000 rows and 16 MiB.
   The page reports when the read or check could not finish.
 - **Find in Copilot** opens the same exact entry from a link copied from this
   workspace. Choose **Audit entry**, paste the address, and select **Find
   audit entry**. The card shows the agent and time. **Open audit entry**
-  takes you to the limits and the optional integrity check.
+  takes you to the recorded limits or task expiry and the optional day check.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page
