@@ -64,11 +64,14 @@ and changes nothing, except that an export is itself recorded.
   the saved day file. Exact links look within the newest 10,000 rows for that
   day. A complete check can read up to 10,000 rows and 16 MiB.
   The page reports when the read or check could not finish.
-- **Find in Copilot** supports exact Limit and run-expiry links from this
-  workspace. Choose **Audit entry**, paste the address, and select **Find
-  audit entry**. **Open audit entry** takes you to the recorded limits or
-  task expiry and the optional day check. Use Audit itself for isolation
-  entries.
+- **Find in Copilot** supports exact Limit, run-expiry, and ordinary
+  isolation links from this workspace. Choose **Audit entry**, paste an
+  address copied from **Exact entry**, and select **Find audit entry**.
+  For an isolation, Copilot shows the agent and when Audit recorded the
+  event. It does not show the reason, the actor, or the agent's current
+  state. **Open audit entry** opens the same native record. Use **Check
+  this entry** there if you want to verify the day. The Copilot lookup
+  does not start that check or change any records.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page
