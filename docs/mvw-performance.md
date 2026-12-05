@@ -2290,3 +2290,67 @@ At 10,000 rows, p95 was 77–82% lower and all timing gates passed. Both
 1,000-row nonregression checks passed. The under-200 ms p95 is for this
 local serial first-page Audit fixture only. Browser paint, mixed workloads,
 other routes, and the hosted 5.19-second result are not covered.
+
+### Skip formatting obvious nonmatches in filtered Audit lists
+
+The Audit index still reads the same bounded tail and checks unreadable
+days and duplicate signed hashes before filtering. Candidate `5121b5f`
+uses the existing displayed Group and ordinary Agent fields to skip
+formatting obvious nonmatches. Person matching, private expiry display,
+exports and explicit signature verification keep their existing paths.
+
+The comparison against `e28af37` uses the same closed 1,000- and 10,000-row
+signed days and restricted, encrypted PostgreSQL fixture. The rare agent
+matches three older rows in each day. Ordinary date-only first pages are
+the nonregression controls. Before timing, both builds had to match the
+normalized signed responses, including the ordered rows, verified links,
+pagination, role refusals and unreadable or duplicate cases. Only the CSP
+nonce and the changing server clock in session metadata were normalized.
+
+Four serial arms use baseline, candidate, candidate, then baseline.
+The last two reverse the cell order. Each cell takes 64 full gzip
+responses, 16 per native worker. The worker CPU interval excludes liveness
+and ownership probes. The fixture uses the same signed sessions and
+attests that their recorded activity did not change. The local gate is at
+least 20% and 10 ms lower p95 in both 10,000-row rare pairs, with no control
+regression beyond the larger of 10% or 5 ms.
+
+All 24 untimed response controls and all 1,024 ordered, signed page reads
+passed. Each arm kept the same sessions and sealed ledger bytes. The shared
+cgroup recorded no throttling during the measured blocks.
+
+| Local case | HTTP p95 in order 1 | HTTP p95 in order 2 | Mean worker CPU per page in order 1 | Mean worker CPU per page in order 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 rows, rare Agent | 54.55 → 98.26 ms | 59.74 → 53.88 ms | 44.1 → 40.5 ms | 40.6 → 33.3 ms |
+| 1,000 rows, date only | 114.21 → 78.64 ms | 78.33 → 67.81 ms | 47.2 → 40.7 ms | 46.4 → 42.3 ms |
+| 10,000 rows, rare Agent | 291.79 → 194.49 ms | 280.58 → 255.86 ms | 224.8 → 126.8 ms | 226.6 → 150.4 ms |
+| 10,000 rows, date only | 145.16 → 180.53 ms | 136.27 → 154.54 ms | 108.2 → 117.2 ms | 111.9 → 115.4 ms |
+
+The candidate used 34–44% less worker CPU for the 10,000-row rare filter.
+Its HTTP p95 fell 33% in one order and 9% in the other, so only the first
+pair met the rare-page gate. The 1,000-row rare filter also missed its first
+nonregression check, and both 10,000-row date-only controls missed theirs.
+An ordinary page with no Group or Agent filter does not use the new
+selection logic. These observations do not attribute the control misses
+to a specific cause. The candidate was kept out of the running preview
+and the measured comparison was not retried. Both owned ports and the
+disposable fixture were cleared.
+
+This measures full local HTTP responses and worker CPU for serial Audit
+requests, not browser paint, mixed workloads or the hosted speed gates.
+Before another product comparison, attribute the residual bounded read,
+authenticated decode and parsing separately from row selection and
+formatting. Do not change reader warnings or signed exact-link checks to
+reduce work.
+
+A separate in-process probe on the candidate used a fresh 10,000-row signed
+day sealed as one authenticated blob. It ran five calls per case with and
+without phase wrappers. In the wrapped samples, the full tail read used
+about 64 ms of median CPU out of 86 ms for the rare filter and 75 ms for
+date only. The tail's 38–39 ms residual includes JSON parsing, validation
+and call overhead. Description and raw-field formatting together used
+about 0.2 ms for the rare filter and 1.4 ms for date only. The probe kept
+the same selected records and signed-link checks and removed its synthetic
+data. It did not run HTTP, reproduce app worker scheduling or explain the
+date-only p95 misses. Check the retained read and validation path before
+doing more display optimization.

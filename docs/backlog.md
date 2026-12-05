@@ -3585,6 +3585,48 @@ p95 and worker CPU on 1,000- and 10,000-row rare filters with ordinary-page
 nonregression controls. No response timings have been recorded on the draft.
 This product comparison is separate from Round 4 qualification.
 
+## Seventy-seventh local verification pass
+
+For SS-12, the matched Audit comparison uses the current runtime
+`e28af37` and isolated candidate `5121b5f`. The only runtime change is to
+reject obvious Group and ordinary Agent nonmatches before formatting the
+Audit index. The bounded read, unreadable warnings and duplicate checks
+still run first. The selected rows, Person matching, private expiry
+display, exact signature checks and exports use their existing paths.
+Expanded focused tests passed 178 with 11 skips in each SQLite posture,
+and Ruff was clean. This slice changes no Copilot action or data access.
+
+Signed desktop and mobile Chromium on installed SQLite checked 112 signed
+records across two retained days. The Group and Agent results kept their
+50/35 page order, and a Person filter narrowed the rare matches correctly.
+Private expiry fields stayed masked, and native and Copilot navigation
+opened the same verifiable exact entry. A signed viewer was refused.
+The read-only workflow produced no writes, and the rows and original
+signed file hashes matched after restart.
+
+Installed signed Chromium with encrypted PostgreSQL and forced row-level
+security matched 135 signed records in the expected 50/50/35 page order
+before and after a clean restart. Filtered native and Copilot links still
+verified ordinary isolation and expiry entries, with no private expiry
+fields shown. The signed viewer was refused, the browser sent no writes,
+and the retained ledger bytes were unchanged. Both signed browser
+fixtures were stopped and removed before timing.
+
+All 24 matched response controls and 1,024 timed signed pages completed
+on the same retained encrypted days. The 10,000-row rare filter used
+34–44% less mean worker CPU. Its full-response p95 fell from 291.79 to
+194.49 ms and from 280.58 to 255.86 ms. Only the first order met the
+predeclared improvement gate. Both 10,000-row date-only controls and the
+first 1,000-row rare control missed nonregression. There was no cgroup
+throttling in the timed blocks, but the comparison does not explain the
+control misses. The run was a measured miss with clean fixture teardown.
+It was not retried, and the candidate was not promoted. The sample preview
+stayed ready. In a separate 10,000-row signed in-process fixture on the
+candidate, the bounded tail read accounted for about 64 ms of median CPU
+for either filter, while formatting used at most about 1.4 ms. This is
+not an HTTP result. It directs the next investigation to read and validation
+costs without changing fail-closed checks. [Paired timing and CPU evidence](mvw-performance.md#skip-formatting-obvious-nonmatches-in-filtered-audit-lists).
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
