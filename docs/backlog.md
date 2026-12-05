@@ -4248,6 +4248,54 @@ clear a marked hold or report that isolation ended. The tests-only
 syntax, Ruff and whitespace checks. These cases have not run. No writer
 was enabled and the local preview did not change.
 
+## Ninety-first local verification pass
+
+For SS-05 and SS-10, the dormant `91c02b1` draft on
+`codex/factory-reservation-fleet-widen-guard` excludes exact raw marked
+records from Fleet Resume and End isolation even when their ordinary
+trust entry is still visible. Refreshing an old review rejects the batch
+before any action when its eligible targets changed. If the marker is
+first seen inside the writer, the exact item returns a signed stale
+result. The native Resume compare and protected Release check run before
+their dependent writes. No new storage read or frontend eligibility
+rule was added.
+
+The final placement keeps these checks separate from the identity used
+to record or replay restrictive timed isolation. The existing timed
+Isolate workflow can record and replay a hold, but neither receipt
+makes a marked target eligible for End isolation. Signed tests used a
+marked roster paired with ordinary managed trust and confirmed that
+replay made no authority or schedule change. The exact build passed
+290 focused SQLite tests with 74 skips in each posture. Repository Ruff
+and whitespace checks passed.
+
+All seven signed cases also passed in each posture against restricted
+PostgreSQL 16 with the deployment kit's eight-connection pool. Old
+group reviews made no authority changes. The writer-only checks
+recorded signed item and batch refusals without changing authority
+rows. The ordinary applies and the restrictive timed hold persisted
+through fresh pools. The timed receipt replay did not change the
+timetable or protected generation. The disposable database was removed.
+
+On the installed SQLite wheel, signed Chromium first reviewed two exact
+Custom agents for each widening action. After the separate fixture
+recorded the marks and restarted, both old reviews were refused before
+any item ran. The new native Resume review offered the Responder only
+the ordinary paused agent, and End isolation offered the Administrator
+only the ordinary isolated agent. Cancel sent no apply request. Both
+confirmations wrote exactly their reviewed operations, with signed
+item and batch records. A second restart retained both ordinary results
+and the two marked holds. Viewer could not act, and Auditor verified
+the permitted history. This browser proof did not simulate the writer's
+late read or a due schedule.
+
+Verification of due schedule execution, rollback and the Factory
+staging writer remains open. The tests-only draft `2f27a82` specifies
+five due-release cases on this build. Known reservations must retain
+their exact hold and end the schedule as superseded. Unreadable
+authority must retain the hold and allow a later retry. Static checks
+passed. The new cases have not run. The local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
