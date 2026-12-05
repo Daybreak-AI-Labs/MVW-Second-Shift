@@ -3842,6 +3842,52 @@ reservations unchanged and excludes pending Factory records only from
 the relevant projections and generic recovery. The guard and its rollback
 bridge have not been implemented or verified.
 
+## Eighty-second local verification pass
+
+For SS-12 and SS-06, the isolated native full Approvals draft (`d4de60c`)
+reads pending rows and approved votes for governance cards in the same
+PostgreSQL snapshot. The current queue role and key scope are checked
+before the combined read. The normal card filter still runs, and only
+visible private cards can trigger the original separate vote read.
+Exact review, the API and SQLite use the original path. The draft does
+not change how anyone makes or verifies a decision.
+
+The tests first reproduced the missing combined-read contract on
+`a76180b`. On the draft, Ruff passed and both focused postures with
+PostgreSQL available passed 77 tests, with one PostgreSQL-only check
+skipped on SQLite in each run. Coverage includes encrypted, restricted
+PostgreSQL with forced row-level security, the existing legacy scope,
+visible private cards, approved vote order, and recovery from a failed
+combined read. If the vote tally cannot be read the page does not
+invent a zero. If pending rows remain unavailable the page refuses.
+The disposable test databases were removed. The preview is unchanged.
+
+The offline-installed PostgreSQL wheel of `d4de60c` passed the signed
+Chromium walkthrough under encrypted forced row-level security. Two
+same-label governance cards stayed distinct. A private publishing goal
+was visible to its owner and hidden from the requester alone. The
+recorded-vote hint disabled Approve only for the earlier voter.
+Copilot opened the correct native review. A viewer and a wrong-origin
+write were refused, and Cancel wrote nothing. One authorized native vote
+completed the quorum. Restart preserved the approved result, one new
+delivered receipt and its signed audit entry. The other pending records
+stayed unchanged. The browser made no outbound requests.
+
+An untimed, separately instrumented read of the same signed 26-card
+governance queue confirmed two approval-specific PostgreSQL pool
+checkouts before and one in the draft. That counts the queue reads
+only, not all database work for the page. Mixed private queues can
+still need a separate checkout for the visible private cards.
+
+The native timing run completed all 512 matched responses with the same
+signed card bodies and unchanged persisted state. At 26 cards, p95
+rose from 44.79 to 51.44 ms and from 37.26 to 85.91 ms. Mean worker
+CPU also rose in both orders. The draft missed the speed target and
+was not promoted or retimed. The one-card controls stayed within the
+nonregression margin, and all owned benchmark resources were removed.
+The current preview and Round 4 status are unchanged.
+[Full Approvals queue comparison](mvw-performance.md#read-the-native-approvals-queue-and-governance-votes-together).
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

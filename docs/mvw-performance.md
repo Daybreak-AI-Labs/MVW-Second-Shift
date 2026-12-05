@@ -2217,6 +2217,45 @@ qualifies opening a known request in the local setup. It does not measure
 ordinary queue visits, mixed traffic, the earlier request-offload metric,
 or the hosted 5.19-second result.
 
+### Read the native Approvals queue and governance votes together
+
+The display-only PostgreSQL draft `d4de60c` collects pending approvals
+and approved votes for governance cards in the same database snapshot.
+Normal permission and content checks still apply. Visible private cards
+can still use the separate authorized vote read. Neither exact review
+nor approval writes use the combined path.
+
+A separately instrumented signed 26-card queue read proved that the
+approval-specific pool checkouts went from two to one, with the same
+rendered response. The timed native comparison had no observer in the
+request path. It ran `a76180b`, `d4de60c`, `d4de60c`, and `a76180b` for
+each population, with four native workers on two cores and separately
+pinned PostgreSQL and driver cores under the shared cap. Both fixtures
+used restricted encrypted PostgreSQL with forced row-level security.
+Each arm completed 64 serial full HTML responses, 16 per worker.
+
+| Local full-queue measure | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| One card, HTTP p95 | 62.63 ms | 66.78 ms | 82.02 ms | 33.40 ms |
+| 26 cards, HTTP p95 | 44.79 ms | 51.44 ms | 37.26 ms | 85.91 ms |
+| 26 cards, mean whole-worker CPU per response | 23.78 ms | 26.64 ms | 22.50 ms | 31.48 ms |
+
+The one-card responses stayed within the predeclared nonregression
+margin. The 26-card p95 rose in both orders, missing the target of at
+least 5 ms and 10% faster in each pair. Whole-worker CPU also rose
+in both large-queue pairs. A lower checkout count did not make the
+page faster. This did not attribute the extra CPU to PostgreSQL,
+permission checks, projection or rendering. Check those costs
+separately before changing the query again.
+
+All 512 responses matched the expected signed queue bodies. Exact
+review and role refusals matched in separate untimed checks. The
+durable approvals, votes, outbox and issued sessions stayed unchanged
+through timing. No shared-limit throttling was observed. The fixtures
+and ports were cleared, the comparison was not repeated, and the
+draft stayed off the preview. This did not measure browser paint,
+mixed traffic or current hosted Round 4 qualification.
+
 ### Format only the Audit rows needed for the current page
 
 The list still decodes the whole bounded tail and checks read warnings, row
