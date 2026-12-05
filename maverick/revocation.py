@@ -527,6 +527,8 @@ class RevocationRegistry:
         self,
         principal: str,
         action: Callable[[], _T],
+        *,
+        require_absent: bool = False,
     ) -> _T:
         """Run a dependent-store restore only while no protected row exists.
 
@@ -545,6 +547,8 @@ class RevocationRegistry:
                     self._loaded = False
                     self._load_if_changed()
                     current = self._cache.get(principal)
+                    if require_absent and current is not None:
+                        raise RevocationSelectionMismatch("the reviewed revocation changed")
                     if current is not None and current.protected:
                         raise ProtectedRevocationError(
                             "principal is security-contained; use an explicit "
@@ -562,11 +566,14 @@ class RevocationRegistry:
         protected: bool = False,
         durable_apply: Callable[[], None] | None = None,
         expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
+        before_write: Callable[[], None] | None = None,
     ) -> list[str]:
         """Revoke ``principal`` and every descendant reachable via ``edges``
         (``parent -> iterable[child]``). Cycle-safe; one atomic write."""
         if not _valid_reason(reason):
             raise ValueError("revocation reason is too long or not a string")
+        if before_write is not None and (not protected or expected_revocation is _RevocationDefault.UNCHECKED):
+            raise ValueError("isolation preparation requires an exact protected isolation review")
         order = _bfs(principal, edges)
         ts = float(now if now is not None else time.time())
         if not math.isfinite(ts) or ts <= 0:
@@ -585,6 +592,8 @@ class RevocationRegistry:
                         and self._cache.get(principal) != expected_revocation
                     ):
                         raise RevocationSelectionMismatch("the reviewed revocation changed")
+                    if before_write is not None:
+                        before_write()
                     data = dict(self._cache)
                     changed = False
                     for pr in order:

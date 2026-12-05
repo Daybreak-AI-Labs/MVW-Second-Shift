@@ -461,6 +461,7 @@ def contain(
     now: float | None = None,
     durable_apply: Callable[[], bool | None] | None = None,
     expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
+    before_write: Callable[[], None] | None = None,
 ) -> Containment:
     """Contain ``subject``: seal it mid-run and revoke its capability subtree.
 
@@ -476,8 +477,8 @@ def contain(
     second containment during an incident cannot make things worse.
     """
     reviewed = expected_revocation is not _RevocationDefault.UNCHECKED
-    if reviewed and not revoke:
-        raise ValueError("reviewed containment requires durable revocation")
+    if (reviewed and not revoke) or (before_write is not None and not reviewed):
+        raise ValueError("reviewed containment and preparation require exact durable revocation")
     result = Containment(subject=subject, reason=reason)
     if not isinstance(subject, str) or not subject.strip():
         result.failed.append("invalid subject")
@@ -566,6 +567,7 @@ def contain(
                 order = registry_r.revoke_subtree(
                     subject, edges or {}, reason=reason, now=now, protected=True,
                     durable_apply=_apply_dependents, expected_revocation=expected_revocation,
+                    **({"before_write": before_write} if before_write is not None else {}),
                 )
                 result.revoked = list(order)
             else:

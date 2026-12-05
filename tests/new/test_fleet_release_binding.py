@@ -227,7 +227,7 @@ def test_release_review_still_requires_exact_scope_canonical_set_and_bound(recor
     with pytest.raises(ValueError):
         acp.select_bulk(tenant="different-workspace", verb="release", actor=_ACTOR)
     with pytest.raises(ValueError):
-        acp.select_bulk(tenant=_WORKSPACE, verb="contain", actor=_ACTOR)
+        acp.select_bulk(tenant=_WORKSPACE, verb="unsupported", actor=_ACTOR)
     selected = _review()
     before = seen[:]
     for changed in (dataclasses.replace(selected, tenant="different-workspace"),

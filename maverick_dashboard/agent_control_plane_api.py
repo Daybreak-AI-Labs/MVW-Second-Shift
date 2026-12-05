@@ -41,15 +41,18 @@ _ISOLATION_STALE = "The agent or its isolation changed. Review the current recor
 _ISOLATION_UNAVAILABLE = "The isolation could not be checked. Try again."
 _ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and Audit trail before reviewing again."
 _FLEET_STALE = {
+    "contain": "The group or its agents changed. Review the group again.",
     "release": "The group or its isolations changed. Review the group again.",
     "resume": "The group or its pauses changed. Review the group again.",
     "suspend": "The group or its agents changed. Review the group again.",
 }
 _FLEET_EMPTY = {
+    "contain": "No active agents or people match this group.",
     "release": "No protected isolations match this group.",
     "resume": "No paused agents or people match this group.",
     "suspend": "No active agents or people match this group.",
 }
+_TIMED_FLEET_REASON_LIMIT = 500 - len(" [timebox:tb-" + "0" * 24 + "]")
 
 
 def reviewed_control_admission():
@@ -157,7 +160,7 @@ SnapshotDigest = Annotated[
     str,
     StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$"),
 ]
-FleetReviewVerb = Literal["release", "resume", "suspend"]
+FleetReviewVerb = Literal["contain", "release", "resume", "suspend"]
 IdempotencyKey = Annotated[
     str,
     StringConstraints(
@@ -176,6 +179,8 @@ class BulkSelectIn(_StrictModel):
     platform: SelectionText | None = None
     verb: FleetReviewVerb | None = None
     reason: Reason | None = None
+    release_after_seconds: float | None = Field(default=None, gt=0, le=31 * 24 * 60 * 60)
+    idempotency_key: IdempotencyKey | None = None
 
     @model_validator(mode="after")
     def require_tenant_or_platform(self):
@@ -186,10 +191,11 @@ class BulkSelectIn(_StrictModel):
                 raise ValueError(f"{field_name} selection must be exact printable text")
         if self.platform == "":
             raise ValueError("platform selection must be non-empty printable text")
-        if self.verb == "suspend" and self.reason is None:
-            raise ValueError("a Fleet Pause review requires a reason")
-        if self.verb != "suspend" and self.reason is not None:
-            raise ValueError("only Fleet Pause reviews accept a reason")
+        if (self.verb in {"suspend", "contain"}) != (self.reason is not None):
+            raise ValueError("only Fleet Pause and Isolate reviews require a reason")
+        if self.release_after_seconds is not None or self.idempotency_key is not None:
+            if self.verb != "contain" or self.release_after_seconds is None or self.idempotency_key is None:
+                raise ValueError("only a timed Fleet Isolate review requires a duration and idempotency key")
         return self
 
 
@@ -233,7 +239,7 @@ class BulkSelectionIn(_StrictModel):
 
 class BulkActionIn(_StrictModel):
     selection: BulkSelectionIn
-    verb: Literal["suspend", "resume", "contain", "release"]
+    verb: FleetReviewVerb
     reason: Reason | None = None
     release_after_seconds: float | None = Field(
         default=None,
@@ -416,54 +422,6 @@ def _result_response(result: acp.ControlResult):
     return JSONResponse(status_code=status_code, content=payload)
 
 
-async def _bulk_mutation_call(
-    operation: str,
-    selection: acp.BulkSelection,
-    function,
-    *args,
-    **kwargs,
-):
-    """Run a fleet verb without laundering an audit refusal into a no-op.
-
-    Bulk operations can have several already-applied rows when their terminal
-    audit is refused.  Re-reading a roster cannot reconstruct every outcome,
-    so the response intentionally says that a reviewed subset may have changed
-    and gives the caller the snapshot digest to reconcile through the ledger.
-    """
-
-    try:
-        return await _call(function, *args, **kwargs)
-    except AuditRefused as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "bulk_control_action_audit_refused",
-                "message": (
-                    "one or more reviewed control actions may have changed state, "
-                    "but the required audit was refused; reconcile from the ledger "
-                    "before retrying"
-                ),
-                "operation": operation,
-                "selection_sha256": selection.snapshot_sha256,
-                "target_count": len(selection.principals),
-                "applied": "unknown",
-            },
-        ) from exc
-
-
-def _bulk_result_response(result: acp.BulkControlResult):
-    """Preserve per-principal outcomes, including a partial fleet failure."""
-
-    payload = result.to_dict()
-    if result.ok:
-        return payload
-    failure_codes = {item.code for item in result.results if not item.ok}
-    # A dependency gap or a per-row exception can leave an earlier restrictive
-    # action applied, so expose the body with a retry-safe non-success status.
-    status_code = 503 if failure_codes & {"action_error", "dependency_unavailable"} else 409
-    return JSONResponse(status_code=status_code, content=payload)
-
-
 def _timeboxed_result_response(result: acp.TimeboxedContainment):
     payload = result.to_dict()
     inner = result.result
@@ -527,16 +485,32 @@ def _admitted_schedule(request: Request, function, *args, **kwargs):
         return function(*args, **kwargs)
 
 
+def _admitted_due_release_check(request: Request) -> list[acp.ControlResult]:
+    with reviewed_control_admission():
+        with single_read(fresh=True):
+            _require_control_page_access(request, "admin", write=True)
+            actor = _actor(request)
+        # Do not pin the configuration across due targets. Each checked
+        # release must see deployment controls added after the preceding one.
+        return acp.sweep_timeboxed_releases(actor=actor)
+
+
 def _fleet_permission(verb: FleetReviewVerb) -> str:
-    return "admin" if verb == "release" else "respond"
+    return "admin" if verb in {"contain", "release"} else "respond"
 
 
-def _reviewed_pause_reason(reason: str | None, verb: FleetReviewVerb) -> str | None:
-    if verb != "suspend":
+def _reviewed_fleet_reason(reason: str | None, verb: FleetReviewVerb, seconds: float | None) -> str | None:
+    if verb not in {"suspend", "contain"}:
         return None
     reason = (reason or "").strip()
+    prompt = "a pause" if verb == "suspend" else "an isolation"
     if not reason or not reason.isprintable() or redact(reason)[0] != reason:
-        raise HTTPException(422, "Enter a pause reason without private values or control characters.", headers=_PRIVATE)
+        raise HTTPException(422, f"Enter {prompt} reason without private values or control characters.", headers=_PRIVATE)
+    if seconds is not None and len(reason) > _TIMED_FLEET_REASON_LIMIT:
+        raise HTTPException(
+            422, f"Enter an isolation reason of at most {_TIMED_FLEET_REASON_LIMIT} characters when scheduling release.",
+            headers=_PRIVATE,
+        )
     return reason
 
 
@@ -546,30 +520,38 @@ def _review_fleet_action(request: Request, body: BulkSelectIn, verb: FleetReview
         if not acp.enabled(strict=True):
             raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
         try:
-            reason = _reviewed_pause_reason(body.reason, verb)
-            kwargs = {"reason": reason} if verb == "suspend" else {}
+            reason = _reviewed_fleet_reason(body.reason, verb, body.release_after_seconds)
+            kwargs = {"reason": reason} if reason is not None else {}
+            if body.release_after_seconds is not None:
+                kwargs.update(release_after_seconds=body.release_after_seconds, idempotency_key=body.idempotency_key)
             return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb=verb, actor=_actor(request), **kwargs)
+        except acp.ControlPlaneStaleSelection:
+            raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
         except LookupError:
             raise HTTPException(404, _FLEET_EMPTY[verb], headers=_PRIVATE) from None
 
 
 def _run_fleet_action(
-    request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb, reason: str | None,
+    request: Request, selection: acp.BulkSelection, body: BulkActionIn,
 ) -> acp.BulkControlResult:
     # A queued apply must recheck the operator before it can change any target.
     with reviewed_control_admission():
         with single_read(fresh=True):
-            _require_control_page_access(request, _fleet_permission(verb), write=True)
+            _require_control_page_access(request, _fleet_permission(body.verb), write=True)
             if not acp.enabled(strict=True):
                 raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
             actor = _actor(request)
         # Don't pin configuration across effects. A later target must see a
         # deployment pin added after an earlier target was processed.
-        return acp.bulk_action(selection, verb=verb, actor=actor, reason=_reviewed_pause_reason(reason, verb))
+        reason = _reviewed_fleet_reason(body.reason, body.verb, body.release_after_seconds)
+        timing = {} if body.release_after_seconds is None else {
+            "release_after_seconds": body.release_after_seconds, "idempotency_key": body.idempotency_key,
+        }
+        return acp.bulk_action(selection, verb=body.verb, actor=actor, reason=reason, **timing)
 
 
 def _fleet_action_uncertain(selection: acp.BulkSelection, verb: FleetReviewVerb) -> HTTPException:
-    targets = "isolations" if verb == "release" else "pauses"
+    targets = "isolations" if verb in {"contain", "release"} else "pauses"
     return HTTPException(503, {
         "code": f"bulk_{verb}_needs_review",
         "message": f"Some {targets} may have changed. Check Agent controls and the Audit trail before reviewing again.",
@@ -580,22 +562,34 @@ def _fleet_action_uncertain(selection: acp.BulkSelection, verb: FleetReviewVerb)
     }, headers=_PRIVATE)
 
 
-def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSelection, verb: FleetReviewVerb) -> JSONResponse:
+def _fleet_action_receipt(
+    result: acp.BulkControlResult, selection: acp.BulkSelection, verb: FleetReviewVerb, seconds: float | None,
+) -> JSONResponse:
     if (result.verb != verb or result.selection != selection or result.audit_written is not True
             or tuple(item.principal for item in result.results) != selection.principals):
         raise _fleet_action_uncertain(selection, verb)
-    changed = {"release": "Isolation ended.", "resume": "Pause ended.", "suspend": "Paused."}[verb]
-    action = "pause" if verb == "suspend" else verb
+    changed = {"contain": "Isolated.", "release": "Isolation ended.", "resume": "Pause ended.", "suspend": "Paused."}[verb]
+    action = {"contain": "isolation", "suspend": "pause"}.get(verb, verb)
+    timed = seconds is not None
     items = []
     for item in result.results:
         if (item.verb != verb or item.audit_written is not True
                 or (item.ok is not True and (item.ok is not False or item.code != "stale_selection"))):
             raise _fleet_action_uncertain(selection, verb)
+        detail = changed if item.ok else f"This target changed. No {action} was applied to it."
+        timing = {}
+        if timed:
+            if item.release_scheduled is not item.ok:
+                raise _fleet_action_uncertain(selection, verb)
+            timing["release_scheduled"] = item.release_scheduled
+            if item.ok:
+                detail = ("Already isolated. The reviewed release remains scheduled." if item.code == "idempotent_replay"
+                          else "Isolated. Scheduled release is eligible after the reviewed wait.")
         items.append({
             "verb": verb, "principal": item.principal, "ok": item.ok,
             "code": None if item.ok else "stale_selection",
             "audit_written": True, "notes": [],
-            "detail": changed if item.ok else f"This target changed. No {action} was applied to it.",
+            "detail": detail, **timing,
         })
     ok = all(item["ok"] for item in items)
     if result.ok is not ok:
@@ -603,17 +597,19 @@ def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSele
     return JSONResponse(status_code=200 if ok else 409, content={
         "verb": verb, "selection": selection.to_dict(), "results": items,
         "ok": ok, "audit_written": True, "notes": [],
+        **({"release_after_seconds": seconds} if timed else {}),
     }, headers=_PRIVATE)
 
 
 async def _apply_fleet_action(
-    request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb, reason: str | None,
+    request: Request, selection: acp.BulkSelection, body: BulkActionIn,
 ) -> JSONResponse:
+    verb = body.verb
     await run_in_threadpool(_require_control_page_access, request, _fleet_permission(verb), write=True)
     if selection.verb != verb:
         raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE)
     try:
-        result = await run_in_threadpool(_run_fleet_action, request, selection, verb, reason)
+        result = await run_in_threadpool(_run_fleet_action, request, selection, body)
     except acp.ControlPlaneStaleSelection:
         raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
     except HTTPException as exc:
@@ -621,7 +617,7 @@ async def _apply_fleet_action(
         raise
     except Exception:  # noqa: BLE001 -- a dependency or audit failure can follow an applied row
         raise _fleet_action_uncertain(selection, verb) from None
-    return _fleet_action_receipt(result, selection, verb)
+    return _fleet_action_receipt(result, selection, verb, body.release_after_seconds)
 
 
 def _release_check_uncertain(code: str) -> dict:
@@ -640,7 +636,7 @@ def _release_check_response(results: list[acp.ControlResult]) -> JSONResponse:
             message = "The scheduled release could not be confirmed."
         elif result.code == "superseded":
             summary["superseded"] += 1
-            message = "The original isolation changed. Its replacement was left in place."
+            message = "The isolation or its controls changed. No release was applied."
         elif result.code == "already_released":
             summary["already_ended"] += 1
             message = "The original isolation had already ended."
@@ -902,33 +898,7 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         """Apply one verb only to an exact, still-current reviewed selection."""
 
         selection = body.selection.to_core()
-        if body.verb in {"release", "resume", "suspend"}:
-            return await _apply_fleet_action(request, selection, body.verb, body.reason)
-        if selection.verb is not None:
-            raise HTTPException(409, _FLEET_STALE[selection.verb], headers=_PRIVATE)
-        scheduled = body.release_after_seconds is not None
-        if scheduled:
-            await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
-        elif body.verb == "contain":
-            require_permission(request, "admin")
-        else:
-            require_permission(request, "respond")
-        handler = (_admitted_schedule, request, acp.bulk_action) if scheduled else (acp.bulk_action,)
-        result = await _bulk_mutation_call(
-            f"bulk-{body.verb}",
-            selection,
-            *handler,
-            selection,
-            verb=body.verb,
-            actor=_actor(request),
-            reason=body.reason,
-            release_after_seconds=body.release_after_seconds,
-            idempotency_key=body.idempotency_key,
-        )
-        if scheduled and any(item.audit_written is not True or item.code == "schedule_unavailable"
-                             for item in result.results):
-            return JSONResponse(status_code=503, content=result.to_dict(), headers=_PRIVATE)
-        return _bulk_result_response(result)
+        return await _apply_fleet_action(request, selection, body)
 
     @router.get("/timeboxes")
     async def timeboxes(request: Request, response: Response):
@@ -947,11 +917,7 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
 
         await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
         try:
-            results = await _call(
-                _admitted_schedule,
-                request,
-                acp.sweep_timeboxed_releases,
-            )
+            results = await _call(_admitted_due_release_check, request)
         except AuditRefused:
             raise HTTPException(503, _release_check_uncertain("timebox_release_audit_refused"), headers=_PRIVATE) from None
         except HTTPException as exc:

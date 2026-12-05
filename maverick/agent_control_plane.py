@@ -80,7 +80,8 @@ _TIMEBOX_LEASE_SECONDS = 60.0
 _TIMEBOX_SCHEMA = "second-shift.agent-control-plane-timeboxes.v1"
 _SELECTION_SCHEMA = "second-shift.agent-control-plane-selection.v1"
 _FLEET_WIDEN_VERBS = frozenset({"release", "resume"})
-_FLEET_REVIEW_VERBS = _FLEET_WIDEN_VERBS | {"suspend"}
+_FLEET_RESTRICT_VERBS = frozenset({"suspend", "contain"})
+_FLEET_REVIEW_VERBS = _FLEET_WIDEN_VERBS | _FLEET_RESTRICT_VERBS
 
 
 class ControlPlaneError(RuntimeError):
@@ -153,6 +154,7 @@ class ControlResult:
     detail: str = ""
     notes: list[str] = field(default_factory=list)
     audit_written: bool | None = None
+    release_scheduled: bool = False
 
     def to_dict(self) -> dict:
         return {"verb": self.verb, "principal": self.principal, "ok": self.ok,
@@ -223,6 +225,18 @@ class _FleetPauseTarget:
 
     external_identity: str | None = None
     active_goal_id: int | None = None
+
+
+@dataclass(frozen=True)
+class _FleetScheduleReview:
+    root_sha256: str
+    review_sha256: str
+
+
+@dataclass(frozen=True)
+class _FleetTimeboxArm:
+    review: _FleetScheduleReview
+    target: _FleetPauseTarget
 
 
 @dataclass
@@ -640,7 +654,9 @@ def _snapshot_sha256(view: ControlPlaneSnapshot, *, tenant: str) -> str:
     })
 
 
-def _read_fleet_widen_authorities(*, verb: str) -> tuple[dict, dict, frozenset[str], frozenset[str]]:
+def _read_fleet_widen_authorities(
+    *, verb: str, include_pins: bool = False,
+) -> tuple[dict, dict, frozenset[str], frozenset[str]]:
     """Read effective trust, enrollments and pending IDs without UI projections."""
     from . import agent_trust, external_agents
     from .config import single_read
@@ -658,7 +674,7 @@ def _read_fleet_widen_authorities(*, verb: str) -> tuple[dict, dict, frozenset[s
                 str(entry.get("id") or entry.get("origin") or "").strip()
                 for entry in ((cfg or {}).get("agent_trust") or {}).get("agents", [])
                 if isinstance(entry, dict) and entry.get("revoked") is True
-            ) if verb != "release" else frozenset()
+            ) if verb != "release" or include_pins else frozenset()
     except Exception:
         raise ControlPlaneDependencyError("fleet agent identity") from None
     return trust, sidecar, pending, pinned
@@ -787,8 +803,9 @@ def _native_pause_goal_ids() -> dict[str, int]:
         raise ControlPlaneDependencyError("native Fleet Pause work") from None
 
 
-def _select_fleet_pause(
-    tenant: str, platform: str | None, actor: str, *, reason: str,
+def _select_fleet_restrict(
+    tenant: str, platform: str | None, actor: str, *, verb: str, reason: str,
+    seconds: float | None = None, root_sha256: str | None = None,
 ) -> tuple[BulkSelection, dict[str, _FleetPauseTarget]]:
     from .external_agents import PLATFORMS
 
@@ -813,12 +830,13 @@ def _select_fleet_pause(
             targets[principal] = _FleetPauseTarget(external_identity=identity)
     principals = tuple(sorted(targets))
     _require_bulk_target_count(principals)
+    material = [f"second-shift.fleet-{verb}.v1", tenant, platform, actor, reason,
+                [(key, targets[key].active_goal_id, targets[key].external_identity) for key in principals]]
+    if verb == "contain":
+        material += [seconds, root_sha256]
     selection = BulkSelection(
-        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb="suspend",
-        snapshot_sha256=_sha256_payload([
-            "second-shift.fleet-suspend.v1", tenant, platform, actor, reason,
-            [(key, targets[key].active_goal_id, targets[key].external_identity) for key in principals],
-        ]),
+        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb=verb,
+        snapshot_sha256=_sha256_payload(material),
     )
     return selection, targets
 
@@ -840,6 +858,8 @@ def select_bulk(
     verb: str | None = None,
     actor: str = "",
     reason: str | None = None,
+    release_after_seconds: float | None = None,
+    idempotency_key: str | None = None,
 ) -> BulkSelection:
     """Select an exact active-tenant fleet subset from one roster snapshot.
 
@@ -860,10 +880,14 @@ def select_bulk(
     selected_platform = (
         _check_platform_selector(platform) if platform is not None else None
     )
-    if verb == "suspend" and source is None:
-        return _select_fleet_pause(selected_tenant, selected_platform, _check_actor(actor), reason=_check_reason(reason))[0]
+    seconds, root_key = _fleet_schedule_fields(verb, release_after_seconds, idempotency_key)
+    if verb in _FLEET_RESTRICT_VERBS and source is None:
+        return _select_fleet_restrict(
+            selected_tenant, selected_platform, _check_actor(actor), verb=verb, reason=_check_reason(reason),
+            seconds=seconds, root_sha256=_fleet_timebox_root(selected_tenant, root_key),
+        )[0]
     if reason is not None:
-        raise ValueError("only a Pause review accepts a reason")
+        raise ValueError("only a Pause or Isolate review accepts a reason")
     if verb is not None:
         if verb not in _FLEET_WIDEN_VERBS or source is not None:
             raise ValueError("this action does not accept a reviewed source")
@@ -895,6 +919,7 @@ def select_bulk(
 
 def _refresh_bulk_selection(
     selection: BulkSelection, *, verb: str, actor: str, reason: str | None,
+    seconds: float | None = None, root_sha256: str | None = None,
 ) -> dict[str, _FleetWidenTarget] | dict[str, _FleetPauseTarget]:
     if not isinstance(selection, BulkSelection):
         raise TypeError("selection must be a BulkSelection")
@@ -908,8 +933,11 @@ def _refresh_bulk_selection(
     try:
         if selection.verb in _FLEET_REVIEW_VERBS:
             platform = _check_platform_selector(selection.platform) if selection.platform is not None else None
-            if verb == "suspend":
-                fresh, targets = _select_fleet_pause(selection.tenant, platform, actor, reason=_check_reason(reason))
+            if verb in _FLEET_RESTRICT_VERBS:
+                fresh, targets = _select_fleet_restrict(
+                    selection.tenant, platform, actor, verb=verb, reason=_check_reason(reason),
+                    seconds=seconds, root_sha256=root_sha256,
+                )
             else:
                 fresh, targets = _select_fleet_widen(selection.tenant, platform, actor, verb=verb)
         else:
@@ -1005,8 +1033,15 @@ def _validate_timebox_record(key: object, value: object) -> dict[str, Any]:
     }
     if not isinstance(key, str) or not _valid_sha256(key):
         raise ValueError("timebox record key is invalid")
-    if not isinstance(value, dict) or set(value) != expected:
+    fleet_fields = {"fleet_root_sha256", "fleet_review_sha256"}
+    if not isinstance(value, dict) or not expected <= value.keys() or set(value) - expected - fleet_fields - {"fleet_release_identity"}:
         raise ValueError("timebox record shape is invalid")
+    if fleet_fields & value.keys() and not all(_valid_sha256(value.get(field)) for field in fleet_fields):
+        raise ValueError("timebox fleet review digest is invalid")
+    if "fleet_release_identity" in value and (
+        not fleet_fields <= value.keys() or not _valid_sha256(value["fleet_release_identity"])
+    ):
+        raise ValueError("timebox fleet release identity is invalid")
     if value.get("idempotency_sha256") != key or not _valid_sha256(
         value.get("request_sha256")
     ) or not _valid_sha256(value.get("reason_sha256")):
@@ -1179,8 +1214,25 @@ def _timebox_idempotency_sha256(tenant: str, key: str) -> str:
     ).hexdigest()
 
 
+def _fleet_timebox_root(tenant: str, key: str | None) -> str | None:
+    return _sha256_payload(["second-shift.fleet-timebox-root.v1", tenant, key]) if key is not None else None
+
+
+def _fleet_schedule_fields(
+    verb: str | None, release_after_seconds: float | None, idempotency_key: str | None,
+) -> tuple[float | None, str | None]:
+    if release_after_seconds is None:
+        if idempotency_key is not None:
+            raise ValueError("idempotency_key applies only to time-boxed isolation")
+        return None, None
+    if verb != "contain" or idempotency_key is None:
+        raise ValueError("scheduled Fleet Isolate requires a release delay and idempotency_key")
+    return _check_timebox_seconds(release_after_seconds), _check_timebox_idempotency_key(idempotency_key)
+
+
 def _timebox_request_sha256(
     *, tenant: str, principal: str, actor: str, reason: str, seconds: float,
+    fleet: _FleetScheduleReview | None = None,
 ) -> tuple[str, str]:
     reason_sha256 = hashlib.sha256(reason.encode("utf-8")).hexdigest()
     return _sha256_payload({
@@ -1190,6 +1242,7 @@ def _timebox_request_sha256(
         "actor_sha256": hashlib.sha256(actor.encode("utf-8")).hexdigest(),
         "reason_sha256": reason_sha256,
         "release_after_seconds": seconds,
+        **({"fleet_review_sha256": fleet.review_sha256} if fleet is not None else {}),
     }), reason_sha256
 
 
@@ -1200,17 +1253,25 @@ def _timebox_marker(operation_id: str) -> str:
 def _reserve_timebox(
     *, tenant: str, principal: str, request_sha256: str, reason_sha256: str,
     idempotency_sha256: str, operation_id: str, seconds: float, now: float,
+    fleet: _FleetScheduleReview | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Reserve one idempotent arm operation before touching enforcement."""
 
     def _mutate(state: dict[str, Any]):
         records = state["records"]
+        if fleet is not None and any(
+            record.get("fleet_root_sha256") == fleet.root_sha256
+            and record.get("fleet_review_sha256") != fleet.review_sha256 for record in records.values()
+        ):
+            raise ControlPlaneStaleSelection("This scheduled group was already used for a different review.")
         existing = records.get(idempotency_sha256)
         if existing is not None:
             if existing["request_sha256"] != request_sha256:
                 raise ValueError(
                     "idempotency_key was already used for a different containment"
                 )
+            if fleet is not None:
+                return "existing", dict(existing)
             if existing["status"] == "arming":
                 if float(existing["lease_until"]) > now:
                     return "in_progress", dict(existing)
@@ -1236,6 +1297,8 @@ def _reserve_timebox(
             "lease_until": now + _TIMEBOX_LEASE_SECONDS,
             "attempts": 1,
             "error_code": "",
+            **({"fleet_root_sha256": fleet.root_sha256, "fleet_review_sha256": fleet.review_sha256}
+               if fleet is not None else {}),
         }
         records[idempotency_sha256] = record
         return "claimed", dict(record)
@@ -1265,6 +1328,7 @@ def _finish_timebox(
     generation: str | None = None,
     error_code: str = "",
     claim: dict[str, Any],
+    fleet_release_identity: str | None = None,
 ) -> dict[str, Any]:
     if status not in _TIMEBOX_STATUSES:
         raise ValueError("invalid timebox status")
@@ -1277,6 +1341,8 @@ def _finish_timebox(
         record["error_code"] = error_code
         if generation is not None:
             record["generation"] = generation
+        if fleet_release_identity is not None:
+            record["fleet_release_identity"] = fleet_release_identity
 
     return _update_timebox(idempotency_sha256, _finish)
 
@@ -1449,6 +1515,7 @@ def contain(principal: str, *, reason: str, actor: str = "",
             registry: Any | None = None, edges: dict[str, Any] | None = None,
             expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
             _revoked_at: float | None = None,
+            _before_write: Callable[[], None] | None = None,
             ) -> ControlResult:
     """Incident response: the security plane's containment, from the console.
 
@@ -1499,7 +1566,8 @@ def contain(principal: str, *, reason: str, actor: str = "",
         outcome = edr_contain(principal, reason=f"{actor}: {reason}",
                               registry=registry, edges=edges, now=_revoked_at,
                               durable_apply=_apply_external_authorities,
-                              expected_revocation=expected_revocation)
+                              expected_revocation=expected_revocation,
+                              **({"before_write": _before_write} if _before_write is not None else {}))
         result.notes.extend(outcome.notes)
         result.notes.extend(f"failed: {f}" for f in outcome.failed)
         result.ok = outcome.contained
@@ -1596,6 +1664,7 @@ def contain_timeboxed(
     release_after_seconds: float,
     idempotency_key: str,
     actor: str = "",
+    _fleet: _FleetTimeboxArm | None = None,
 ) -> TimeboxedContainment:
     """Contain one principal and durably schedule a generation-bound release.
 
@@ -1624,6 +1693,7 @@ def contain_timeboxed(
         actor=actor,
         reason=reason,
         seconds=seconds,
+        fleet=_fleet.review if _fleet is not None else None,
     )
     operation_id = f"tb-{secrets.token_hex(12)}"
     if len(reason) + len(_timebox_marker(operation_id)) + 1 > _MAX_REASON:
@@ -1638,17 +1708,61 @@ def contain_timeboxed(
         return _arm_timebox(
             principal, reason=reason, actor=actor, tenant=tenant, seconds=seconds,
             key_sha256=key_sha256, request_sha256=request_sha256, reason_sha256=reason_sha256,
-            operation_id=operation_id,
+            operation_id=operation_id, fleet=_fleet,
         )
+
+
+def _reserve_timebox_arm(principal: str, fleet: _FleetTimeboxArm | None, **params) -> tuple[str, dict[str, Any]]:
+    if fleet is None:
+        return _reserve_timebox(principal=principal, **params)
+    from .revocation import shared
+
+    with ExitStack() as guards:
+        def reserve() -> tuple[str, dict[str, Any]]:
+            _check_fleet_isolation_target(principal, fleet.target, guards)
+            return _reserve_timebox(principal=principal, fleet=fleet.review, **params)
+
+        # Hold the same strict revocations writer across the absence check and
+        # the short reservation, then let it go before the actual protected CAS.
+        return shared().run_if_unprotected(principal, reserve, require_absent=True)
+
+
+def _finish_fleet_timebox_arm(
+    claim: dict[str, Any], result: ControlResult, *, actor: str, generation: str,
+    release_identity: str | None,
+) -> TimeboxedContainment:
+    result.detail = "isolation confirmed; checking the release schedule"
+    audited = _audit_timebox_result(
+        _timebox_result(claim, result), actor=actor, verb="timebox-contain", require_control_audit=True,
+    )
+    if result.audit_written is True:
+        try:
+            record = _finish_timebox(
+                claim["idempotency_sha256"], status="scheduled", now=time.time(), generation=generation,
+                claim=claim, fleet_release_identity=release_identity,
+            )
+            result.detail = "isolated and eligible for release after the saved deadline"
+            return _timebox_result(record, result)
+        except ControlPlaneError:
+            pass
+    # An unconfirmed Fleet plan is not due. Retain the original restrictive
+    # isolation and let the operator review its current state without replaying.
+    result.ok = False
+    result.code = "schedule_unavailable"
+    result.detail = "isolation may remain in place; the release schedule could not be confirmed"
+    return audited
 
 
 def _arm_timebox(
     principal: str, *, reason: str, actor: str, tenant: str, seconds: float,
     key_sha256: str, request_sha256: str, reason_sha256: str, operation_id: str,
+    fleet: _FleetTimeboxArm | None,
 ) -> TimeboxedContainment:
-    phase, record = _reserve_timebox(
+    from .audit import AuditRefused
+
+    phase, record = _reserve_timebox_arm(
+        principal, fleet,
         tenant=tenant,
-        principal=principal,
         request_sha256=request_sha256,
         reason_sha256=reason_sha256,
         idempotency_sha256=key_sha256,
@@ -1656,6 +1770,8 @@ def _arm_timebox(
         seconds=seconds,
         now=time.time(),
     )
+    if fleet is not None and phase != "claimed":
+        raise ControlPlaneDependencyError("the existing scheduled group")
     if phase == "in_progress":
         raise ControlPlaneError(
             "time-boxed containment with this idempotency_key is already in progress"
@@ -1712,7 +1828,7 @@ def _arm_timebox(
                 _timebox_result(record, result), actor=actor, verb="timebox-contain",
             )
 
-        if observed is not None and observed.protected:
+        if fleet is None and observed is not None and observed.protected:
             record = _finish_timebox(
                 key_sha256,
                 status="failed",
@@ -1732,12 +1848,15 @@ def _arm_timebox(
             )
 
         try:
-            result = contain(
-                principal, reason=marked_reason, actor=actor, expected_revocation=observed,
-                # The reserved timestamp and exact reason prove ownership even
-                # if the revocation commits but schedule confirmation is lost.
-                _revoked_at=float(record["created_at"]),
-            )
+            revoked_at = float(record["created_at"])
+            if fleet is not None:
+                result, release_identity = _contain_reviewed_fleet_target(
+                    principal, fleet.target, reason=marked_reason, actor=actor, revoked_at=revoked_at,
+                )
+            else:
+                result = contain(
+                    principal, reason=marked_reason, actor=actor, expected_revocation=observed, _revoked_at=revoked_at,
+                )
         except ControlPlaneStaleSelection:
             record, result = _superseded_timebox(
                 record, now=time.time(), verb="contain",
@@ -1764,6 +1883,10 @@ def _arm_timebox(
             landed = shared().revoked().get(principal)
             if landed is None or not _timebox_arm_matches(record, landed, expected_reason):
                 raise ControlPlaneError("time-boxed containment could not be verified")
+            if fleet is not None:
+                return _finish_fleet_timebox_arm(
+                    record, result, actor=actor, generation=landed.generation, release_identity=release_identity,
+                )
             record = _finish_timebox(
                 key_sha256,
                 status="scheduled",
@@ -1772,6 +1895,8 @@ def _arm_timebox(
                 claim=record,
             )
             result.detail = "isolated and eligible for release after the saved deadline"
+        except AuditRefused:
+            raise
         except Exception:
             # The protected containment is intentionally left live. Its durable
             # arming record and marker let the same idempotency key recover a
@@ -1801,7 +1926,7 @@ def _observed_release_generation(principal: str) -> str:
 
 def _release_with_identity_guard(
     principal: str, *, registry: Any | None, clear: Callable[[], None],
-    generation: str | None, identity: str | None,
+    generation: str | None, identity: str | None, require_unpinned: bool,
 ):
     from .agent_edr import release as edr_release
     from .authority_effects import authority_effect_fence
@@ -1812,7 +1937,9 @@ def _release_with_identity_guard(
             # write locks. Only then take the existing trust/effect fence, and
             # keep it through publication (not just the dependent-store clear).
             guards.enter_context(authority_effect_fence())
-            if not _matches_fleet_widen_identity(principal, identity, verb="release"):
+            if not _matches_fleet_widen_identity(
+                principal, identity, verb="release", require_unpinned=require_unpinned,
+            ):
                 raise RevocationGenerationMismatch("the reviewed release identity changed")
             clear()
 
@@ -1825,6 +1952,7 @@ def _release_with_identity_guard(
 def release(principal: str, *, actor: str = "", registry: Any | None = None,
             expected_generation: str | None = None,
             _expected_identity: str | None = None,
+            _require_unpinned: bool = False,
             ) -> ControlResult:
     """Undo a :func:`contain`: unrevoke, unseal, and (external) lift the
     gateway's containment and the trust revocation.
@@ -1895,6 +2023,7 @@ def release(principal: str, *, actor: str = "", registry: Any | None = None,
         outcome = _release_with_identity_guard(
             principal, registry=registry, clear=_clear_external_authorities,
             generation=expected_generation, identity=_expected_identity,
+            require_unpinned=_require_unpinned,
         )
         result.notes.extend(outcome.notes)
         result.notes.extend(f"failed: {f}" for f in outcome.failed)
@@ -2036,9 +2165,15 @@ def _release_due_timebox(
         if (not observed.protected or observed.generation != generation
                 or not re.fullmatch(r"[0-9a-f]{32}", generation)):
             raise ControlPlaneStaleSelection("The scheduled isolation is no longer current.")
+        identity = claim.get("fleet_release_identity")
+        if "fleet_root_sha256" in claim and is_external(principal) and identity is None:
+            raise ControlPlaneStaleSelection("The scheduled isolation has no verified external identity.")
         # The checked generation also reaches the strict writer. An ancestor
         # may isolate this target without taking its principal lock in between.
-        result = release(principal, actor=actor, expected_generation=generation)
+        result = release(
+            principal, actor=actor, expected_generation=generation,
+            **({"_expected_identity": identity, "_require_unpinned": True} if identity is not None else {}),
+        )
     except ControlPlaneStaleSelection:
         record, result = _superseded_timebox(
             claim, now=now, verb="timebox-release",
@@ -2111,10 +2246,8 @@ _BULK_VERBS = frozenset({"suspend", "resume", "contain", "release"})
 def _derived_bulk_timebox_key(root_key: str, principal: str) -> str:
     """Derive a stable per-principal key without persisting the caller key."""
 
-    digest = hashlib.sha256(
-        f"second-shift.agent-control-plane.bulk-timebox.v1:{root_key}:{principal}".encode()
-    ).hexdigest()
-    return f"bulk-{digest}"
+    digest = _sha256_payload(["second-shift.agent-control-plane.reviewed-fleet-timebox.v1", root_key, principal])
+    return f"fleet-{digest}"
 
 
 def _bulk_failure_result(
@@ -2132,10 +2265,13 @@ def _bulk_failure_result(
 
 def _matches_fleet_widen_identity(
     principal: str, identity: str | None, *, verb: str, pause: Revocation | None = None,
+    require_unpinned: bool = False,
 ) -> bool:
-    current = _fleet_widen_identity(
-        _external_id(principal), *_read_fleet_widen_authorities(verb=verb), verb=verb, pause=pause,
-    )
+    agent_id = _external_id(principal)
+    authorities = _read_fleet_widen_authorities(verb=verb, include_pins=require_unpinned)
+    if require_unpinned and agent_id in authorities[3]:
+        return False
+    current = _fleet_widen_identity(agent_id, *authorities, verb=verb, pause=pause)
     return current is not None and identity is not None and secrets.compare_digest(current, identity)
 
 
@@ -2270,6 +2406,122 @@ def _suspend_fleet_member(principal: str, target: _FleetPauseTarget, *, actor: s
     return _audit_result(result, actor, reason if result.ok else result.detail)
 
 
+def _check_fleet_isolation_target(principal: str, target: _FleetPauseTarget, guards: ExitStack) -> None:
+    from .authority_effects import authority_effect_fence
+
+    if target.external_identity is None:
+        current = _native_pause_goal_still_active(principal, target.active_goal_id)
+    else:
+        guards.enter_context(authority_effect_fence())
+        current = _matches_fleet_widen_identity(principal, target.external_identity, verb="suspend")
+    if not current:
+        raise RevocationSelectionMismatch("the reviewed active target changed")
+
+
+def _contain_reviewed_fleet_target(
+    principal: str, target: _FleetPauseTarget, *, reason: str, actor: str, revoked_at: float | None = None,
+) -> tuple[ControlResult, str | None]:
+    with ExitStack() as guards:
+        result = contain(
+            principal, reason=reason, actor=actor, expected_revocation=None, _revoked_at=revoked_at,
+            _before_write=lambda: _check_fleet_isolation_target(principal, target, guards),
+        )
+        identity = None
+        if revoked_at is not None and result.ok and is_external(principal):
+            # The shared effect fence acquired at the protected writer is
+            # still held while reading the now-landed external authority.
+            identity = _fleet_widen_identity(
+                _external_id(principal), *_read_fleet_widen_authorities(verb="release"), verb="release",
+            )
+            if identity is None:
+                raise ControlPlaneDependencyError("the scheduled isolation identity")
+        return result, identity
+
+
+def _contain_fleet_member(
+    principal: str, target: _FleetPauseTarget, *, actor: str, reason: str,
+    seconds: float | None, root_key: str | None, review: _FleetScheduleReview | None,
+) -> ControlResult:
+    from .revocation import shared
+
+    try:
+        if seconds is not None and root_key is not None and review is not None:
+            timebox = contain_timeboxed(
+                principal, reason=reason, actor=actor, release_after_seconds=seconds,
+                idempotency_key=_derived_bulk_timebox_key(root_key, principal),
+                _fleet=_FleetTimeboxArm(review, target),
+            )
+            result = timebox.result
+            if result.code == "superseded":
+                result.code = "stale_selection"
+            result.release_scheduled = bool(
+                timebox.status == "scheduled" and result.ok and result.audit_written is True
+                and re.fullmatch(r"[0-9a-f]{32}", timebox.containment_generation)
+            )
+            return result
+        with shared().containment_authority(principal):
+            return _contain_reviewed_fleet_target(principal, target, reason=reason, actor=actor)[0]
+    except (ControlPlaneStaleSelection, RevocationSelectionMismatch):
+        result = ControlResult(
+            "contain", principal, ok=False, code="stale_selection",
+            detail="the reviewed work or identity changed; no isolation was applied",
+        )
+        return _audit_result(result, actor, result.detail)
+
+
+def _fleet_schedule_review(selection: BulkSelection, root_key: str | None) -> _FleetScheduleReview | None:
+    if root_key is None:
+        return None
+    if selection.verb != "contain" or selection.tenant != _active_tenant_scope():
+        raise ControlPlaneStaleSelection("Select the exact group for scheduled isolation again.")
+    root = _fleet_timebox_root(selection.tenant, root_key)
+    assert root is not None
+    return _FleetScheduleReview(root, _sha256_payload([
+        "second-shift.fleet-timebox-review.v1", selection.tenant, selection.platform, selection.principals,
+        selection.snapshot_sha256, selection.captured_at,
+    ]))
+
+
+def _replay_fleet_schedule(
+    selection: BulkSelection, review: _FleetScheduleReview, *, actor: str, reason: str, seconds: float, root_key: str,
+) -> BulkControlResult | None:
+    records = [row for row in timeboxed_containments() if row.get("fleet_root_sha256") == review.root_sha256]
+    if not records:
+        return None
+    by_principal = {row["principal"]: row for row in records}
+    if tuple(sorted(by_principal)) != selection.principals or len(by_principal) != len(records):
+        raise ControlPlaneStaleSelection("The original scheduled group could not be confirmed. Nothing was changed.")
+    current = _revocations()
+    for principal in selection.principals:
+        row = by_principal[principal]
+        request, _ = _timebox_request_sha256(
+            tenant=selection.tenant, principal=principal, actor=actor, reason=reason, seconds=seconds, fleet=review,
+        )
+        marker_reason = f"{actor}: {reason} {_timebox_marker(row['operation_id'])}"
+        observed = current.get(principal)
+        if (row.get("fleet_review_sha256") != review.review_sha256
+                or row["idempotency_sha256"] != _timebox_idempotency_sha256(
+                    selection.tenant, _derived_bulk_timebox_key(root_key, principal),
+                )
+                or row["request_sha256"] != request or row["status"] != "scheduled"
+                or observed is None or observed.generation != row["generation"]
+                or not _timebox_arm_matches(row, observed, marker_reason)
+                or is_external(principal) and not _matches_fleet_widen_identity(
+                    principal, row.get("fleet_release_identity"), verb="release", require_unpinned=True,
+                )):
+            raise ControlPlaneStaleSelection("The original scheduled group could not be confirmed. Nothing was changed.")
+
+    # Fleet rows become scheduled only after their original native and timed
+    # audits landed. A retry observes that durable proof; it starts no writer.
+    results = [ControlResult(
+        "contain", principal, ok=True, code="idempotent_replay", audit_written=True, release_scheduled=True,
+        detail="the original isolation remains scheduled; nothing was changed",
+    ) for principal in selection.principals]
+    written = _audit("bulk-contain-replay", "*", actor, True, "reviewed existing scheduled isolations",
+                     selection_sha256=selection.snapshot_sha256, target_count=len(results))
+    return BulkControlResult("contain", selection, results, ok=True, audit_written=written)
+
+
 def bulk_action(
     selection: BulkSelection,
     *,
@@ -2298,22 +2550,22 @@ def bulk_action(
     selected_reason = _check_reason(reason) if requires_reason else None
     if not requires_reason and reason is not None:
         raise ValueError(f"bulk {verb} does not accept a reason")
-    if release_after_seconds is not None and verb != "contain":
-        raise ValueError("release_after_seconds applies only to bulk contain")
-    selected_seconds: float | None = None
-    root_key: str | None = None
-    if release_after_seconds is not None:
-        selected_seconds = _check_timebox_seconds(release_after_seconds)
-        if idempotency_key is None:
-            raise ValueError("time-boxed bulk containment requires idempotency_key")
-        root_key = _check_timebox_idempotency_key(idempotency_key)
-    elif idempotency_key is not None:
-        raise ValueError("idempotency_key applies only to time-boxed bulk containment")
+    selected_seconds, root_key = _fleet_schedule_fields(verb, release_after_seconds, idempotency_key)
+    schedule_review = _fleet_schedule_review(selection, root_key)
+    if schedule_review is not None and selected_seconds is not None and root_key is not None:
+        replay = _replay_fleet_schedule(
+            selection, schedule_review, actor=actor, reason=selected_reason or "", seconds=selected_seconds, root_key=root_key,
+        )
+        if replay is not None:
+            return replay
 
     # Never use the supplied object as a live wildcard. This fresh scan checks
     # both the complete state digest and the exact membership before any row
     # reaches the existing containment/revocation authority.
-    guarded_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor, reason=selected_reason)
+    guarded_targets = _refresh_bulk_selection(
+        selection, verb=verb, actor=actor, reason=selected_reason, seconds=selected_seconds,
+        root_sha256=schedule_review.root_sha256 if schedule_review is not None else None,
+    )
     results: list[ControlResult] = []
     with _trace_control_operation(
         "agent_control_plane.bulk_action",
@@ -2336,22 +2588,10 @@ def bulk_action(
                     result = _resume_fleet_member(principal, guarded_targets[principal], actor=actor)
                 elif verb == "release":
                     result = _release_fleet_member(principal, guarded_targets[principal], actor=actor)
-                elif selected_seconds is not None:
-                    timebox = contain_timeboxed(
-                        principal,
-                        reason=selected_reason or "",
-                        release_after_seconds=selected_seconds,
-                        idempotency_key=_derived_bulk_timebox_key(
-                            root_key or "", principal,
-                        ),
-                        actor=actor,
-                    )
-                    result = timebox.result
                 else:
-                    result = contain(
-                        principal,
-                        reason=selected_reason or "",
-                        actor=actor,
+                    result = _contain_fleet_member(
+                        principal, guarded_targets[principal], actor=actor, reason=selected_reason or "",
+                        seconds=selected_seconds, root_key=root_key, review=schedule_review,
                     )
             except (KeyboardInterrupt, SystemExit):
                 raise
@@ -2380,8 +2620,8 @@ def bulk_action(
                 # A previous row may have changed. Stop before another
                 # action rather than claim a completed batch without evidence.
                 raise AuditRefused(f"a fleet {verb} audit could not be confirmed")
-            if verb in {"resume", "suspend"} and not result.ok and result.code != "stale_selection":
-                # Only a known, audited no-op permits continuing a Pause/Resume
+            if verb in {"resume", "suspend", "contain"} and not result.ok and result.code != "stale_selection":
+                # Only a known, audited no-op permits continuing the group
                 # batch. A partial receipt lets the caller reconcile safely.
                 break
     summary = BulkControlResult(
