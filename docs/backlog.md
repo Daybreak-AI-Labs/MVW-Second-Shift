@@ -4450,6 +4450,55 @@ draft. Its eight cases passed static checks but have not run. Later
 writer effects, no-key export, a Factory writer and rollback remain
 open. The local preview did not change.
 
+## Ninety-fifth local verification pass
+
+For SS-05 and SS-10, the dormant `63ff9b7` draft on
+`codex/factory-reservation-rest-post-body-final` checks the exact roster
+again after REST bearer body admission, before updating last-seen or
+routing to agent work. It uses the roster read that last-seen already
+made, with strict parsing. If a stamp is due, it checks again inside the
+existing effect fence and strict roster lock. A reservation or unreadable
+authority returns the generic unauthorized response. A missing exact
+row or document remains compatible with ordinary trust-only routing.
+Optional stamp lock or save failures do not turn a readable, eligible
+request into a denial. Signed-body authentication is not changed by
+this check.
+
+Review of `1f7fb59` found that a second error during lock cleanup
+could mask a refusal already observed inside the writer. The follow-up
+keeps the original refusal through cleanup and still signals the
+failure inside the lock so the writer rolls back. The two regression
+cases combine a synthetic cleanup failure with a marked or unreadable
+record. Other cases cover ordinary routing with missing data or an
+optional bookkeeping failure. Existing REST, roster, and worker
+coordination tests were included. The exact build passed 273 focused
+SQLite tests with six skips in each posture. Ruff and whitespace
+checks passed.
+
+All twelve cases passed in each posture against restricted PostgreSQL
+16 with the deployment kit's eight-connection pool. The ordinary
+recent-stamp path used one exact read and one checkout after body
+admission, without taking a writer lock. Late refusal cases entered
+the real writer, then used synthetic read and cleanup faults. Those
+refusals changed no persisted revision, authority, or audit. Ordinary
+optional stamp failures still routed. The fixture used labels, not
+issued credentials, and was removed.
+
+On the installed SQLite wheel, ten late refusals across two clean
+starts matched the private unauthorized response for unknown labels.
+They included two simulated lock-cleanup failures after a marked read.
+None stamped last-seen, recorded an audit event, took a rate bucket or
+reached mocked work. The authority bytes stayed unchanged. The ordinary
+recent and optional write-failure controls reached the mocked handler.
+No real credential or live agent action was used. The fixture was removed.
+
+This does not make later screen, approval, or run effects atomic with
+the fresh read. The tests-only `c159d45` draft specifies seven screen
+cases for the fresh authority, approval and denial writers. It passed
+syntax, Ruff and whitespace checks and has not run. The writer-specific
+guards, no-key export, Factory writer and rollback remain open. The
+local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
