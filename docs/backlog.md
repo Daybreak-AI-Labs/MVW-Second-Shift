@@ -4499,6 +4499,53 @@ syntax, Ruff and whitespace checks and has not run. The writer-specific
 guards, no-key export, Factory writer and rollback remain open. The
 local preview did not change.
 
+## Ninety-sixth local verification pass
+
+For SS-05 and SS-10, the dormant `53d3f31` draft on
+`codex/factory-reservation-rest-screen-final` checks exact roster
+authority at REST bearer screening, before any screening verdict audit.
+It checks again inside the existing writers for approval creation and
+denial counts. The bearer trust-denial audit now follows that locked
+check and still precedes the counter write. A reservation or unreadable
+record refuses the request without changing any of those records. The
+follow-up also refuses if a required approval or denial lock is
+unavailable. The Shield path keeps those writer failures separate
+from scanner failures, so they do not produce a scanner-error audit.
+Earlier rate accounting can already have occurred. Ordinary screening
+keeps its existing read and no new lock on the Allow path.
+
+The exact build passed 271 focused SQLite tests with 13 skips in each
+posture. Cases covered fresh admission, the halted path, approval and
+denial writers, and a Shield denial with a late marker or unreadable
+authority. The synthetic acquisition faults refused before audit or
+other effects. Ordinary Allow still worked. Ruff and whitespace checks
+passed.
+
+Fourteen cases passed in each posture on restricted PostgreSQL 16,
+using the deployment kit's eight-connection pool and an isolated
+World workspace. Refused requests left both named and World records
+unchanged. Locked marker cases entered an actual roster writer before
+the synthetic read. The new lock-fault cases stopped before acquiring
+that lock. The ordinary control used one roster read and one trust
+read without a writer lock. The database was removed.
+
+The final installed SQLite wheel repeated fourteen synthetic refusals
+across two clean starts at the native screening, approval and denial
+boundaries. This included Shield denial with a required lock refusal
+before acquisition. The private unauthorized response had no approval,
+authority, audit or incident effect from the refused screen. The
+ordinary control used the native policy and wrote one signed Allow
+audit per start. The first event survived restart. The fixture used
+labels and simulated faults, not real keys, live work or an actual lock
+failure. It was removed.
+
+This does not make Allow atomic with later enrollment changes, and it
+does not change approval polling, signed-body or execute callers, or
+the live run writers. The tests-only `a3bef92` draft specifies six
+cases at the first Start and Heartbeat authority read. Syntax, Ruff and
+whitespace checks passed, and the tests have not run. No-key export,
+Factory writer and rollback remain open. The local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
