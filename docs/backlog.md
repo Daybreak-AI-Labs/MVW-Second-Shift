@@ -5004,6 +5004,61 @@ settlement, then verify that entry with the exact audit reader under
 the appropriate authority. Do not infer historical addresses from timestamps or append
 a replacement simply because retention removed a known row.
 
+## One hundred and sixth local verification pass
+
+For SS-06 and SS-10, dormant runtime `8212a42` can persist the signed
+audit address with the first acknowledged Factory vote in World. An
+internal caller must supply the full exact vote along with the writer's
+address. The same transaction records the delivery time and address,
+then handles the existing quorum finalization. Exact retries preserve
+the original time and address. A changed address, unrelated vote or
+workspace, or attempt to add an address to a previously delivered
+legacy vote is refused. Ordinary delivery still uses its existing path.
+
+The forward v62 migration adds one nullable column. Existing pending
+and delivered rows are not backfilled, and old binaries that reject
+newer World schemas are not a supported downgrade. The address records
+what the trusted signed writer returned. This database seam does not
+look into audit files under a database lock and does not prove that the
+signed row is still retained. No native route opts in, and no new
+Factory publication path was enabled.
+
+The `codex/factory-signed-audit-ack` candidate, with tests-only head
+`8a29e81`, passed 239 focused tests and 13 skips in each SQLite posture.
+Seven new cases used real signed rows to check first delivery, retained
+quorum, failure rollback, immutable retry, scoped reads, and migration
+from v61 without inventing an old address. The migration tests also
+verify the complete current ladder. Ruff and whitespace checks passed.
+
+Five cases passed in each configuration on restricted PostgreSQL 16
+with forced RLS and a size-eight pool. One UPDATE stored the time and
+address together on the pending outbox row. A late guard refusal rolled
+back both pieces and finalization. The already signed row remained
+available for a healthy retry. Reopening showed the original timestamp
+and address, with no new outbox row version on an exact retry. Final
+delivery alone did not take effect while an earlier vote was pending.
+The fixed migration test upgraded a physical v61 fixture, preserved
+historic delivery without an address, and allowed an unacknowledged vote
+to obtain its first address. The disposable database was removed.
+
+The installed SQLite v62 fixture used a signed native vote to create
+one real pending outbox record. The operator could not self-approve,
+and a Viewer could not read the exact queue request. A clean process
+verified the real signed row and used the opt-in acknowledgment to
+store its address, delivery time, and approved outcome. Another clean
+process reopened the store, refused a copied mismatched address and
+preserved both values on the exact retry. It verified the same signed
+row, with no duplicate audit or change to the waiting Factory version
+or roster. No new route, agent key, provider or publishing was used.
+The isolated service was removed and the shared sample preview is
+unchanged.
+
+Connecting this to a signed delivery adapter still requires exact
+post-commit readback after an uncertain acknowledgment. A legacy
+delivery stamp alone does not prove that an address was committed.
+Any future opt-in policy must be known before the first vote is
+delivered and must cover every vote that counts toward the quorum.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
