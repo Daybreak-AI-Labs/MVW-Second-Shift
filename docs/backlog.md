@@ -3119,6 +3119,56 @@ Teams decision. It does not yet read actual workflow or Teams evidence.
 All disposable app processes, database resources, and private inputs were
 removed, and the local preview stayed ready on the previous verified build.
 
+## Sixty-seventh local verification pass
+
+For SS-12, the completion-time check verified which original native worker
+held each of the 200 accepted connections as its full HTTP/1.1 response
+finished. The frozen `65f7def` app had 50 connections on each of four
+workers. The driver checked the worker's accepted socket while reading the
+same original client socket, and confirmed the four worker identities
+before and after the run. No request reconnected. All 56 Home, 56 Outside
+agents, 56 Approvals, and 32 Audit responses passed signed content checks.
+The 10,000 retained signed Audit rows stayed unchanged.
+
+The check itself used 69.74 ms of total driver-thread CPU and 73.52 ms of
+elapsed time across 200 checks. Its per-check p95 elapsed time was 0.955 ms.
+The initial and final process snapshots are excluded from that cost and
+were measured separately. This is not the added time seen by a page, and
+it does not show how the observer affects creation or scheduling of other
+requests. A matched control is still needed before using it in a timed
+comparison.
+
+A second run kept a kernel handle for each original worker instead of
+rereading its process details for every check. The same 200-response
+ownership and content checks passed without reconnects, and all four
+handles were verified closed afterward. Compared with the first run,
+the check used 41.87 rather than 69.74 ms of driver-thread CPU and 44.41
+rather than 73.52 ms of elapsed time across 200 responses. Per-check p95
+elapsed time was 0.475 rather than 0.955 ms. This is an observed roughly
+40% CPU reduction in the verifier across two diagnostic runs, not an app
+speedup or an isolated estimate of its impact on request scheduling. The
+next matched control should measure first-header placement and completion
+timing with and without the worker check on fresh equivalent cohorts.
+
+The earlier three-second timeout and final-idle rejection remain as
+separate results. This check used the 15-second read deadline solely to
+complete the untimed signed page proof. It did not run agent workflows,
+Teams, the mixed p95 comparison, or the hosted Round 4 gates.
+
+Ten fake checks passed for the separate mixed-workload receipt gate and
+its new adapter. The adapter keeps the observed HTTP replies separate
+from authoritative PostgreSQL and verified Audit records. The real driver
+still needs to supply both those sources for the same live runs and local
+Teams decision before the mixed comparison can report a result.
+
+For ordinary Approvals, the strongest measured code-level lead is still
+card preparation. The earlier 26-card trace attributed 5.97 ms of
+exclusive worker CPU to it, but its finer probes added too much overhead
+to identify the inner bottleneck. Next compare whole-call CPU on the same
+authorized prepared cards before attempting a change. Keep rendered
+content, bindings, and failure behavior identical. The release and local
+preview were unchanged, and both disposable fixtures were removed.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
