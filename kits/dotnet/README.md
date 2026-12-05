@@ -34,9 +34,10 @@ await client.FinishRunAsync(run.GoalId, new RunResult(allowed ? "success" : "fai
   Put one tool name per call in `Tools`, including repeats. For a completed-run
   retry after an uncertain response, reuse the same `IdempotencyKey` and
   payload. After a lost live-finish reply, send the same goal ID and result,
-  including the same key if you used one. A confirmed finish returns its
-  saved result without charging again. If the finish remains unconfirmed,
-  check the Operating Record before submitting a separate run report.
+  including the same key if you used one. An exact retry can finish
+  interrupted spend and audit delivery or return the saved result, without
+  charging again. If the finish remains unconfirmed, check the Operating
+  Record before submitting a separate run report.
 - An HTTP attempt times out after 10 seconds. For 429 or a marked capacity refusal, the client
   waits for `Retry-After` before retrying, up to two retries within 140 seconds total.
   A heartbeat has 10 seconds total and approval polls share the approval

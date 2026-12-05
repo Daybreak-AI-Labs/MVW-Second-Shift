@@ -3,6 +3,7 @@ from __future__ import annotations
 
 LIVE_FINISH_RECEIPT_KIND = "external_live_finish"
 LIVE_FINISH_RECEIPT_OPERATION = "v1"
+LIVE_FINISH_RECOVERY_OPERATION = "v2"
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS goal_mutation_receipts ("

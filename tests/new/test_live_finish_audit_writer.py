@@ -1,0 +1,156 @@
+"""Append-once audit delivery for an exact live-run completion."""
+from __future__ import annotations
+
+import json
+import os
+from contextlib import contextmanager
+
+import pytest
+
+from maverick.audit import writer
+from maverick.audit.events import AuditEvent, EventKind
+from maverick.audit.signing import verify_chain
+
+_EVENT_ID = "a1" * 32
+
+
+def _event(ts: float, **changes) -> AuditEvent:
+    payload = {
+        "live": True,
+        "live_finish_event_id": _EVENT_ID,
+        "occurred_at": 100.0,
+        "outcome": "success",
+        "cost_dollars": 1.25,
+    }
+    payload.update(changes)
+    return AuditEvent(ts=ts, kind=EventKind.EXTERNAL_RUN_INGESTED,
+                      agent="external_agents", goal_id=3, payload=payload)
+
+
+def _sink(path, monkeypatch, *, signed):
+    writer._prepare_private_audit_file(path)
+    sink = writer.AuditLog(path.parent, sign=signed)
+    monkeypatch.setattr(sink, "_rotate_if_needed", lambda: path)
+    return sink.record_strict_signed if signed else sink.record
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_prior_day_live_finish_is_acknowledged_once(tmp_path, monkeypatch, signed):
+    first_day = tmp_path / "2026-08-29.ndjson"
+    next_day = tmp_path / "2026-08-30.ndjson"
+    assert _sink(first_day, monkeypatch, signed=signed)(_event(101.0)) is True
+
+    retry = _sink(next_day, monkeypatch, signed=signed)
+    assert retry(_event(102.0)) is True
+    assert retry(_event(103.0, occurred_at=101.0)) is False
+    assert retry(_event(104.0, cost_dollars=2.5)) is False
+    saved, = _rows(first_day)
+    assert saved["live_finish_event_id"] == _EVENT_ID
+    assert saved["occurred_at"] == 100.0 and saved["ts"] == 101.0
+    assert ("sig" in saved) is signed
+    assert _rows(next_day) == []
+    if signed:
+        assert verify_chain(first_day) == []
+
+
+def test_legacy_live_and_completed_report_events_still_append(tmp_path, monkeypatch):
+    path = tmp_path / "2026-08-29.ndjson"
+    record = _sink(path, monkeypatch, signed=False)
+    for live in (False, True):
+        for ts in (101.0, 102.0):
+            event = AuditEvent(ts=ts, kind=EventKind.EXTERNAL_RUN_INGESTED,
+                               goal_id=3, payload={"live": live} if live else {})
+            assert record(event) is True
+    assert len(_rows(path)) == 4
+    assert all("live_finish_event_id" not in row for row in _rows(path))
+
+
+@pytest.mark.parametrize("changes", [
+    {"live": False}, {"live": 1}, {"live_finish_event_id": None},
+    {"live_finish_event_id": "A1" * 32}, {"live_finish_event_id": "a1"},
+    {"occurred_at": None}, {"occurred_at": True}, {"occurred_at": float("inf")},
+])
+def test_malformed_live_finish_identity_does_not_append(tmp_path, monkeypatch, changes):
+    path = tmp_path / "2026-08-29.ndjson"
+    assert _sink(path, monkeypatch, signed=False)(_event(101.0, **changes)) is False
+    assert _rows(path) == []
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_live_finish_requires_cross_process_identity_lock(tmp_path, monkeypatch, signed):
+    path = tmp_path / "2026-08-29.ndjson"
+    record = _sink(path, monkeypatch, signed=signed)
+    lock = writer.cross_process_lock
+    identity_attempts = []
+
+    @contextmanager
+    def unavailable(target, *, strict=False, **kwargs):
+        if target.name == ".governed-audit-idempotency":
+            identity_attempts.append(strict)
+            if strict:
+                raise OSError("strict lock unavailable")
+        with lock(target, strict=strict, **kwargs):
+            yield
+
+    monkeypatch.setattr(writer, "cross_process_lock", unavailable)
+    assert record(_event(101.0)) is False
+    assert identity_attempts == [True]
+    assert _rows(path) == []
+
+
+@pytest.mark.parametrize("first_signed", [False, True], ids=["unsigned", "invalid-signature"])
+def test_required_signing_refuses_unverified_prior_finish(tmp_path, monkeypatch, first_signed):
+    first_day = tmp_path / "2026-08-29.ndjson"
+    next_day = tmp_path / "2026-08-30.ndjson"
+    assert _sink(first_day, monkeypatch, signed=first_signed)(_event(101.0)) is True
+    if first_signed:
+        row, = _rows(first_day)
+        row["sig"] = "0" * 128
+        first_day.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        assert verify_chain(first_day)[0].reason == "bad_signature"
+
+    assert _sink(next_day, monkeypatch, signed=True)(_event(102.0)) is False
+    selected = writer.AuditLog(tmp_path, sign=True)
+    monkeypatch.setattr(selected, "_rotate_if_needed", lambda: next_day)
+    assert selected.record(_event(103.0)) is False
+    assert len(_rows(first_day)) == 1
+    assert _rows(next_day) == []
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("cross_day", [False, True])
+def test_live_finish_reflushes_a_matching_row_after_an_uncertain_flush(
+    tmp_path, monkeypatch, signed, cross_day,
+):
+    first_day = tmp_path / "2026-08-29.ndjson"
+    second = tmp_path / "2026-08-30.ndjson" if cross_day else first_day
+    append = _sink(first_day, monkeypatch, signed=signed)
+    retry = _sink(second, monkeypatch, signed=signed)
+    target = first_day.stat()
+    fsync = os.fsync
+    attempts = 0
+
+    def fail_for_first_day(fd):
+        nonlocal attempts
+        if os.path.samestat(os.fstat(fd), target):
+            attempts += 1
+            raise OSError("fixture flush was not confirmed")
+        fsync(fd)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(os, "fsync", fail_for_first_day)
+        assert append(_event(101.0)) is False
+        assert len(_rows(first_day)) == 1
+        assert retry(_event(102.0)) is False
+        assert attempts == 2
+
+    assert retry(_event(103.0)) is True
+    assert len(_rows(first_day)) == 1
+    if cross_day:
+        assert _rows(second) == []
+    if signed:
+        assert verify_chain(first_day) == []

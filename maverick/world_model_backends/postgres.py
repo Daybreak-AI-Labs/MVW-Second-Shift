@@ -2033,7 +2033,7 @@ class PostgresWorldModel:
     def _finish_live_external_goal(
         self, goal_id: int, *, agent_id: str, summary: str, outcome: str, steps: list[str],
         cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
-        request_hash: str,
+        request_hash: str, operation_id: str = LIVE_FINISH_RECEIPT_OPERATION, receipt: str = "null",
     ) -> bool:
         """Finish an owned live run and reserve its receipt in one transaction."""
         if outcome not in {"success", "failure"}:
@@ -2049,9 +2049,9 @@ class PostgresWorldModel:
         owned_live = (
             f"id=%s AND owner=%s AND status IN ('active', 'pending') AND {scope} "
             "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts prior "
-            "WHERE prior.goal_id=goals.id AND prior.kind=%s AND prior.operation_id=%s)"
+            "WHERE prior.goal_id=goals.id AND prior.kind=%s)"
         )
-        bound = (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION)
+        bound = (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND)
         with self._tx() as cur:
             cur.execute(
                 "SELECT CASE WHEN %s THEN title END, tenant_id IS NULL FROM goals "
@@ -2088,13 +2088,13 @@ class PostgresWorldModel:
                 "), finish_receipt AS ("
                 " INSERT INTO goal_mutation_receipts(goal_id, kind, operation_id, actor, "
                 " request_hash, receipt, created_at) "
-                " SELECT id, %s, %s, %s, %s, 'null', updated_at FROM finished RETURNING goal_id"
+                " SELECT id, %s, %s, %s, %s, %s, updated_at FROM finished RETURNING goal_id"
                 ") SELECT EXISTS(SELECT FROM finish_receipt) FROM finished",
                 (status, now, status, _seal(result, "goals.result"), now, *bound,
                  owner, now, [_seal(step, "goal_events.content") for step in steps],
                  now, now, _seal(result, "episodes.summary"), _seal(outcome, "episodes.outcome"),
                  cost_dollars, input_tokens, output_tokens, tool_calls,
-                 LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION, owner, request_hash),
+                 LIVE_FINISH_RECEIPT_KIND, operation_id, owner, request_hash, receipt),
             )
             closed = cur.fetchone()
             if closed is not None and not closed[0]:
@@ -2103,6 +2103,7 @@ class PostgresWorldModel:
 
     def _get_live_finish_receipt(
         self, goal_id: int, *, agent_id: str, request_hash: str,
+        operation_id: str = LIVE_FINISH_RECEIPT_OPERATION,
     ) -> str | None:
         """Read the receipt only while its exact finished goal is still owned."""
         owner = f"agent:{agent_id}"
@@ -2113,16 +2114,16 @@ class PostgresWorldModel:
                 "WHERE g.id=%s AND g.owner=%s AND g.status IN ('done', 'blocked') "
                 f"AND {scope} AND r.created_at=g.updated_at AND r.kind=%s "
                 "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s",
-                (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION,
-                 owner, request_hash),
+                (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, operation_id, owner, request_hash),
             )
             row = cur.fetchone()
         return row[0] if row is not None else None
 
     def _complete_live_finish_receipt(
         self, goal_id: int, *, agent_id: str, request_hash: str, response: str,
+        expected_receipt: str = "null", operation_id: str = LIVE_FINISH_RECEIPT_OPERATION,
     ) -> bool:
-        """Acknowledge only the pending receipt for the same terminal version."""
+        """Advance only the exact receipt for the same owned terminal version."""
         owner = f"agent:{agent_id}"
         scope, params = _mutation_tenant_scope("g.tenant_id")
         with self._tx() as cur:
@@ -2133,10 +2134,10 @@ class PostgresWorldModel:
                 f" AND g.status IN ('done', 'blocked') AND {scope} FOR UPDATE"
                 ") UPDATE goal_mutation_receipts r SET receipt=%s FROM owned_terminal g "
                 "WHERE r.goal_id=g.id AND r.created_at=g.updated_at AND r.kind=%s "
-                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt='null' "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt=%s "
                 "RETURNING r.goal_id",
                 (goal_id, owner, *params, response, LIVE_FINISH_RECEIPT_KIND,
-                 LIVE_FINISH_RECEIPT_OPERATION, owner, request_hash),
+                 operation_id, owner, request_hash, expected_receipt),
             )
             return cur.fetchone() is not None
 

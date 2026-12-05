@@ -173,7 +173,7 @@ def test_terminal_finish_receipt_stays_in_its_workspace(backend):
         _assert_saved_once(connect("own"), goal_id, report, original)
 
 
-def test_lost_live_finish_leaves_spend_write_outage_pending(backend, monkeypatch):
+def test_lost_live_finish_recovers_spend_write_outage(backend, monkeypatch):
     _, connect = backend
     records._enroll()
     goal_id = records._start(connect())
@@ -200,18 +200,15 @@ def test_lost_live_finish_leaves_spend_write_outage_pending(backend, monkeypatch
     with pytest.raises(xa.ExternalAgentsError) as changed:
         records._finish(connect(), goal_id, report | {"input_tokens": 100})
     assert not isinstance(changed.value, xa.ExternalLiveFinishPending)
-
-    # The next spend write would succeed. Until delivery can be reconciled,
-    # the terminal receipt must not trigger a second settlement attempt.
-    with pytest.raises(xa.ExternalLiveFinishPending):
-        records._finish(connect(), goal_id, report)
     assert len(attempts) == 1
-    assert records._meter() == before
-    assert _audit_rows(goal_id) == []
+
+    # The failed write did not land; the exact request resumes delivery.
+    response = records._finish(connect(), goal_id, report)
+    _assert_saved_once(connect(), goal_id, report, response)
 
 
 @pytest.mark.parametrize("signed_before_failure", [False, True], ids=["not-written", "ack-lost"])
-def test_lost_live_finish_leaves_uncertain_signed_audit_pending(
+def test_lost_live_finish_recovers_uncertain_signed_audit(
     backend, monkeypatch, signed_before_failure,
 ):
     _, connect = backend
@@ -239,11 +236,8 @@ def test_lost_live_finish_leaves_uncertain_signed_audit_pending(
     assert records._meter()[:2] == (report["cost_dollars"], 1)
     assert len(_audit_rows(goal_id)) == int(signed_before_failure)
 
-    with pytest.raises(xa.ExternalLiveFinishPending):
-        records._finish(connect(), goal_id, report)
-    assert records._counts(connect(), goal_id) == (1, 1, 0)
-    assert records._meter()[:2] == (report["cost_dollars"], 1)
-    assert len(_audit_rows(goal_id)) == int(signed_before_failure)
+    response = records._finish(connect(), goal_id, report)
+    _assert_saved_once(connect(), goal_id, report, response)
 
 
 def test_gateway_pending_finish_is_503_but_changed_request_is_403(backend, monkeypatch):
@@ -274,8 +268,10 @@ def test_gateway_pending_finish_is_503_but_changed_request_is_403(backend, monke
     with monkeypatch.context() as fix:
         fix.setattr(AuditSigner, "write", unavailable)
         assert client.post(path, json=report).status_code == 503
-    assert client.post(path, json=report).status_code == 503
-    assert client.post(path, json=report | {"summary": "Changed synthetic work"}).status_code == 403
-    assert records._counts(world, goal_id) == (1, 1, 0)
-    assert records._meter()[:2] == (report["cost_dollars"], 1)
-    assert _audit_rows(goal_id) == []
+        assert client.post(path, json=report).status_code == 503
+        assert client.post(path, json=report | {"summary": "Changed synthetic work"}).status_code == 403
+        assert _audit_rows(goal_id) == []
+    resumed = client.post(path, json=report)
+    assert resumed.status_code == 200
+    assert resumed.json()["ok"] is True
+    _assert_saved_once(world, goal_id, report, resumed.json())

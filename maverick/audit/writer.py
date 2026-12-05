@@ -27,6 +27,7 @@ import contextvars
 import io
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -40,6 +41,7 @@ from ..file_lock import (
     cross_process_lock,
     ensure_private_directory,
     ensure_private_file,
+    open_private_read,
 )
 from ..paths import data_dir
 from .errors import AuditRefused
@@ -71,6 +73,7 @@ _live_logs_lock = threading.Lock()
 # bounded (unlike one immortal Lock per tenant/day path); collisions only make
 # unrelated local audit writes briefly serialize, which is safe.
 _APPEND_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
+_LIVE_FINISH_EVENT_ID = "live_finish_event_id"
 
 
 class AuditWriteRefused(AuditRefused):
@@ -177,6 +180,19 @@ def _audit_idempotency_identity(
     payload: dict[str, Any],
 ) -> tuple[str, str] | None:
     """Return the governed sink identity for events that require append-once."""
+    if payload.get("kind") == EventKind.EXTERNAL_RUN_INGESTED and _LIVE_FINISH_EVENT_ID in payload:
+        value = payload[_LIVE_FINISH_EVENT_ID]
+        occurred_at = payload.get("occurred_at")
+        if (
+            payload.get("live") is not True
+            or not isinstance(value, str)
+            or len(value) != 64
+            or any(char not in "0123456789abcdef" for char in value)
+            or type(occurred_at) not in (int, float)
+            or not 0 < occurred_at < math.inf
+        ):
+            raise ValueError("live finish audit identity or business time is invalid")
+        return _LIVE_FINISH_EVENT_ID, value
     field_by_kind = {
         EventKind.APPROVAL_DECISION: "approval_event_id",
         EventKind.EXTERNAL_CREDENTIAL_MINTED: "credential_issuance_id",
@@ -208,6 +224,28 @@ def _audit_idempotency_identity(
     if not isinstance(value, str) or not value or len(value) > 256:
         return None
     return field, value
+
+
+def _is_live_finish_identity(identity: tuple[str, str] | None) -> bool:
+    return identity is not None and identity[0] == _LIVE_FINISH_EVENT_ID
+
+
+def _governed_identity_lock(audit_dir: Path, identity: tuple[str, str] | None):
+    if identity is None:
+        return contextlib.nullcontext()
+    return cross_process_lock(
+        audit_dir / ".governed-audit-idempotency",
+        strict=_is_live_finish_identity(identity),
+    )
+
+
+def _sync_retained_finish(path: Path) -> None:
+    """Confirm durability even if an earlier append was visible after a failed flush."""
+    fd = open_private_read(path)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _locked_event_identity_exists(
@@ -275,22 +313,28 @@ def _prior_day_identity_exists(
     """Search closed segments while the deployment-wide identity lock is held."""
     from .sealing import segment_text
 
+    live_finish = _is_live_finish_identity(identity)
     for path in sorted(audit_dir.glob("*.ndjson")):
         if path == current_path:
             continue
         # A retention/erase rewriter uses this same sidecar lock. Take a stable
         # snapshot before parsing so a replace cannot turn a duplicate into a
         # missed identity at the rollover boundary.
-        with cross_process_lock(path):
+        with contextlib.ExitStack() as reading:
+            reading.enter_context(cross_process_lock(path, strict=live_finish))
             text = segment_text(path, fail_soft=False)
-        with io.StringIO(text) as stream:
-            if _locked_event_identity_exists(
-                stream,
-                payload,
-                identity,
-                require_signed=require_signed,
-            ):
-                return True
+            if not live_finish:
+                reading.close()
+            with io.StringIO(text) as stream:
+                if _locked_event_identity_exists(
+                    stream,
+                    payload,
+                    identity,
+                    require_signed=require_signed,
+                ):
+                    if live_finish:
+                        _sync_retained_finish(path)
+                    return True
     return False
 
 
@@ -308,6 +352,7 @@ def _strict_signed_identity_exists(
     from .sealing import segment_text
     from .signing import verify_chain
 
+    live_finish = _is_live_finish_identity(identity)
     for path in sorted(audit_dir.glob("*.ndjson")):
         if not is_valid_day(path.stem):
             continue
@@ -322,13 +367,15 @@ def _strict_signed_identity_exists(
                 )
             if not exists:
                 continue
-            breaks = verify_chain(path)
+            breaks = verify_chain(path, segment=text) if live_finish else verify_chain(path)
             if breaks:
                 first = breaks[0]
                 raise ValueError(
                     "audit idempotency identity is bound to an unverifiable "
                     f"signed chain ({first.reason})"
                 )
+            if live_finish:
+                _sync_retained_finish(path)
             return True
     return False
 
@@ -522,6 +569,11 @@ class AuditLog:
         anonymizer before it is serialized or signed. Redaction failure is
         non-fatal: the event still writes, but a warning logs.
         """
+        if (self._signing_enabled and event.kind == EventKind.EXTERNAL_RUN_INGESTED
+                and _LIVE_FINISH_EVENT_ID in event.payload):
+            # An ordinary entry point cannot acknowledge an unverified row
+            # once the active sink has selected signing for this finish.
+            return self.record_strict_signed(event)
         with self._lock:
             path = self._rotate_if_needed()
             if path is None:
@@ -556,12 +608,7 @@ class AuditLog:
         identity: tuple[str, str] | None,
     ) -> bool:
         """Append to ``path`` unless an earlier day already holds the identity."""
-        guard = (
-            cross_process_lock(self.audit_dir / ".governed-audit-idempotency")
-            if identity is not None
-            else contextlib.nullcontext()
-        )
-        with guard:
+        with _governed_identity_lock(self.audit_dir, identity):
             if identity is not None and _prior_day_identity_exists(
                 self.audit_dir,
                 path,
@@ -637,13 +684,8 @@ class AuditLog:
                     "audit: strict signed writer refused an unsigned fallback"
                 )
 
-            guard = (
-                cross_process_lock(self.audit_dir / ".governed-audit-idempotency")
-                if identity is not None
-                else contextlib.nullcontext()
-            )
             try:
-                with guard:
+                with _governed_identity_lock(self.audit_dir, identity):
                     if identity is not None and _strict_signed_identity_exists(
                         self.audit_dir,
                         payload,
@@ -685,7 +727,8 @@ class AuditLog:
         # Sidecar lock FIRST, exactly as AuditSigner.write does. Whole-file
         # rewriters publish a new inode via os.replace, so an advisory lock on
         # an already-open handle alone cannot serialize against them.
-        with cross_process_lock(path), open(
+        live_finish = _is_live_finish_identity(identity)
+        with cross_process_lock(path, strict=live_finish), open(
             path,
             "a+",
             encoding="utf-8",
@@ -696,6 +739,8 @@ class AuditLog:
                     payload,
                     identity,
                 ):
+                    if live_finish:
+                        os.fsync(fileobj.fileno())
                     return True
                 fileobj.seek(0, os.SEEK_END)
                 fileobj.write(line)
