@@ -1435,10 +1435,47 @@ preserved ordering, the rendered Home fields, and the full private records
 and exact private grant digest. SQL time did not improve. This does not
 establish a gain at mixed-burst p95.
 
-The next mixed test should separate PostgreSQL execute, fetch, and commit on
-signed approval rendering and live run start and finish. Record database
-wait categories separately from application queueing and shared CPU. Use
-those measurements to select one redundant operation to remove, then check
-it in both run orders while verifying role visibility and signed audit
-receipts. Pool enlargement and the Home-only projection are not the first
-changes to test against this queue.
+The [next mixed test](#fresh-outside-agent-runs-start-active) separates
+PostgreSQL execute, fetch, and commit on signed approval rendering and live
+run start and finish.
+
+### Fresh outside-agent runs start active
+
+On SQLite and PostgreSQL, start now inserts the fresh outside agent's goal
+as active in one transaction. It no longer publishes a pending goal and
+then claims it. The old PostgreSQL path also read the event binding before
+claiming. The new path doesn't claim existing goals and leaves the event
+checks, emergency stop, enrollment checks, and signed audit calls unchanged.
+
+The local mixed test used the same established connections, initial 26
+approval cards, synthetic directory, and per-worker routing as above. Each
+arm ran 500 signed documents, 25 live agent workflows, and one signed Teams
+decision. The baseline was `7716936` and direct active insert was `9bf9419`.
+Named instrumentation sampled 13 signed Approvals requests and all 25
+starts and 25 finishes in each arm. All documents, live workflows, and
+Teams requests completed successfully.
+
+| Arm in measurement order | Home p95 | Outside agents p95 | Approvals p95 | Live start p95 | Live finish p95 | Teams p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 7.217 s | 7.172 s | 7.194 s | 1.946 s | 1.731 s | 3.059 s |
+| Direct active insert | 7.316 s | 7.329 s | 7.332 s | 1.718 s | 1.743 s | 2.425 s |
+| Direct active insert | 7.225 s | 7.097 s | 7.184 s | 1.972 s | 1.584 s | 2.593 s |
+| Baseline | 7.874 s | 7.846 s | 7.796 s | 1.852 s | 1.573 s | 2.835 s |
+
+In both orders each live start saved two goal transactions. Across the
+full start request, median PostgreSQL driver counts went from eight to six
+connection checkouts, 17 to 10 execute calls, 12 to eight fetch calls, and
+four to two commits. Median client socket wait fell from 351 to 270 ms and
+from 489 to 304 ms. Neither start nor slowest-page p95 improved consistently.
+The socket spans include host scheduling and transport. This is a local
+HTTP comparison, not a browser paint or hosted Round 4 result.
+
+The signed Approvals render still reads the pending cards and then the vote
+progress for visible cards. Both reads checked the encryption migration
+marker in the fixture. The vote-progress query selects no sealed fields.
+Live-run completion spent a median 246–548 ms settling spend. That span
+includes lock acquisition. The lock sub-timer missed the acquisition
+because it began after the context manager acquired the fence and row lock.
+Before changing completion, measure these waits separately without changing
+lock order. Verify recovery and audit consistency on an interrupted finish
+before treating fewer transactions as a safe improvement.

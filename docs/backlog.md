@@ -240,6 +240,19 @@ update.
 [Trust staging tests](../tests/new/test_discovery_trust_stage.py) ·
 [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py).
 
+For SS-05 and SS-07, **P1 · Recover an interrupted live-run completion**
+remains open. An authorized outside agent should be able to tell whether its
+exact run completed after a lost response, a storage or audit error, or a
+restart. Verify that concurrent and repeated submissions do not create extra
+episodes, spend, or receipts. Keep another agent's run inaccessible and
+respect containment and required audit delivery. The native scorecard and
+any Copilot lookup should agree with the saved outcome. Copilot does not
+submit agent-protocol requests. The current completion path checks the
+goal, writes the episode and final status, and then updates spend and audit
+separately. The report-only idempotency tests do not verify recovery of a
+live completion. [Live finish implementation](../maverick/external_agents.py) ·
+[Live-run tests](../tests/new/test_run_reports_and_links.py).
+
 ## Release, load and external verification
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
@@ -1646,11 +1659,52 @@ read without changing private grant matching. It has not demonstrated a
 mixed-burst gain. The sample preview stayed up and both health probes passed.
 [Workload and timing evidence](mvw-performance.md#equal-worker-load-with-and-without-live-traffic).
 
-Next, attribute database work on the signed Approvals page and live run
-start and finish on the same mixed fixture. Use named database phases and
-wait categories to select one measured redundant operation. Verify the change
-in both run orders with no visibility or audit regressions and compare
-document p95. The hosted Round 4 speed targets remain the release gate.
+The [next pass](#forty-first-local-verification-pass) attributes database
+work on the signed Approvals page and live run start and finish on the same
+mixed fixture.
+
+## Forty-first local verification pass
+
+For SS-05 and SS-12, a newly authorized outside agent's live run starts as
+active in its first database commit. It no longer passes through a visible
+pending state. SQLite and PostgreSQL keep the same owner, title, description,
+department and encryption, and no existing goal, event binding, or approval
+is claimed. The permission checks and signed audit records for start and
+finish are unchanged. A refused insert returns no live run, and a retry
+after the store recovers creates one active record.
+
+Two matched run orders show two fewer PostgreSQL transactions per start.
+Median database socket wait in the start request fell in both comparisons,
+but live-start and slowest-page p95 moved in opposite directions in opposite
+run orders. All 2,000 documents, 100 live workflows, and four Teams decisions
+succeeded. These trials don't close the hosted speed target.
+[Timing and trace limits](mvw-performance.md#fresh-outside-agent-runs-start-active) ·
+[Regression tests](../tests/new/test_run_reports_and_links.py).
+
+The installed `9bf9419` wheel started cleanly on SQLite and encrypted
+PostgreSQL with enforced row-level security. Signed Chromium checked that a
+native approver could cancel without a write and decide the exact card,
+while an ordinary viewer and a wrong-origin write were refused.
+The owner's outside credential could start, heartbeat and finish its run.
+Another agent could not heartbeat or finish it, and a repeated finish was
+refused. After restarting the installed app, the exact finished run still
+had one episode with its reported cost and tokens, the tool and build
+observations, and verified signatures on the start and finish audit entries.
+PostgreSQL stored the goal title, description and result as ciphertext.
+Copilot does not act as an outside agent. No Copilot behavior changed here.
+Both complete PostgreSQL test suites passed 5,377 tests with 63 skips each.
+Ruff and diff checks passed.
+
+The loopback sample preview restarted from the updated checkout. Both
+health probes passed. The original SQLite records, settings, and eight
+audit history files stayed intact, with six agents and four pending
+approvals available for local testing.
+
+Next, separate wait to enter the spend-settlement authority fence from
+PostgreSQL row-lock setup and the work done under the locks. Keep the order
+and the authorization checks intact. Continue the live-completion recovery
+item and compare the unchanged Round 4 speed gates on the target resources
+before marking SS-12 complete.
 
 ## Previous work carried forward
 
