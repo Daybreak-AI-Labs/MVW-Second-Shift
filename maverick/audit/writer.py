@@ -442,10 +442,16 @@ class AuditLog:
 
     def has_credential_issuance(self, issuance_id: str) -> bool:
         """Recognize an issued identity after its registry receipt was retired."""
-        payload = {"kind": EventKind.EXTERNAL_CREDENTIAL_MINTED, "credential_issuance_id": issuance_id}
-        identity = ("credential_issuance_id", issuance_id)
+        return self._has_retained_identity(EventKind.EXTERNAL_CREDENTIAL_MINTED, "credential_issuance_id", issuance_id)
+
+    def has_agent_enrollment(self, enrollment_generation: str) -> bool:
+        """Recognize a completed enrollment while its audit record is retained."""
+        return self._has_retained_identity(EventKind.EXTERNAL_AGENT_ENROLLED, "enrollment_event_id", enrollment_generation)
+
+    def _has_retained_identity(self, kind: str, field: str, value: str) -> bool:
+        payload = {"kind": kind, field: value}
         with cross_process_lock(self.audit_dir / ".governed-audit-idempotency", strict=True):
-            return _prior_day_identity_exists(self.audit_dir, None, payload, identity)
+            return _prior_day_identity_exists(self.audit_dir, None, payload, (field, value))
 
     @property
     def signing_enabled(self) -> bool:

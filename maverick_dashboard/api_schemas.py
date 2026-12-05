@@ -5,6 +5,8 @@ Importing here changes no behavior: these are pure data schemas.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -41,6 +43,7 @@ class ExternalAgentIn(BaseModel):
     external_ref: str | None = Field(default=None, max_length=300)
     discovery_revision: str | None = Field(default=None, strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
     enrollment_id: str | None = Field(default=None, strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+    enrollment_mode: Literal["manual"] | None = None
     # The risk rating from which a person must approve this agent's actions ("" removes
     # it), and which starter rule set the form began from.
     approval_at: str | None = Field(default=None, pattern="^(low|medium|high|)$")
@@ -48,7 +51,7 @@ class ExternalAgentIn(BaseModel):
 
 
 class ExternalEnrollmentRecoveryIn(BaseModel):
-    """Resume one reviewed platform enrollment."""
+    """Resume one reviewed outside-agent enrollment."""
 
     enrollment_id: str = Field(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
 

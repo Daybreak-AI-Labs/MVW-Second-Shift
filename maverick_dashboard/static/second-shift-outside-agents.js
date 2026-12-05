@@ -159,21 +159,29 @@
   };
   var steps = ["platform", "agent", "rules", "owner", "review"];
   var step = "platform", chosen = null, manual = false, advanced = false, busy = false;
-  var reviewed = null, bulkPlan = [], discoveryNeedsReload = false;
+  var reviewed = null, bulkPlan = [], discoveryNeedsReload = false, manualNeedsReload = false;
   var invalidated = false;
   var pendingMessage = "The enrollment is still waiting for its records to save. Check again before adding it.";
   var receiptKey = typeof setup.receipt_scope === "string" && setup.receipt_scope
     ? "second-shift.enrollment-receipt:" + setup.receipt_scope : "";
-  var pendingEnrollment = readPendingEnrollment();
   var savedEnrollments = Array.isArray(setup.pending_enrollments)
     ? setup.pending_enrollments.filter(function (entry) { return validReceiptReference(entry) && entry.status === "pending"; })
     : [];
+  var pendingEnrollment = restorePendingEnrollment();
 
-  function validReceiptReference(value) {
+  function validReceiptReference(value, stored = false) {
     return value && typeof value.id === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value.id) &&
       Array.from(f.platform.options).some(function (choice) { return choice.value === value.platform; }) &&
-      typeof value.external_ref === "string" && /^[a-z][a-z0-9_]{0,39}:[^\p{White_Space}\x00-\x1f\x7f]{1,250}$/u.test(value.external_ref) &&
+      ["manual", "discovery"].includes(receiptMode(value)) &&
+      (validExternalRef(value.external_ref) || (receiptMode(value) === "manual" &&
+        (value.external_ref === "" || (stored && value.external_ref === undefined)))) &&
       typeof value.enrollment_id === "string" && /^[0-9a-f]{32}$/.test(value.enrollment_id);
+  }
+
+  function receiptMode(value) { return value.enrollment_mode === undefined ? "discovery" : value.enrollment_mode; }
+
+  function validExternalRef(value) {
+    return typeof value === "string" && /^[a-z][a-z0-9_]{0,39}:[^\p{White_Space}\x00-\x1f\x7f]{1,250}$/u.test(value);
   }
 
   function readPendingEnrollment() {
@@ -181,18 +189,28 @@
     try {
       var saved = sessionStorage.getItem(receiptKey);
       var reference = saved && saved.length <= 1024 ? JSON.parse(saved) : null;
-      return validReceiptReference(reference) ? reference : null;
+      return validReceiptReference(reference, true) ? reference : null;
     } catch (_) { return null; }
+  }
+
+  function restorePendingEnrollment(current = null) {
+    var stored = readPendingEnrollment();
+    if (!stored || sameReceiptIdentity(current, stored)) return current;
+    if (stored.external_ref !== undefined) return stored;
+    return savedEnrollments.find(function (entry) { return sameReceiptIdentity(entry, stored); }) || stored;
   }
 
   function rememberEnrollment(reference) {
     pendingEnrollment = reference;
     if (!receiptKey) return;
     try {
-      sessionStorage.setItem(receiptKey, JSON.stringify({
-        id: reference.id, platform: reference.platform, external_ref: reference.external_ref,
-        enrollment_id: reference.enrollment_id,
-      }));
+      var saved = {
+        id: reference.id, platform: reference.platform,
+        enrollment_id: reference.enrollment_id, enrollment_mode: reference.enrollment_mode,
+      };
+      // A manually entered link has not passed the server's secret screening.
+      if (receiptMode(reference) !== "manual") saved.external_ref = reference.external_ref;
+      sessionStorage.setItem(receiptKey, JSON.stringify(saved));
     } catch (_) { /* The reference is still available on this page. */ }
   }
 
@@ -207,7 +225,10 @@
     });
   }
 
-  function receiptLabel(reference) { return reference.id + " · " + reference.external_ref; }
+  function receiptLabel(reference) {
+    var platform = Array.from(f.platform.options).find(function (choice) { return choice.value === reference.platform; });
+    return reference.id + " · " + (reference.external_ref || platform.textContent);
+  }
 
   function syncRecovery() {
     var canChoose = !pendingEnrollment && !!savedEnrollments.length;
@@ -248,7 +269,7 @@
   refreshEnrollment.addEventListener("click", function () { window.location.reload(); });
   window.addEventListener("pageshow", function (event) {
     if (!event.persisted || invalidated || busy) return;
-    pendingEnrollment = readPendingEnrollment() || pendingEnrollment;
+    pendingEnrollment = restorePendingEnrollment(pendingEnrollment);
     showSavedEnrollments();
   });
 
@@ -366,7 +387,12 @@
   function review() {
     var body = fields(form), list = byId("xa-review");
     var label = f.display_name.value.trim();
+    var exists = existingAgent(body.id);
     body.starter = starterIn.value || null;
+    if (!body.discovery_revision && !exists) {
+      body.enrollment_mode = "manual";
+      body.external_ref = body.external_ref || "";
+    }
     reviewed = {body: body, label: label};
     list.replaceChildren();
     addDetail(list, "Name", label);
@@ -382,29 +408,44 @@
       "$" + body.max_dollars.toFixed(2) + (body.budget_period === "total" ? " total" : " per month"));
     addDetail(list, "Access keys expire", body.expires_days == null ? "No expiry set here" : "After " + body.expires_days + " days");
     if (body.allow_tools.length) addDetail(list, "Allowed actions", body.allow_tools.join(", "));
-    if (body.discovery_revision && (!receiptKey || discoveryNeedsReload || existingAgent(body.id))) {
+    if (body.discovery_revision && (!receiptKey || discoveryNeedsReload || exists)) {
       submit.disabled = true;
       status.textContent = "Refresh Outside agents to review this discovery and choose an available agent ID.";
-    } else if (existingAgent(body.id)) {
+    } else if (body.enrollment_mode === "manual") {
+      if (!receiptKey || manualNeedsReload) {
+        submit.disabled = true;
+        status.textContent = "Refresh Outside agents before reviewing this agent again.";
+      } else if (body.external_ref && !validExternalRef(body.external_ref)) {
+        submit.disabled = true;
+        status.textContent = "Enter a platform reference like foundry:quote-agent, or leave it blank.";
+      }
+    } else if (exists) {
       status.textContent = "An agent with this name is already here. Adding it updates its limits and keeps its history.";
     }
   }
 
   async function enroll(body) {
-    if (!Object.prototype.hasOwnProperty.call(body, "discovery_revision")) {
+    var manualEnrollment = body.enrollment_mode === "manual";
+    if (!manualEnrollment && !Object.prototype.hasOwnProperty.call(body, "discovery_revision")) {
       return await window.xaCall("/api/v1/external-agents", {method: "POST", body: body}, "", false, "add the agent");
     }
-    if (!receiptKey || !discoveryRevision(body.discovery_revision)) throw new Error("Unverified discovery review");
+    if (!receiptKey || (!manualEnrollment && !discoveryRevision(body.discovery_revision))) {
+      throw new Error("Unverified enrollment review");
+    }
     var bytes = window.crypto.getRandomValues(new Uint8Array(16));
     var id = Array.from(bytes, function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
-    var reference = {id: body.id, platform: body.platform, external_ref: body.external_ref, enrollment_id: id};
-    if (!validReceiptReference(reference)) throw new Error("Unverified discovery review");
+    var reference = {
+      id: body.id, platform: body.platform, external_ref: body.external_ref,
+      enrollment_id: id, enrollment_mode: body.enrollment_mode,
+    };
+    if (!validReceiptReference(reference)) throw new Error("Unverified enrollment review");
     rememberEnrollment(reference);
     refreshEnrollment.hidden = true;
     receiptStatus(reference, "Saving the enrollment…");
     try {
       var agent = await window.mvFetchJSON("/api/v1/external-agents",
-        postOptions(Object.assign({}, body, {enrollment_id: id})), "add the discovered agent");
+        postOptions(Object.assign({}, body, {enrollment_id: id})),
+        manualEnrollment ? "add the agent" : "add the discovered agent");
       if (invalidated) return null;
       if (!matchesReceipt(agent, reference)) throw new Error("Unverified enrollment result");
       if (agent.status === "pending") {
@@ -436,10 +477,17 @@
     return typeof error.detail === "string" || (error.status === 422 && Array.isArray(error.detail));
   }
 
-  function matchesReceipt(out, reference) {
+  function sameReceiptIdentity(out, reference) {
     return out && out.id === reference.id && out.platform === reference.platform &&
-      out.external_ref === reference.external_ref && out.enrollment_id === reference.enrollment_id &&
-      (out.status === "complete" || out.status === "pending");
+      out.enrollment_id === reference.enrollment_id && receiptMode(out) === receiptMode(reference);
+  }
+
+  function matchesReceipt(out, reference) {
+    if (!sameReceiptIdentity(out, reference) || !["complete", "pending"].includes(out.status)) return false;
+    if (receiptMode(reference) === "manual" && reference.external_ref === undefined) {
+      return out.external_ref === "" || validExternalRef(out.external_ref);
+    }
+    return out.external_ref === reference.external_ref;
   }
 
   function receiptStatus(reference, message) {
@@ -503,15 +551,16 @@
       if (invalidated) return;
       if (!matchesReceipt(out, reference)) throw new Error("Unverified enrollment receipt");
       if (out.status === "pending") {
-        receiptStatus(reference, pendingMessage);
+        pendingEnrollment = out;
+        receiptStatus(pendingEnrollment, pendingMessage);
         return;
       }
       removePendingEnrollment(reference);
       showSavedEnrollments();
-      setup.found = setup.found.filter(function (entry) { return entry.external_ref !== reference.external_ref; });
+      setup.found = setup.found.filter(function (entry) { return entry.external_ref !== out.external_ref; });
       added(out, out.id, true);
       if (step === "bulk") {
-        bulkPlan = bulkPlan.filter(function (planned) { return planned.entry.external_ref !== reference.external_ref; });
+        bulkPlan = bulkPlan.filter(function (planned) { return planned.entry.external_ref !== out.external_ref; });
         bulkReview();
       } else {
         choose(null);
@@ -527,8 +576,13 @@
         removePendingEnrollment(reference);
         showSavedEnrollments();
         refreshEnrollment.hidden = false;
-        recoveryStatus.textContent = "No matching enrollment was found. Refresh Outside agents and review the platform record again before adding it.";
-        discoveryNeedsReload = true;
+        if (receiptMode(reference) === "manual") {
+          recoveryStatus.textContent = "No matching enrollment was found. Refresh Outside agents and review the agent again before adding it.";
+          manualNeedsReload = true;
+        } else {
+          recoveryStatus.textContent = "No matching enrollment was found. Refresh Outside agents and review the platform record again before adding it.";
+          discoveryNeedsReload = true;
+        }
         submit.disabled = true;
       } else if (error.status === 409 && knownRefusal(error)) {
         refreshEnrollment.hidden = false;
@@ -577,6 +631,17 @@
     return error.status === 409
       ? "The platform record or agent ID changed. Refresh Outside agents and review it again."
       : "Second Shift could not confirm this enrollment. Refresh Outside agents and check the record before trying again.";
+  }
+
+  function manualFailure(error) {
+    if (error.status === 409) {
+      manualNeedsReload = true;
+      submit.disabled = true;
+      refreshEnrollment.hidden = false;
+      recoveryStatus.textContent = "The agent ID or platform link changed. Refresh Outside agents and review the agent again.";
+      return "";
+    }
+    return "The agent could not be added. Check its details and review it again.";
   }
 
   async function submitBatch() {
@@ -652,7 +717,10 @@
       }
       var body = reviewed.body, label = reviewed.label, agent;
       try { agent = await enroll(body); }
-      catch (error) { status.textContent = discoveryFailure(error); return; }
+      catch (error) {
+        status.textContent = body.enrollment_mode === "manual" ? manualFailure(error) : discoveryFailure(error);
+        return;
+      }
       if (invalidated || pendingEnrollment) return;
       if (!agent || !agent.id) { status.textContent = "The agent could not be added. Check the message and try again."; return; }
       setup.found = setup.found.filter(function (entry) { return entry.external_ref !== body.external_ref; });

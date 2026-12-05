@@ -41,8 +41,9 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from .constant_time import text_equals
 
@@ -150,6 +151,7 @@ class DiscoveryEnrollment:
     enrollment_id: str
     actor: str
     request_digest: str
+    mode: Literal["discovery", "manual"] = "discovery"
 
 
 class ApprovalBindingMismatch(ExternalAgentsError):
@@ -204,7 +206,7 @@ def enabled() -> bool:
         return False
 
 
-def _seat_limit() -> int:
+def _seat_limit(*, strict: bool = False) -> int:
     """Enrollment cap: ``[external_agents] max_enrolled`` clamped to the
     structural ceiling. The enrollment limit lives in config, set by the
     operator (for example to match a licence); the hard cap protects the
@@ -214,7 +216,9 @@ def _seat_limit() -> int:
         raw = int((load_config() or {}).get(
             "external_agents", {}).get("max_enrolled", _MAX_AGENTS))
         return max(1, min(raw, _MAX_AGENTS))
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise ExternalAgentsDependencyError("The enrollment limit could not be read.") from exc
         return _MAX_AGENTS
 
 
@@ -407,10 +411,10 @@ def _require_external_ref_free(sidecar: dict, agent_id: str, external_ref: str |
                 f"external_ref {external_ref!r} is already linked to agent {other!r}")
 
 
-def _require_new_discovery_enrollment(sidecar: dict, agent_id: str, external_ref: str | None) -> None:
+def _require_new_reviewed_enrollment(sidecar: dict, agent_id: str, external_ref: str | None) -> None:
     from .agent_trust import AgentTrustError, load_registry_strict
 
-    if not external_ref or agent_id in sidecar:
+    if agent_id in sidecar:
         raise DiscoveryEnrollmentConflict
     try:
         registered = load_registry_strict()
@@ -438,13 +442,14 @@ def _discovery_result(agent_id: str, intent: dict) -> dict:
     return {
         "id": agent_id, "platform": meta["platform"], "external_ref": meta["external_ref"],
         "enrollment_id": intent["enrollment_id"], "status": intent["state"],
+        **({"enrollment_mode": "manual"} if meta.get("reviewed_manual") is True else {}),
     }
 
 
 def pending_discovery_enrollments(actor: str | None = None) -> tuple[frozenset[str], list[dict]]:
     """Return reserved references and this administrator's pending reviews."""
     pending = _discovery_intents(include_completed=False)
-    refs = frozenset(intent["metadata"]["external_ref"].casefold() for intent in pending.values())
+    refs = frozenset(ref.casefold() for intent in pending.values() if (ref := intent["metadata"]["external_ref"]))
     own = [_discovery_result(agent_id, intent) for agent_id, intent in sorted(pending.items())
            if actor is not None and text_equals(actor, intent["actor"])]
     return refs, own
@@ -452,8 +457,8 @@ def pending_discovery_enrollments(actor: str | None = None) -> tuple[frozenset[s
 
 def _check_discovery_roster_entry(current: dict, expected: dict) -> None:
     # An intervening removal/re-enrollment may have reused the ID or link.
-    if any(current.get(field) != expected[field]
-           for field in ("platform", "external_ref", "enrollment_generation")):
+    if any(current.get(field) != expected.get(field)
+           for field in ("platform", "external_ref", "enrollment_generation", "reviewed_discovery", "reviewed_manual")):
         raise DiscoveryEnrollmentConflict
 
 
@@ -477,7 +482,7 @@ def _finish_discovery_enrollment(agent_id: str, intent: dict) -> dict:
         raise DiscoveryEnrollmentConflict from exc
     try:
         if existing is None:
-            if len(sidecar) >= _seat_limit():
+            if len(sidecar) >= _seat_limit(strict=meta.get("reviewed_manual") is True):
                 raise DiscoveryEnrollmentConflict
             with _sidecar_locked():
                 sidecar[agent_id] = meta
@@ -500,7 +505,7 @@ def _finish_discovery_enrollment(agent_id: str, intent: dict) -> dict:
 
 
 def recover_discovery_enrollment(agent_id: str, enrollment_id: str, actor: str) -> dict:
-    """Finish the exact reviewed discovery without submitting a new review."""
+    """Finish the exact saved enrollment without submitting a new review."""
     from .agent_trust import valid_agent_id
     from .authority_effects import authority_effect_fence
     from .config import config_source_errors, load_config, single_read
@@ -518,11 +523,17 @@ def recover_discovery_enrollment(agent_id: str, enrollment_id: str, actor: str) 
             raise DiscoveryEnrollmentNotFound
         if not enabled():
             raise DiscoveryEnrollmentConflict
-        return _finish_discovery_enrollment(agent_id, intent)
+        try:
+            return _finish_discovery_enrollment(agent_id, intent)
+        except DiscoveryEnrollmentConflict as exc:
+            if intent["state"] == "complete" and intent["metadata"].get("reviewed_manual") is True:
+                raise DiscoveryEnrollmentNotFound from exc
+            raise
 
 
 def _existing_discovery_enrollment(agent_id: str, intent: dict, receipt: DiscoveryEnrollment) -> dict:
-    if not (text_equals(intent["enrollment_id"], receipt.enrollment_id)
+    mode = "manual" if intent["metadata"].get("reviewed_manual") is True else "discovery"
+    if not (mode == receipt.mode and text_equals(intent["enrollment_id"], receipt.enrollment_id)
             and text_equals(intent["actor"], receipt.actor)
             and text_equals(intent["request_digest"], receipt.request_digest)):
         raise DiscoveryEnrollmentConflict
@@ -532,21 +543,49 @@ def _existing_discovery_enrollment(agent_id: str, intent: dict, receipt: Discove
     return _discovery_result(agent_id, intent)
 
 
+def _new_enrollment_generation(agent_id: str, receipt: DiscoveryEnrollment | None) -> str:
+    if receipt is None or receipt.mode != "manual":
+        return secrets.token_hex(16)
+
+    from .approval_cards import digest
+    from .audit import default_audit_log
+    from .paths import current_tenant_id_strict
+
+    # Removing an agent removes its trust receipt. Its audited identity still
+    # binds the original attempt, even if a replay supplies different fields.
+    try:
+        generation = digest([
+            "second-shift.manual-enrollment.v1", current_tenant_id_strict(),
+            receipt.actor, agent_id, receipt.enrollment_id,
+        ])[:32]
+        used = default_audit_log().has_agent_enrollment(generation)
+    except Exception as exc:
+        raise ExternalAgentsDependencyError("The enrollment audit history could not be read.") from exc
+    if used:
+        raise DiscoveryEnrollmentConflict
+    return generation
+
+
 def _check_enrollment_claims(sidecar: dict, intents: dict, agent_id: str, external_ref: str | None,
-                             budget_period: str | None, discovery_check: Callable | None) -> None:
+                             budget_period: str | None, discovery_check: Callable | None,
+                             receipt: DiscoveryEnrollment | None) -> None:
     pending = {key: item["metadata"] for key, item in intents.items() if item["state"] == "pending"}
     if agent_id in pending or (external_ref and any(meta["external_ref"].casefold() == external_ref.casefold()
                                                     for meta in pending.values())):
         raise DiscoveryEnrollmentConflict
-    if discovery_check is None:
+    if receipt is None:
         _require_external_ref_free(sidecar, agent_id, external_ref)
     else:
-        _require_new_discovery_enrollment(sidecar, agent_id, external_ref)
+        if receipt.mode == "discovery" and not external_ref:
+            raise DiscoveryEnrollmentConflict
+        _require_new_reviewed_enrollment(sidecar, agent_id, external_ref)
     _require_period_change_allowed(sidecar.get(agent_id), budget_period)
-    if agent_id not in sidecar and len(sidecar.keys() | pending.keys()) >= _seat_limit():
-        raise ExternalAgentsError(
-            f"enrollment limit reached ({_seat_limit()} seats); raise "
-            "[external_agents] max_enrolled or unenroll unused agents")
+    if agent_id not in sidecar:
+        seats = _seat_limit(strict=receipt is not None and receipt.mode == "manual")
+        if len(sidecar.keys() | pending.keys()) >= seats:
+            raise ExternalAgentsError(
+                f"enrollment limit reached ({seats} seats); raise "
+                "[external_agents] max_enrolled or unenroll unused agents")
     if discovery_check is not None:
         discovery_check(sidecar)
 
@@ -562,9 +601,10 @@ def _register_enrollment_trust(entry: dict, intent: dict | None = None):
         ) from exc
 
 
-def _stage_discovery_enrollment(entry: dict, agent_id: str, meta: dict, receipt: DiscoveryEnrollment) -> dict:
+def _stage_reviewed_enrollment(entry: dict, agent_id: str, meta: dict, receipt: DiscoveryEnrollment) -> dict:
+    marker = "reviewed_manual" if receipt.mode == "manual" else "reviewed_discovery"
     intent = {"enrollment_id": receipt.enrollment_id, "actor": receipt.actor,
-              "request_digest": receipt.request_digest, "metadata": {**meta, "reviewed_discovery": True}}
+              "request_digest": receipt.request_digest, "metadata": {**meta, marker: True}}
     pending = {**intent, "state": "pending"}
     try:
         agent = _register_enrollment_trust(entry, intent)
@@ -574,9 +614,13 @@ def _stage_discovery_enrollment(entry: dict, agent_id: str, meta: dict, receipt:
             return _discovery_result(agent_id, stored)
         raise ExternalAgentsDependencyError("The reviewed enrollment could not be saved.") from exc
     result = _finish_discovery_enrollment(agent.id, pending)
-    if result["status"] == "complete":
+    if result["status"] == "complete" and receipt.mode == "discovery":
         result.update(trust="registered", expires_at=agent.expires_at)
     return result
+
+
+def _reviewed_enrollment(meta: dict) -> bool:
+    return meta.get("reviewed_discovery") is True or meta.get("reviewed_manual") is True
 
 
 def find_enrollment(agent_id: str) -> dict | None:
@@ -585,7 +629,7 @@ def find_enrollment(agent_id: str) -> dict | None:
 
     meta = _load_sidecar(strict=True).get(agent_id)
     try:
-        if meta and meta.get("reviewed_discovery") is True and agent_id not in load_registry_strict():
+        if meta and _reviewed_enrollment(meta) and agent_id not in load_registry_strict():
             return None
     except AgentTrustError as exc:
         raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
@@ -631,16 +675,19 @@ def enroll(
     action of this agent (``None`` keeps the stored one, "" removes it; the
     organisation-wide floor still applies and the stricter of the two wins).
     ``starter`` names the starter rule set the person began from (see
-    ``starter_rules``); it is recorded, never applied here. A dashboard
-    discovery check and receipt bind a new enrollment to a reviewed cached
-    record. Reviewed enrollments stage trust until the roster and audit save."""
+    ``starter_rules``); it is recorded, never applied here. A receipt binds a new
+    enrollment to a manual review or a checked discovery. Reviewed enrollments
+    stage trust until the roster and audit save."""
     from .agent_trust import valid_agent_id
     from .authority_effects import authority_effect_fence
+    from .config import config_source_errors, load_config, single_read
     from .revocation import shared
     from .safety.tool_risk import RISK_LEVELS
     from .starter_rules import STARTERS
-    if (discovery_check is None) != (discovery_receipt is None):
-        raise ValueError("A reviewed enrollment requires a check and a receipt.")
+    mode = discovery_receipt.mode if discovery_receipt is not None else None
+    if ((discovery_receipt is not None and mode not in ("discovery", "manual"))
+            or (discovery_check is not None) != (mode == "discovery")):
+        raise ValueError("A discovery enrollment requires a discovery check and receipt. A manual receipt takes no check.")
     if approval_at is not None and approval_at != "" and approval_at not in RISK_LEVELS:
         raise ExternalAgentsError(
             f"unknown approval level {approval_at!r}; expected one of {', '.join(RISK_LEVELS)}")
@@ -694,13 +741,24 @@ def enroll(
     # Serialize ID checks with the principal's controls and ref/seat checks
     # with every other enrollment, including writes for different agents.
     # Check both before registering trust so a conflicting claim writes nothing.
-    with shared().containment_authority(f"agent:{locked_id}"), authority_effect_fence():
+    with (
+        shared().containment_authority(f"agent:{locked_id}"),
+        authority_effect_fence(),
+        single_read(fresh=True) if mode == "manual" else nullcontext(),
+    ):
+        if mode == "manual":
+            load_config()
+            if config_source_errors():
+                raise ExternalAgentsDependencyError("The enrollment settings could not be read.")
         sidecar = _load_sidecar(strict=True)
         intents = _discovery_intents()
         matching = intents.get(locked_id)
         if discovery_receipt is not None and matching is not None:
             return _existing_discovery_enrollment(locked_id, matching, discovery_receipt)
-        _check_enrollment_claims(sidecar, intents, locked_id, external_ref, budget_period, discovery_check)
+        if mode == "manual" and not enabled():
+            raise DiscoveryEnrollmentConflict
+        _check_enrollment_claims(sidecar, intents, locked_id, external_ref, budget_period, discovery_check,
+                                 discovery_receipt)
         prior = sidecar.get(locked_id, {})
         meta = {
             # Re-enrollment updates the enrollment fields and keeps everything
@@ -713,10 +771,10 @@ def enroll(
             "owner_object_id": (str(owner_object_id or "").strip().lower()
                                 if owner and _OWNER_OBJECT_ID.fullmatch(str(owner_object_id or "").strip()) else ""),
             "department": str(department or "")[:100],
-            "enrolled_by": str(enrolled_by or "")[:200],
+            "enrolled_by": discovery_receipt.actor if mode == "manual" else str(enrolled_by or "")[:200],
             "enrolled_at": prior.get("enrolled_at") or time.time(),
             **({"control_generation": secrets.token_hex(16),
-                "enrollment_generation": secrets.token_hex(16)} if not prior else {}),
+                "enrollment_generation": _new_enrollment_generation(locked_id, discovery_receipt)} if not prior else {}),
             "external_ref": (str(prior.get("external_ref") or "")
                              if external_ref is None else external_ref),
             "spent_dollars": float(prior.get("spent_dollars") or 0.0),
@@ -738,7 +796,7 @@ def enroll(
                         if starter is None else starter),
         }
         if discovery_receipt is not None:
-            return _stage_discovery_enrollment(entry, locked_id, meta, discovery_receipt)
+            return _stage_reviewed_enrollment(entry, locked_id, meta, discovery_receipt)
         agent = _register_enrollment_trust(entry)
         with _sidecar_locked():
             sidecar[agent.id] = meta
@@ -3915,7 +3973,7 @@ def _roster_rows(registry: dict, sidecar: dict[str, dict], *, legacy_allowed: bo
     out = []
     for agent_id, meta in sorted(sidecar.items()):
         agent = registry.get(agent_id)
-        if agent is None and meta.get("reviewed_discovery") is True:
+        if agent is None and _reviewed_enrollment(meta):
             continue
         active, rule = agent.is_active(now=moment) if agent else (False, "missing_trust")
         out.append({

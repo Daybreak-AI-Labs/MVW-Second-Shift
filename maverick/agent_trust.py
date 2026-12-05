@@ -131,7 +131,7 @@ class CredentialIssuancePending(AgentTrustError):
 
 
 class DiscoveryEnrollmentPending(AgentTrustError):
-    """The staged discovery must be completed before changing its trust."""
+    """The staged enrollment must be completed before changing its trust."""
 
 
 def valid_agent_id(agent_id: object) -> bool:
@@ -835,7 +835,7 @@ def mark_credential_issuance_delivered(agent_id: str, issuance_id: str) -> bool:
 
 
 def _validate_discovery_intent(intent: object, *, check_metadata: bool = False) -> dict:
-    invalid = "The discovery enrollment record could not be read."
+    invalid = "The saved enrollment could not be read."
     if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS | {"state"}:
         raise AgentTrustError(invalid)
     enrollment_id, digest, actor = (intent[key] for key in ("enrollment_id", "request_digest", "actor"))
@@ -847,7 +847,11 @@ def _validate_discovery_intent(intent: object, *, check_metadata: bool = False) 
             or actor != actor.strip() or _ISSUANCE_BEARER_RE.search(actor)):
         raise AgentTrustError(invalid)
     ref, platform, generation = (metadata.get(key) for key in ("external_ref", "platform", "enrollment_generation"))
-    if (not isinstance(ref, str) or not _DISCOVERY_REF_RE.fullmatch(ref) or not ref.isprintable()
+    manual = "reviewed_manual" in metadata
+    if manual and (metadata["reviewed_manual"] is not True or "reviewed_discovery" in metadata):
+        raise AgentTrustError(invalid)
+    if (not isinstance(ref, str)
+            or not ((manual and ref == "") or (_DISCOVERY_REF_RE.fullmatch(ref) and ref.isprintable()))
             or not isinstance(platform, str) or not _DISCOVERY_PLATFORM_RE.fullmatch(platform)
             or not isinstance(generation, str) or not _ISSUANCE_ID_RE.fullmatch(generation)):
         raise AgentTrustError(invalid)
@@ -871,7 +875,7 @@ def _enrollment_is_pending(entry: dict) -> bool:
     if _DISCOVERY_ENROLLMENT not in entry:
         return False
     if not valid_agent_id(entry.get("id")):
-        raise AgentTrustError("The discovery enrollment record could not be read.")
+        raise AgentTrustError("The saved enrollment could not be read.")
     return _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["state"] == "pending"
 
 
@@ -883,7 +887,7 @@ def discovery_enrollment_intents(*, include_completed: bool = True) -> dict[str,
         if _DISCOVERY_ENROLLMENT in entry:
             agent_id = entry.get("id")
             if not valid_agent_id(agent_id) or agent_id in seen:
-                raise AgentTrustError("The discovery enrollment record could not be read.")
+                raise AgentTrustError("The saved enrollment could not be read.")
             seen.add(agent_id)
             intent = entry[_DISCOVERY_ENROLLMENT]
             if include_completed or _validate_discovery_intent(intent)["state"] == "pending":
@@ -897,11 +901,11 @@ def complete_discovery_enrollment(agent_id: str, enrollment_id: str) -> bool:
         entries = _load_managed()
         matching = [entry for entry in entries if entry.get("id") == agent_id]
         if len(matching) != 1 or _DISCOVERY_ENROLLMENT not in matching[0]:
-            raise AgentTrustError("No matching discovery enrollment was found.")
+            raise AgentTrustError("No matching enrollment was found.")
         entry = matching[0]
         intent = _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT], check_metadata=True)
         if intent["enrollment_id"] != enrollment_id:
-            raise AgentTrustError("No matching discovery enrollment was found.")
+            raise AgentTrustError("No matching enrollment was found.")
         if intent["state"] == "pending":
             if _config_defines(agent_id):
                 raise AgentTrustError("The agent is now defined in the server settings. Review the enrollment again.")
@@ -913,21 +917,21 @@ def complete_discovery_enrollment(agent_id: str, enrollment_id: str) -> bool:
 def _update_discovery_enrollment(clean: dict, loaded: list[dict], prior: dict | None,
                                  intent: dict | None, has_issuance: bool) -> None:
     if prior is not None and _enrollment_is_pending(prior):
-        raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check that enrollment first.")
+        raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check that enrollment first.")
     if intent is None:
         if prior is not None and _DISCOVERY_ENROLLMENT in prior:
             clean[_DISCOVERY_ENROLLMENT] = prior[_DISCOVERY_ENROLLMENT]
         return
     if prior is not None or _config_defines(clean["id"]):
-        raise AgentTrustError("An agent with that ID already exists. Review the discovery again.")
+        raise AgentTrustError("An agent with that ID already exists. Review the enrollment again.")
     if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS:
-        raise AgentTrustError("The discovery enrollment record could not be read.")
+        raise AgentTrustError("The saved enrollment could not be read.")
     if has_issuance or any(key in clean for key in _HASHABLE_TOKEN_ATTRS):
-        raise AgentTrustError("Finish the discovery enrollment before creating an access key.")
+        raise AgentTrustError("Finish the enrollment before creating an access key.")
     checked = _validate_discovery_intent({**intent, "state": "pending"}, check_metadata=True)
     if any(_validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["enrollment_id"] == checked["enrollment_id"]
            for entry in loaded if _DISCOVERY_ENROLLMENT in entry):
-        raise AgentTrustError("That discovery enrollment is already recorded. Check its current state.")
+        raise AgentTrustError("That enrollment is already recorded. Check its current state.")
     clean[_DISCOVERY_ENROLLMENT] = checked
 
 
@@ -1220,7 +1224,7 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
         if len(kept) == len(entries):
             return False
         if any(_enrollment_is_pending(entry) for entry in entries if entry.get("id") == agent_id):
-            raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check it before removing the agent.")
+            raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check it before removing the agent.")
         if any(not receipt["delivered"] for entry in entries if entry.get("id") == agent_id
                for receipt in _entry_issuances(entry)):
             raise CredentialIssuancePending("The access key audit is pending. Check issuance before removing the agent.")
@@ -1257,7 +1261,7 @@ def set_revoked(agent_id: str, revoked: bool, *, actor: str | None = None) -> bo
         for e in entries:
             if str(e.get("id") or "") == agent_id:
                 if not revoked and _enrollment_is_pending(e):
-                    raise DiscoveryEnrollmentPending("The agent has an unfinished discovery enrollment. Check it before restoring access.")
+                    raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check it before restoring access.")
                 e["revoked"] = bool(revoked)
                 found = True
         if found:

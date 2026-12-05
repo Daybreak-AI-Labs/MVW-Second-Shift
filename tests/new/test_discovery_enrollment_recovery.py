@@ -66,11 +66,22 @@ def _recover(client, *, agent_id=AGENT, enrollment_id=ENROLLMENT):
     return client.post(f"{ENROLL}/{agent_id}/enrollment/recover", json={"enrollment_id": enrollment_id})
 
 
-def _assert_receipt(response, status):
+def _manual_body():
+    return {"id": AGENT, "platform": "custom", "enrollment_mode": "manual", "enrollment_id": ENROLLMENT,
+            "description": "Private manual review", "owner": "fixture-owner@example.test",
+            "starter": "internal_helper", "allow_tools": ["lookup_invoice:low"],
+            "max_risk": "low", "max_dollars": 23.5}
+
+
+def _assert_receipt(response, status, *, manual=False):
     assert response.status_code == (202 if status == "pending" else 200), response.text
     assert response.headers["Cache-Control"] == "private, no-store"
-    assert response.json() == {"id": AGENT, "platform": "foundry", "external_ref": FIRST,
-                               "enrollment_id": ENROLLMENT, "status": status}
+    platform, reference = ("custom", "") if manual else ("foundry", FIRST)
+    expected = {"id": AGENT, "platform": platform, "external_ref": reference,
+                "enrollment_id": ENROLLMENT, "status": status}
+    if manual:
+        expected["enrollment_mode"] = "manual"
+    assert response.json() == expected
 
 
 def _assert_created(response):
@@ -104,6 +115,133 @@ def _enrollment_audit_rows(tmp_path):
 
 def _unavailable_sidecar(_entries):
     raise OSError("Synthetic private reviewed enrollment write failure")
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_manual_review_recovers_the_exact_pending_enrollment_after_reopening(request, backend, tmp_path, monkeypatch):
+    if backend == "postgres":
+        request.getfixturevalue("records_in_postgres")
+    person = request.getfixturevalue("person")
+    admin = person("admin")
+    body = _manual_body()
+    pending = {"id": AGENT, "platform": "custom", "external_ref": "", "enrollment_id": ENROLLMENT,
+               "enrollment_mode": "manual", "status": "pending"}
+
+    with monkeypatch.context() as fail:
+        fail.setattr(external_agents, "_save_sidecar", _unavailable_sidecar)
+        accepted = admin.post(ENROLL, json=body)
+        assert accepted.status_code == 202, accepted.text
+        assert accepted.headers["Cache-Control"] == "private, no-store"
+        assert accepted.json() == pending
+        checking = _recover(admin)
+        assert checking.status_code == 202 and checking.json() == pending
+
+    _reopen_records()
+    assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
+    assert admin.get(AGENT_LOOKUP, params={"agent_id": AGENT}).status_code == 404
+    mint = admin.post(f"{ENROLL}/{AGENT}/credentials", json={"surface": "rest"})
+    assert mint.status_code == 400 and "token" not in mint.json()
+    assert _enrollment_page_data(admin)["pending_enrollments"] == [pending]
+    assert _enrollment_page_data(person("other-admin"))["pending_enrollments"] == []
+    assert _recover(person("other-admin")).status_code == 404
+    assert _recover(person("viewer")).status_code == 403
+    assert _recover(admin, enrollment_id="a" * 32).status_code == 404
+    assert admin.post(ENROLL, json={**body, "max_dollars": 900}).status_code == 409
+    repeated = admin.post(ENROLL, json=body)
+    assert repeated.status_code == 202 and repeated.json() == pending
+    assert agent_trust.lookup(AGENT) is None
+
+    checked = _recover(admin)
+    completed = {**pending, "status": "complete"}
+    assert checked.status_code == 200 and checked.json() == completed
+    assert checked.headers["Cache-Control"] == "private, no-store"
+    trust = agent_trust.lookup(AGENT)
+    assert (trust.max_risk, trust.max_dollars, trust.allow_tools) == ("low", 23.5, frozenset({"lookup_invoice"}))
+    row, = external_agents.roster()
+    assert (row["id"], row["owner"], row["approval_at"], row["credentials"]) == (
+        AGENT, "fixture-owner@example.test", "high", [],
+    )
+    assert admin.get(AGENT_LOOKUP, params={"agent_id": AGENT}).json()["connect_href"] == f"{ROSTER}?connect={AGENT}"
+    assert _recover(admin).json() == completed
+    receipt, = _enrollment_audit_rows(tmp_path)
+    assert receipt["hash"] and receipt["sig"]
+
+    assert admin.delete(f"{ENROLL}/{AGENT}").status_code == 204
+    assert _recover(admin).status_code == 404
+    replay = admin.post(ENROLL, json=body)
+    assert replay.status_code == 409
+    assert replay.headers["Cache-Control"] == "private, no-store"
+    assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
+    assert _enrollment_audit_rows(tmp_path) == [receipt]
+
+
+def test_completed_manual_review_cannot_open_a_superseded_platform_link(person):
+    admin = person("admin")
+    original = _manual_body()
+    added = admin.post(ENROLL, json=original)
+    assert added.status_code == 201 and added.json()["status"] == "complete"
+
+    changed = admin.post(ENROLL, json={"id": AGENT, "platform": "foundry", "external_ref": FIRST})
+    assert changed.status_code == 201
+    assert _recover(admin).status_code == 404
+    assert admin.post(ENROLL, json=original).status_code == 409
+    row, = external_agents.roster()
+    assert (row["id"], row["platform"], row["external_ref"]) == (AGENT, "foundry", FIRST)
+
+
+def test_manual_review_cannot_stage_when_enrollment_history_is_unavailable(person, monkeypatch):
+    from maverick.audit.writer import AuditLog
+
+    def unavailable(_log, _generation):
+        raise OSError("Synthetic private audit read failure")
+
+    monkeypatch.setattr(AuditLog, "has_agent_enrollment", unavailable)
+    admin = person("admin")
+    refused = admin.post(ENROLL, json=_manual_body())
+    assert refused.status_code == 503
+    assert refused.headers["Cache-Control"] == "private, no-store"
+    assert "Synthetic private" not in refused.text
+    assert _recover(admin).status_code == 404
+    assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
+
+
+def test_manual_review_requires_an_unambiguous_receipt_and_a_new_agent(person):
+    admin = person("admin")
+    body = _manual_body()
+    no_receipt = {key: value for key, value in body.items() if key != "enrollment_id"}
+    for invalid in (no_receipt, {**body, "discovery_revision": "a" * 64}):
+        response = admin.post(ENROLL, json=invalid)
+        assert response.status_code == 422
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert body["description"] not in response.text
+    assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
+
+    prior = agent_trust.put_agent({"id": AGENT, "direction": "inbound", "allow_tools": ["existing_tool"],
+                                   "max_risk": "low"})
+    assert admin.post(ENROLL, json=body).status_code == 409
+    assert _recover(admin).status_code == 404
+    assert agent_trust.lookup(AGENT) == prior and external_agents.roster() == []
+
+
+def test_pending_manual_link_reserves_the_same_platform_record_from_discovery(person, monkeypatch):
+    admin = person("admin")
+    manual = {**_manual_body(), "platform": "foundry", "external_ref": FIRST.upper().replace("FOUNDRY:", "foundry:")}
+    competing_id = "reviewed-discovery-contender"
+    discovery = _body(agent_id=competing_id, enrollment_id="b" * 32)
+    with monkeypatch.context() as fail:
+        fail.setattr(external_agents, "_save_sidecar", _unavailable_sidecar)
+        accepted = admin.post(ENROLL, json=manual)
+        assert accepted.status_code == 202, accepted.text
+        assert accepted.json()["external_ref"] == manual["external_ref"]
+        refused = person("other-admin").post(ENROLL, json=discovery)
+        assert refused.status_code == 409, refused.text
+        assert agent_trust.lookup(competing_id) is None
+
+    completed = _recover(admin)
+    assert completed.status_code == 200
+    assert completed.json() == {**accepted.json(), "status": "complete"}
+    row, = external_agents.roster()
+    assert (row["id"], row["platform"], row["external_ref"]) == (AGENT, "foundry", manual["external_ref"])
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
@@ -158,21 +296,23 @@ def test_lost_acknowledgment_recovers_completed_enrollment_without_saving_again(
     assert agent_trust.lookup(AGENT) == trust
 
 
-def test_recovery_requires_the_exact_requesting_admin_and_browser_origin(person, monkeypatch):
+@pytest.mark.parametrize("manual", [False, True], ids=["discovery", "manual"])
+def test_recovery_requires_the_exact_requesting_admin_and_browser_origin(person, monkeypatch, manual):
     admin = person("admin")
     other_admin = person("other-admin")
     with monkeypatch.context() as fail:
         fail.setattr(external_agents, "_save_sidecar", _unavailable_sidecar)
-        pending = admin.post(ENROLL, json=_body())
-        _assert_receipt(pending, "pending")
+        pending = admin.post(ENROLL, json=_manual_body() if manual else _body())
+        _assert_receipt(pending, "pending", manual=manual)
 
     own_data = _enrollment_page_data(admin)
     other_data = _enrollment_page_data(other_admin)
     assert own_data["pending_enrollments"] == [pending.json()]
     assert other_data["pending_enrollments"] == []
     assert own_data["receipt_scope"] != other_data["receipt_scope"]
+    path, query = (AGENT_LOOKUP, {"agent_id": AGENT}) if manual else (LOOKUP, {"external_ref": FIRST})
     for client in (admin, other_admin):
-        assert client.get(LOOKUP, params={"external_ref": FIRST}).status_code == 404
+        assert client.get(path, params=query).status_code == 404
 
     missing = _recover(admin, agent_id="unknown-agent")
     assert missing.status_code == 404
@@ -197,7 +337,7 @@ def test_recovery_requires_the_exact_requesting_admin_and_browser_origin(person,
                             headers={"Origin": "https://elsewhere.test"})
     assert rejected.status_code == 403
     assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
-    _assert_receipt(_recover(browser), "complete")
+    _assert_receipt(_recover(browser), "complete", manual=manual)
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
@@ -274,11 +414,13 @@ def test_enrollment_ids_are_canonical_and_validation_never_echoes_input(person):
     assert agent_trust.lookup(AGENT) is None and external_agents.roster() == []
 
 
+@pytest.mark.parametrize("manual", [False, True], ids=["discovery", "manual"])
 @pytest.mark.parametrize("append_first", [False, True], ids=["refused", "append-ack-lost"])
 def test_enrollment_audit_is_required_before_activation_and_recovery_keeps_one_entry(
-    person, tmp_path, monkeypatch, append_first,
+    person, tmp_path, monkeypatch, append_first, manual,
 ):
     admin = person("admin")
+    body = _manual_body() if manual else _body()
 
     def interrupted(record):
         def failure(log, event):
@@ -293,9 +435,9 @@ def test_enrollment_audit_is_required_before_activation_and_recovery_keeps_one_e
     with monkeypatch.context() as fail:
         fail.setattr(AuditLog, "record", interrupted(AuditLog.record))
         fail.setattr(AuditLog, "record_strict_signed", interrupted(AuditLog.record_strict_signed))
-        _assert_receipt(admin.post(ENROLL, json=_body()), "pending")
+        _assert_receipt(admin.post(ENROLL, json=body), "pending", manual=manual)
         assert agent_trust.lookup(AGENT) is None
-        assert external_agents._load_sidecar(strict=True)[AGENT]["external_ref"] == FIRST
+        assert external_agents._load_sidecar(strict=True)[AGENT]["external_ref"] == ("" if manual else FIRST)
         roster = admin.get(ENROLL)
         assert roster.status_code == 200, roster.text
         assert AGENT not in {row["id"] for row in roster.json()["agents"]}
@@ -308,7 +450,7 @@ def test_enrollment_audit_is_required_before_activation_and_recovery_keeps_one_e
         assert len(_enrollment_audit_rows(tmp_path)) == int(append_first)
 
     _reopen_records()
-    _assert_receipt(_recover(person("admin")), "complete")
+    _assert_receipt(_recover(person("admin")), "complete", manual=manual)
     assert agent_trust.lookup(AGENT) is not None
     copilot = admin.get(AGENT_LOOKUP, params={"agent_id": AGENT})
     assert copilot.status_code == 200, copilot.text
@@ -316,7 +458,7 @@ def test_enrollment_audit_is_required_before_activation_and_recovery_keeps_one_e
     native = admin.get(ROSTER, params={"connect": AGENT})
     assert native.status_code == 200, native.text
     assert f'data-open-id="{AGENT}"' in native.text
-    _assert_receipt(_recover(person("admin")), "complete")
+    _assert_receipt(_recover(person("admin")), "complete", manual=manual)
     audit_row, = _enrollment_audit_rows(tmp_path)
     assert audit_row["hash"] and audit_row["sig"]
 

@@ -1002,15 +1002,22 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
     from maverick import external_agents as xa
 
     reviewed = payload.discovery_revision is not None
-    if payload.enrollment_id is not None and not reviewed:
+    manual = payload.enrollment_mode == "manual"
+    if manual and (payload.enrollment_id is None or reviewed):
+        raise HTTPException(422, "Review the manual enrollment and provide its enrollment reference.",
+                            headers=_ENROLLMENT_PRIVATE)
+    if payload.enrollment_id is not None and not (reviewed or manual):
         raise HTTPException(422, "An enrollment reference requires a reviewed discovery.", headers=_ENROLLMENT_PRIVATE)
     receipt = None
-    if reviewed:
+    if reviewed or manual:
         response.headers.update(_ENROLLMENT_PRIVATE)
-        reviewed_fields = payload.model_dump(exclude_unset=True, exclude={"enrollment_id"})
+        reviewed_fields = payload.model_dump(exclude_unset=True, exclude={"enrollment_id", "enrollment_mode"})
+        if manual:
+            reviewed_fields["external_ref"] = (payload.external_ref or "").strip()
         digest = hashlib.sha256(json.dumps(reviewed_fields, sort_keys=True).encode()).hexdigest()
         receipt = xa.DiscoveryEnrollment(payload.enrollment_id or secrets.token_hex(16),
-                                         external_enrollment_actor(request), digest)
+                                         external_enrollment_actor(request), digest,
+                                         mode="manual" if manual else "discovery")
     limits = {
         key: getattr(payload, key)
         for key in ("max_risk", "max_dollars", "expires_days", "budget_period", "approval_at")
@@ -1020,7 +1027,8 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
             sent = {k: v for k, v in limits.items() if k in payload.model_fields_set}
             limits = starter_rules.resolve(payload.starter, sent)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail="That starter rule set does not exist.") from e
+            raise HTTPException(status_code=400, detail="That starter rule set does not exist.",
+                                headers=_ENROLLMENT_PRIVATE if receipt else None) from e
     try:
         discovery_check = partial(_check_external_discovery, payload) if reviewed else None
         out = await run_in_threadpool(
@@ -1049,11 +1057,12 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
     except xa.ExternalAgentsDependencyError as exc:
         raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(status_code=400, detail=str(e), headers=_ENROLLMENT_PRIVATE if receipt else None) from e
     if out.get("status") == "pending":
         response.status_code = 202
         return out
-    return {**out, "connection_gate": connect_guide.gate_for(payload.platform, payload.external_ref or "")}
+    platform, reference = (out["platform"], out["external_ref"]) if manual else (payload.platform, payload.external_ref or "")
+    return {**out, "connection_gate": connect_guide.gate_for(platform, reference)}
 
 
 @router.post("/external-agents/{agent_id}/enrollment/recover")

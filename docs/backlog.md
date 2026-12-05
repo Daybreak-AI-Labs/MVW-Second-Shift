@@ -152,6 +152,10 @@ An access-gated item stays open until an authorized environment is available.
    helper**. **Open enrollment review** opens the selected record's native
    wizard. Both entries are synthetic saved discoveries for the offline
    preview.
+6. In **Outside agents**, choose **Something else** and enter a new sample
+   agent. Review the ID and rules before selecting **Add agent**. If the
+   confirmation is interrupted, use **Check enrollment** in the same tab.
+   After confirmation, enter that ID in Copilot and open its connection guide.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -160,7 +164,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, recovery of a reviewed discovery, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. Recovery of interrupted manual enrollment remains open. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. The native wizard handles enrolled ID, target, rule review, confirmation and recovery for the same discovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Fresh review after an intervening removal or replacement during an existing-agent edit still needs verification. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons and additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | Native **Limit** applies to one agent and tightens existing rules. Audit trail currently matches agent text, so navigation to the exact signed change still needs work. Current role-based browser and restart evidence is pending. [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
@@ -186,18 +190,17 @@ rotation supplies a replacement. [Credential issuance tests](../tests/new/test_e
 [Storage tests](../tests/new/test_agent_trust_records.py).
 
 For SS-05, the reviewing administrator can use **Check enrollment** to
-finish a platform discovery after an interrupted save or a lost reply.
-The saved review reserves the agent ID and exact platform reference. The
-roster and Copilot offer the connection after enrollment completes. Until then
-the agent cannot connect or receive a key. Recovery uses the same review,
-even in a fresh tab after restart.
-Interrupted manual entry remains open. Verify first-time manual recovery
-after a save interruption and restart. Require the original administrator
-to resume the exact review. Keep connection and key issuance unavailable
-until completion, then verify one roster entry, one signed enrollment
-event and the exact Copilot guide. Older trust records without a saved
-review still require separate reconciliation.
-[Trust staging tests](../tests/new/test_discovery_trust_stage.py).
+finish a new manual entry or a platform discovery after an interrupted save
+or a lost reply. The saved review reserves the agent ID and any exact
+platform reference. Until enrollment completes, the agent stays off the roster,
+is unavailable in Copilot, and cannot connect or receive a key. The same browser
+tab can check a lost reply after refresh. The original administrator can reopen
+a server-side pending attempt in a fresh tab after restart. Older trust records
+created without a saved review still require separate reconciliation. Existing
+agent edits use the legacy update path. Require and verify a fresh review if
+the intended enrollment was removed or replaced after review.
+[Trust staging tests](../tests/new/test_discovery_trust_stage.py) ·
+[Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py).
 
 ## Release, load and external verification
 
@@ -838,6 +841,46 @@ health probes on IPv4 and IPv6 with clean SQLite homes. The installed Uvicorn
 
 Both full PostgreSQL suites passed 4,988 tests and skipped 63. Ruff and
 the diff check passed.
+
+## Twenty-second local verification pass
+
+For SS-05, **Check enrollment** can finish a reviewed first-time manual
+enrollment. The original administrator can check the exact receipt after
+a refresh or restart. Second Shift reserves the agent ID and any platform
+reference during the save. The roster, Copilot and access key creation
+become available after the reviewed settings and signed audit entry are
+recorded. The browser saves only the receipt ID, agent ID, platform and
+enrollment mode. [Connect an agent](connect-an-agent.md#the-guided-path).
+
+The 54 focused tests passed with SQLite and PostgreSQL. They cover failed
+roster or audit writes, lost audit acknowledgements, changed submissions,
+role and Origin checks, a competing discovery claim, a superseded link and
+retired-creation replay while the audit record remains retained. An audit
+history outage refuses a new manual attempt before writing data.
+[Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py).
+
+Signed Chromium used a clean installation of the release wheel. Back from
+review issued no writes. The browser recovered an interrupted roster save,
+a dropped pending reply and a dropped success reply after the enrollment
+had completed. Checking after reload or restart sent no repeat enrollment.
+The browser verified another administrator, viewer, operator and
+foreign-Origin refusals, then opened the exact native and Copilot guides.
+The three enrollments survived restart with one signed event each and zero
+keys. The unrelated roster entry was preserved. Fresh SQLite starts from
+the installed wheel returned 200 on both health probes over IPv4 and IPv6.
+
+Both full PostgreSQL suites passed 4,997 tests and skipped 63. Ruff, the
+browser script syntax check and the diff check passed.
+
+For SS-12, a prior Teams trace shows a 315 ms call with 235 ms across two
+audit syncs and 16 ms in authoritative vote audit delivery. Time the signed
+vote write and the separate channel Activity note independently. Split
+PostgreSQL timing into checkout, workspace binding, encryption posture,
+query and commit for the exact approval reads. Compare browser service time
+at similar per-worker arrival counts. The Round 4 gates still require a
+release run with independent resource limits.
+[Channel decision](../maverick_dashboard/approval_decisions.py#L398) ·
+[Encryption posture check](../maverick/world_model_backends/postgres.py#L1622).
 
 ## Previous work carried forward
 
