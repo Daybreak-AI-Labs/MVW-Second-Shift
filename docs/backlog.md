@@ -303,18 +303,16 @@ The dashboard's timer persists the stop without an incoming request. The
 scorecard shows the saved state and last check-in, also reachable through the
 same exact agent lookup in Copilot. Other work with the same owner is not
 inferred to be live, including work started before this marker existed.
-Keep unmarked rows out of automatic expiry. Track delivery of the expiry
-history to the signed Audit surface separately from the Operating Record.
-The next delivery check should save a pending audit intent with each exact
-expiry, then confirm it outside the stop transaction. An audit outage must
-not make an expired run eligible for work. Verify concurrent timer and late
-calls, a lost audit acknowledgment, one signed entry after restart, and
-unchanged episodes and spend. Keep delivery bounded even when no new run
-expires. Do not infer expiry events for unmarked or historical records.
+Keep unmarked rows out of automatic expiry. Delivery to signed Audit is
+separate from the Operating Record. The stop saves a pending audit receipt,
+and a bounded worker retries it without making the expired run eligible
+for work. Lost acknowledgment and restart recovery are verified, including
+when no new run expires. No episodes, spend or historic events are inferred.
 [Startup and timers](../maverick_dashboard/app.py) ·
 [Outside agent lifecycle](../maverick/external_agents.py) ·
 [Idle-run behavior](connect-an-agent.md#live-runs-and-check-ins) ·
-[Expiry verification](#forty-sixth-local-verification-pass).
+[Expiry status verification](#forty-sixth-local-verification-pass) ·
+[Audit delivery verification](#fifty-first-local-verification-pass).
 
 For SS-08, exact Copilot navigation is separate from editing. A signed
 administrator can open one Settings section or supported platform card
@@ -2291,6 +2289,59 @@ The loopback preview restarted on the verified runtime and reached schema
 60. Both probes passed. The original SQLite rows, settings, eight audit
 history files, six agents and four waiting approvals were retained. The
 new private exact Foundry Settings link and live-start API description
+returned successfully from the running preview.
+
+## Fifty-first local verification pass
+
+For SS-12, the exact vote-only experiment removed one SQL execute from
+all 52 sampled Approvals traversals without changing protected card reads
+or workspace visibility. Worst-route HTTP p95 changed from 5.917 to 6.428
+seconds and from 6.662 to 6.056 seconds in the two orders. This did not pass
+the requirement of at least 5% improvement in both orders. The experiment
+stays off the default runtime. Measure the common work each admitted page
+does before increasing the slot limit or making another small query change.
+The hosted page gate remains open. [Matched vote-query timing](mvw-performance.md#measure-the-vote-only-query-change-under-page-load).
+
+For SS-05 and SS-07, the original live-run stop now saves a pending receipt
+in the same transaction as the exact Operating Record event. A separate
+bounded task under the same elected timer delivers the event, so waiting
+for Audit does not block later expiry sweeps. Each receipt is bound to the
+original workspace, event, owner and business time. An unsigned intent
+can be strengthened before delivery and cannot later be acknowledged with
+unsigned evidence. Already written signed rows are verified and flushed
+again on an exact retry. The drain keeps working when the check-in window
+is zero or the outside agents gateway is off. It does not create an episode,
+charge spend, or backfill historic and unmarked work.
+
+The Operating Record and exact viewer scorecard remain authoritative for
+whether the run stopped. The audit role can see separate expiry and recording
+times after delivery. No direct audit link or write access was added to
+Copilot or to views for other roles. [Bounded delivery and shutdown tests](../tests/new/test_live_expiry_delivery.py) ·
+[Atomic storage, restart and RLS](../tests/new/test_live_expiry_audit_storage.py) ·
+[Exact audit durability](../tests/new/test_live_expiry_audit_writer.py) ·
+[Native Audit presentation](../tests/new/test_audit_live_expiry_presentation.py).
+
+The installed `51dc424` wheel passed three-process signed browser and restart
+checks on SQLite and encrypted PostgreSQL. An independent read saw the
+blocked run and its pending receipt before a real signed append. The first
+process then lost the append acknowledgment. A clean restart with idle
+expiry off delivered that exact receipt and retained the original signed row.
+A third process confirmed no duplicate, no completed episode or charge,
+and an unchanged same-name neighbor. A late heartbeat and finish still
+could not authorize work. PostgreSQL also proved workspace isolation under
+forced row-level security and encryption of saved run and event text.
+
+The signed viewer opened the exact expired scorecard from Copilot but was
+denied Audit. The auditor saw the expiry evidence and separate recording
+time but could not change agent controls. An offline rehearsal with the
+same wheel upgraded a copy from schema 60 to 61, added the partial pending
+index and preserved all rows across 39 existing tables.
+
+Both complete PostgreSQL test suites on frozen `51dc424` passed 5,687 tests
+with 63 skips each. Ruff and whitespace checks passed. The loopback preview
+restarted on the verified runtime, reached schema 61 and passed both health
+probes. The original SQLite rows, settings, eight audit history files, six
+agents and four waiting approvals were retained. The native Audit page
 returned successfully from the running preview.
 
 ## Previous work carried forward

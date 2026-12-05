@@ -1876,5 +1876,40 @@ removes one repeated encryption-marker lookup from the already-authorized
 PostgreSQL vote progress read. Card retrieval still checks encryption and
 filters the permitted IDs before votes are fetched. Focused tests preserve
 the tally, empty results, workspace isolation under forced row-level
-security and retry after a failed vote query. This change is experimental
-and has not been included in the default runtime or timed under load.
+security and retry after a failed vote query.
+
+### Measure the vote-only query change under page load
+
+On frozen `e658886` and `df38c22`, the four matched arms ran baseline,
+candidate, candidate, baseline. Each arm used 500 already connected signed
+document requests, four app workers, four page slots per worker and the same
+scaled CPU affinity as the prior test. There were no timed agent or Teams
+calls. All 2,000 documents succeeded. Affinity was checked, but the arms did
+not have exclusive CPU or independent memory budgets and shared host
+scheduling could vary.
+
+| Local HTTP p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 5.917 s | 6.385 s | 6.630 s | 6.056 s |
+| Outside agents | 5.915 s | 6.405 s | 6.617 s | 5.992 s |
+| Approvals | 5.917 s | 6.428 s | 6.662 s | 6.042 s |
+| Slowest route | 5.917 s | 6.428 s | 6.662 s | 6.056 s |
+| Approvals page-slot hold | 392 ms | 451 ms | 483 ms | 381 ms |
+
+The exact vote projection made three SQL executes on the baseline and two
+on the candidate across all 52 sampled Approvals traversals. The candidate
+removed the repeated marker read from all of them. The protected card
+projection still checked its marker, and forced row-level security on a
+separate fixture preserved workspace isolation. Slot hold was measured
+through release, separately from the end of the HTTP response.
+
+Worst-route p95 became 8.6% slower in one order and 9.1% faster in the
+other. The result fails the predeclared requirement to improve by at least
+5% in both orders without a route regressing by more than 5%. The same
+slow requests spent at least 89.9% of their time waiting for a slot. Worker
+CPU time tracked the direction of the response time rather than showing a
+stable lower cost in both pairs, and no shared-limit throttling periods
+were recorded. This leaves the query optimization on its experimental
+branch. Profile the work common to the admitted pages before changing
+slot limits or applying more small database adjustments. It is not a hosted
+speed-gate or browser-paint measurement.

@@ -152,6 +152,17 @@ In **Outside agents**, open the exact agent and look under **Live run status**.
 Expired runs are not counted as completed tasks or charged as completed
 runs. A previously recorded finish can still return its original result.
 
+The saved stop takes effect before delivery to **Audit**. If audit storage
+is temporarily unavailable, the run remains stopped and Second Shift retries
+the same audit record. An auditor sees when the run expired separately from
+when the record was written. Turning off idle expiry stops new expiry checks
+but does not cancel delivery of stops already saved.
+
+To try the flow locally, open a disposable live run with a sample agent and
+leave it idle without taking any actions. After the check-in window, find
+that agent in **Outside agents** or Copilot and check **Live run status**.
+An auditor can filter **Audit** to the same agent under **Outside agents**.
+
 Finish in-flight runs before upgrading from a version that did not mark
 live runs. An older run without a saved live-run mark is not assumed to
 be live and is not changed by the idle timer. Check its Operating Record
