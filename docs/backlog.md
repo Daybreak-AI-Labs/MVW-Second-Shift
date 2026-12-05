@@ -4791,6 +4791,61 @@ to preserve the attached pending vote while delivery is outstanding and
 validate the exact approved receipt before publishing. No settlement,
 live completion or rollback change was made in this pass.
 
+## One hundred and second local verification pass
+
+For SS-06 and SS-10, local runtime candidate `2e8c407` keeps a Factory
+approval attached when a final decision was accepted but signed audit
+delivery is incomplete. Factory's expiry check waits for the same
+World reservation used to accept a vote. It then reads the current
+exact approval and checks for a saved final outcome, even if that vote's
+own audit was delivered while another delivery was still waiting.
+
+Only a still-pending exact card whose bound deadline passed and which
+has no recorded final outcome can go back to Tested. Missing, unreadable
+or mismatched evidence does not clear it. The Factory write uses the
+observed revision and attachment, with no retry against a replacement
+using old evidence. The World transaction is released before the Factory
+write, and the expiry check makes no decision, enrollment or World write.
+The normal in-deadline queue path does not take the new reservation.
+
+The expiry check never releases an agent. Later rejection of an already
+detached queue item is not blocked by this check, and this is not a
+global approval close or a fresh authorization to publish. The existing
+activation procedure and the Factory writer's exact durable approval
+receipt remain separate work.
+
+The runtime candidate is on `codex/factory-approved-vote-expiry-recheck`
+with tests-only child `31aa43b`. The focused SQLite suite passed 198
+tests with eight skips in each posture. The seven new native cases
+covered delayed signed delivery, partial-only and unvoted expiry, a
+failed read, and replacement of either the attachment or version before
+the Factory write. A valid delayed decision could release only after
+the existing delivery path completed, and no retry used stale proof.
+Ruff and whitespace checks passed.
+
+On restricted PostgreSQL 16, four cases passed in each configuration
+with forced RLS and a size-eight pool. PostgreSQL confirmed a real
+parent-row lock wait behind an already-running vote. The cutoff's fresh
+outbox statement then saw the committed final intent while the approval
+was still pending. It also retained the delivered-final split, refused
+foreign and legacy scope, and did not clear an approval from a nested or
+non-current transaction. The fixture tested World storage and locking,
+not signed request delivery or a cross-store transaction with Factory.
+
+Three clean starts of the installed SQLite wheel passed both probes.
+An operator submitted two native releases. A signed independent approver
+recorded a successful vote on one while Audit was unavailable. The
+operator could not self-approve and a Viewer could not open the exact
+queue request. After the Factory deadline and a cold restart, the voted
+version kept the same approval and remained unenrolled. The unvoted
+control went back to Tested with an expired outcome. After restoring
+Audit, the fixture called existing delivery on the original event. It
+did not cast another vote or exercise a browser retry. The same event
+verified once and the exact version appeared released and enrolled in
+the native UI. Repeating delivery did not duplicate the event or
+enrollment. No agent keys or providers were used. The isolated service
+was removed, and the sample preview is unchanged.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
