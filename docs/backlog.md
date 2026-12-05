@@ -3684,6 +3684,58 @@ settings, six agents, four pending approvals and eight Audit history
 files. Liveness, readiness, Audit and an empty Audit filter all returned
 HTTP 200 after the refresh. These checks did not measure page latency.
 
+## Seventy-ninth local verification pass
+
+For SS-12, one matched four-arm test of the locally released exact Audit reader
+(`660fa70` against `eccdaef`) completed all 256 signed native HTTP opens
+on a 10,000-row sealed day. Paired local p95 fell from 152.73 to 112.34
+ms and from 140.56 to 118.79 ms. Both met the predeclared local gate,
+and worker CPU fell in both. Untimed explicit Verify, authorization and
+error results matched. The first setup stopped before timing because its
+viewer-denial check expected the wrong cache header. The fresh setup
+matched its `no-store` policy and generic body in both builds.
+Session records and sealed bytes stayed unchanged. The disposable
+services and test data were cleared. The preview did not restart.
+[Matched HTTP comparison](mvw-performance.md#full-http-response-for-opening-an-exact-audit-entry).
+
+For SS-12, the Audit tail object decoder rebased without code changes on
+the exact-decoder release (`2ca1d5f` against `efee7b1`). The separate
+native timing plan keeps rare Agent and date-only controls at 1,000 and
+10,000 rows. It distinguishes a consistent CPU saving from a consistent
+HTTP latency gain. Archive hashes and syntax checks passed. That draft
+was not run or added to the preview. Review of the separate link-count
+draft found that it still suppresses same-day collisions in hidden rows,
+but it leaves the larger read and decode cost intact. It remains parked.
+
+For SS-05 and SS-12, an isolated heartbeat draft (`2704f68`) moves the same
+rate and heartbeat work into a single explicit worker call. The response
+keeps its schema and is validated without a second worker dispatch. It is
+not in the preview. The baseline test saw the extra dispatch on both an
+allowed and a stopped heartbeat. The draft passed Ruff and two focused
+runs in each SQLite posture: 97 gateway and lifecycle tests plus 27
+current-authority tests. Nineteen PostgreSQL cases were skipped per
+posture. PostgreSQL scope, browser and matched HTTP verification remain
+open. The existing mixed live-run mode is separate from the stock serial
+and steady speed gates.
+
+For SS-12, the mixed driver follow-up plan keeps 200 signed page requests,
+ten live starts and one Teams decision. It stages each first request
+before a common release without connecting the eleven workflow requests
+early. Every original header write must still complete within the same
+200 ms band, and receipt, restart, body and connection-ownership checks
+still apply. No code or timing ran from this plan. The local parent quota
+is four effective CPUs even though five core IDs are available for
+pinning. A scaled local driver check is useful but cannot qualify a
+four-CPU app and two-vCPU PostgreSQL with an independent load driver.
+
+For SS-05 and SS-10, `2d37b28` stages five native Factory settlement tests
+without runtime changes. The tests cover independent same-ID refusal,
+an owned version update, missing or replaced enrollment, and a failed
+initial trust save followed by retry of the same approval. The draft
+tests have not run. Recovery after a committed stage, old-reader
+concealment, exact approval-binding proof, small-pool PostgreSQL and
+signed browser restart checks remain open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

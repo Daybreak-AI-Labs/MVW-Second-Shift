@@ -2389,3 +2389,40 @@ the sealed bytes did not change. In four opposite-order blocks of six
 exact lookups, median CPU fell from 94.4 to 76.4 ms and from 93.9 to
 78.9 ms. This is about 15–18 ms less CPU for exact lookups on this
 fixture. It does not measure HTTP, browser waiting, or Verify duration.
+
+#### Full HTTP response for opening an exact Audit entry
+
+A separate matched comparison ran the native `eccdaef` and `660fa70`
+builds in baseline, candidate, candidate, baseline order. It timed one
+ordinary signed isolation entry on the same 10,000-row encrypted day.
+The four workers stayed on two local cores, with restricted PostgreSQL
+on a third core and the driver on a fourth. Each arm recorded 64 serial
+responses through the full gzip body, 16 per original worker connection.
+The driver and services shared the workspace's four-CPU cap. There were
+no observed throttling periods in the timed windows.
+
+| Exact Audit open | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP median | 118.16 ms | 100.77 ms | 117.19 ms | 99.71 ms |
+| HTTP p95 | 152.73 ms | 112.34 ms | 140.56 ms | 118.79 ms |
+| Mean whole-worker CPU per response | 116.34 ms | 92.79 ms | 112.99 ms | 93.90 ms |
+
+The p95 reductions were 40.39 ms (26.4%) and 21.77 ms (15.5%). Both
+exceeded the predeclared 10 ms and 10% minimums. Whole-worker CPU also
+fell in both orders. All 256 timed responses matched the authorized
+record content and original connections. The signed browser session
+records and retained ciphertext stayed unchanged.
+
+The 14 untimed comparisons matched the native list link, each signed
+auditor's result, explicit whole-day Verify, and access and error
+responses. The first setup stopped before timing because it expected the
+record handler's private cache directive on the generic viewer denial.
+Global page visibility refuses that viewer before the handler and the
+response has `no-store` and no entry details. The fresh setup checked
+that exact refusal in both builds and kept `private, no-store` on the
+authorized entry and route-rendered refusals. No timing was discarded or
+rerun. The test database, worker groups and ports were cleaned up.
+
+This qualifies serial opening of the exact entry in the local fixture.
+It does not measure Audit list or Verify latency, browser paint, mixed
+traffic, or the current release against the hosted Round 4 speed gates.
