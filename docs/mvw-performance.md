@@ -2216,3 +2216,50 @@ general small-queue speedup. No shared CPU throttling was observed. This
 qualifies opening a known request in the local setup. It does not measure
 ordinary queue visits, mixed traffic, the earlier request-offload metric,
 or the hosted 5.19-second result.
+
+### Format only the Audit rows needed for the current page
+
+The list still decodes the whole bounded tail and checks read warnings, row
+limits, and duplicate signed entry hashes. Once it has enough matches for
+the requested page and one to show that another page exists, candidate
+`c56b29c` stops formatting rows the user will not see. Export and exact
+entry verification still take their original paths.
+
+The local comparison uses `e3753db` and `c56b29c` against the same two sealed,
+signed day files, restricted PostgreSQL login, and signed sessions. Before
+timing, it compares first and second pages, rare filters, exact links, and
+role and error cases. Baseline-to-baseline, candidate-to-candidate, and
+cross-build controls found no unexplained content changes. The only
+response fields normalized for comparison are the random CSP nonce and
+the changing server clock that the sign-in timer reads. Session expiry,
+permissions, requests, and rendered Audit content still have to match.
+
+All 18 parity controls passed. The plain HTTP comparison then completed
+512 signed, gzip-compressed first-page requests, split across four opposed
+arms. Each population contributed 64 requests per arm, 16 per native
+worker. The client timed the full response body and the kernel supplied
+worker CPU. Nothing was timed inside the app. Neither the sealed ledger
+bytes nor the worker affinity changed, and no CPU throttle period was seen.
+
+| Local measure | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 rows, HTTP p95 | 77.87 ms | 63.33 ms | 96.46 ms | 70.75 ms |
+| 10,000 rows, HTTP p95 | 739.01 ms | 597.04 ms | 750.52 ms | 521.28 ms |
+| 10,000 rows, mean worker CPU per document | 589.28 ms | 424.91 ms | 585.09 ms | 411.03 ms |
+
+The candidate saved 142–229 ms at the larger population's HTTP p95 and
+used 28–30% less worker CPU. Both 1,000-row nonregression checks passed.
+The 10,000-row improvements were 19.21% and 30.54%, so the first order
+missed the predeclared requirement of at least 20% and 10 ms in both
+orders. The candidate stayed isolated. No mixed workload or hosted speed
+improvement was measured. On a 10,000-row day more than 400 ms of mean
+worker CPU remained. Attribute the bounded tail read, decryption, JSON
+decoding, and response work separately before choosing the next change.
+
+The strongest source-level candidate is the backwards tail scan. Each
+chunk recounts newlines in the accumulated suffix and copies that suffix
+again to add the older chunk. The cost can grow faster than the retained
+data. Test counting newlines per chunk and assembling the same suffix
+once. Keep the read bounds, snapshot validation, and handling of incomplete
+or malformed rows. The list does not verify the whole signature chain, so
+the remaining CPU is not evidence of an expensive full-day chain check.

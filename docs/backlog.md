@@ -2756,6 +2756,54 @@ reports and duplicate entry hashes. Export and exact verification do not
 change. Three baseline projection-count checks failed as expected and all
 nine focused candidate tests passed on SQLite. Timing and rollout are open.
 
+## Sixtieth local verification pass
+
+For SS-12, the Audit list candidate stops formatting after it finds enough
+matching entries for the requested page and one to tell whether more exist.
+It still reads the whole bounded tail, reports read failures and limits, and
+checks for duplicate signed entry hashes across the tail. The requested
+page, filters, and ordering stay the same. Export, exact verification, and
+the permission checks stay on their existing paths. The combined `4ca468b`
+candidate passed 106 focused Audit tests in each SQLite posture. Ruff and
+whitespace checks passed.
+[Audit pagination and integrity tests](../tests/new/test_audit_list_lookahead.py).
+
+Signed Chromium on the installed baseline `e3753db` and candidate
+`4ca468b` showed the same 135 signed rows in the same order across three
+pages. Rare and date filters, empty results, exact isolation and expiry
+links, and explicit verification matched. Viewers were denied, and a
+signed auditor in another workspace could not open copied links. The
+candidate kept the same ledger bytes after restart. The browser sent no
+write or external request.
+
+The sealed PostgreSQL fixture passed all 18 parity controls and 512 plain
+HTTP requests in the opposed comparison. At 10,000 rows, HTTP p95 fell
+from 739.01 to 597.04 ms and from 750.52 to 521.28 ms. Whole-worker CPU fell
+28–30%. Both 1,000-row nonregression checks passed. The 19.21% result in
+the first order missed the predeclared 20% improvement requirement at
+10,000 rows. The candidate was not enabled. The next experiment separates
+tail reading, decryption, decoding, and rendering cost without changing
+integrity or access checks. The growing suffix is currently counted and
+copied for each chunk, so that is the first read-path cost to isolate.
+Mixed and hosted qualification remain open.
+[Signed Audit-list timing](mvw-performance.md#format-only-the-audit-rows-needed-for-the-current-page).
+
+Isolated `f63a562` tests counting newlines in each chunk and assembling the
+same suffix once. Forty focused file and SQLite tests passed, including
+read order and bounds, split UTF-8, incomplete rows, and legacy and framed
+encrypted tails. Attribution, timing, full suites and rollout remain open.
+The sample preview still serves the previous verified runtime. Audit,
+Approvals and both probes passed with all four pending requests retained.
+
+For SS-07, the next read-only Copilot isolation Audit lookup was drafted in
+isolated `d82ea30`. It reuses the exact native record and its access and
+signature checks. The result is limited to the historical action, agent,
+recording time and native link. It adds no controls or current-state claim.
+Three expected regressions failed on the unmodified source, and the draft
+passed 46 focused SQLite tests in both postures. PostgreSQL, installed
+browser and restart verification remain open. It is not part of the Audit
+list candidate or the sample preview.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
