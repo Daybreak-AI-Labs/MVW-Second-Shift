@@ -135,6 +135,13 @@ class ExternalAgentsDependencyError(ExternalAgentsError):
     """The enrollment sidecar exists but cannot be used as an authority."""
 
 
+class ExternalLiveFinishPending(ExternalAgentsError):
+    """The run ended, but a complete receipt could not be confirmed."""
+
+    def __init__(self) -> None:
+        super().__init__("The run finish could not be confirmed. Review it in the Operating Record.")
+
+
 class DiscoveryEnrollmentConflict(ExternalAgentsError):
     """The cached discovery or its proposed enrollment changed before save."""
 
@@ -1794,6 +1801,44 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
     return {"continue": True, "reason": "ok"}
 
 
+def _live_finish_request_hash(agent_id: str, goal_id: int, run: dict, meta: dict) -> str:
+    """Bind a receipt to the exact result, workspace and current enrollment."""
+    from .approval_cards import ApprovalCardError, digest
+    from .paths import current_tenant_id_strict
+
+    if "enrollment_generation" in meta:
+        generation = meta["enrollment_generation"]
+        if not isinstance(generation, str) or re.fullmatch(r"[0-9a-f]{32}", generation) is None:
+            raise ExternalAgentsDependencyError("The outside agent's enrollment could not be read.")
+        binding = ["generation", generation]
+    else:
+        enrolled = meta.get("enrolled_at")
+        if type(enrolled) not in (int, float) or not (0 < enrolled < math.inf):
+            raise ExternalAgentsDependencyError("The outside agent's enrollment could not be read.")
+        binding = ["enrolled_at", enrolled]
+    try:
+        return digest(["external-live-finish/v1", current_tenant_id_strict(), agent_id, binding, goal_id, run])
+    except ApprovalCardError as exc:
+        raise ExternalAgentsError("The live run result could not be read.") from exc
+
+
+def _confirmed_live_finish(world: Any, goal_id: int, *, agent_id: str, request_hash: str) -> dict | None:
+    saved = world._get_live_finish_receipt(goal_id, agent_id=agent_id, request_hash=request_hash)
+    if saved is None:
+        return None
+    try:
+        result = json.loads(saved)
+    except (TypeError, ValueError) as exc:
+        raise ExternalLiveFinishPending from exc
+    required = {"goal_id", "over_budget", "over_wall"}
+    if (not isinstance(result, dict) or not (required <= result.keys() <= required | {"contained"})
+            or type(result["goal_id"]) is not int or result["goal_id"] != goal_id
+            or type(result["over_budget"]) is not bool or type(result["over_wall"]) is not bool
+            or ("contained" in result and result["contained"] is not True)):
+        raise ExternalLiveFinishPending
+    return result
+
+
 def finish_run(agent_id: str, goal_id: int, run: dict,
                *, shield: Any | None = None, world_factory=None) -> dict:
     """Close a live run: outcome, step trail, costed episode, spend meter.
@@ -1811,7 +1856,7 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
         record_denied(agent_id, decision, direction="inbound",
                       correlation_id="finish_run")
         raise ExternalAgentsError(f"denied: {decision.reason}")
-    meta = _load_sidecar().get(agent_id)
+    meta = _load_sidecar(strict=True).get(agent_id)
     if meta is None:
         raise ExternalAgentsError(
             f"agent {agent_id!r} has a trust entry but no enrollment")
@@ -1819,10 +1864,16 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     principal = f"agent:{agent_id}"
     from .world_model import open_world
     w = (world_factory or open_world)()
+    goal_id = int(goal_id)
     not_live = "run is not live under this agent (finished, reclaimed, or not yours)"
-    goal = w.get_goal(int(goal_id))
-    if goal is None or goal.owner != principal or goal.status not in (
-            "active", "pending"):
+    goal = w.get_goal(goal_id)
+    if goal is None or goal.owner != principal:
+        raise ExternalAgentsError(not_live)
+    request_hash = _live_finish_request_hash(agent_id, goal_id, run, meta)
+    if goal.status not in ("active", "pending"):
+        saved = _confirmed_live_finish(w, goal_id, agent_id=agent_id, request_hash=request_hash)
+        if saved is not None:
+            return saved
         raise ExternalAgentsError(not_live)
     if contained:
         summary, outcome, steps = _CONTAINED_CLOSE, "failure", []
@@ -1830,33 +1881,44 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
         summary, outcome, steps = _finished_run_text(run, shield)
     cost = max(0.0, float(run.get("cost_dollars") or 0.0))
     committed = w._finish_live_external_goal(
-        int(goal_id), agent_id=agent_id, summary=summary, outcome=outcome, steps=steps,
+        goal_id, agent_id=agent_id, summary=summary, outcome=outcome, steps=steps, request_hash=request_hash,
         cost_dollars=cost,
         input_tokens=max(0, int(run.get("input_tokens") or 0)),
         output_tokens=max(0, int(run.get("output_tokens") or 0)),
         tool_calls=max(0, int(run.get("tool_calls") or 0)),
     )
     if not committed:
+        saved = _confirmed_live_finish(w, goal_id, agent_id=agent_id, request_hash=request_hash)
+        if saved is not None:
+            return saved
         raise ExternalAgentsError(not_live)
     agent = lookup(agent_id)
     duration = max(0.0, float(run.get("duration_seconds") or 0.0))
     wall_cap = agent.max_wall_seconds if agent else None
     over_wall = bool(wall_cap is not None and duration > wall_cap)
-    over_budget = _settle_spend(
-        agent_id, int(goal_id), cost=cost,
-        idem=str(run.get("idempotency_key") or "").strip()[:128],
-        over_wall=over_wall, cap=agent.max_dollars if agent else None)
-    from .audit import EventKind, audit_event
-    audit_event(EventKind.EXTERNAL_RUN_INGESTED, agent="external_agents",
-                goal_id=int(goal_id), external_agent=agent_id,
-                outcome=outcome, cost_dollars=cost, steps=len(steps),
-                over_budget=over_budget, over_wall=over_wall, live=True)
-    if not contained:  # a run closed under containment says nothing about the agent
-        _observe_drift_run(agent_id, run, outcome=outcome, cost=cost)
-    out = {"goal_id": int(goal_id), "over_budget": over_budget,
+    from .audit import AuditRefused, EventKind, audit_event
+    try:
+        over_budget = _settle_spend(
+            agent_id, goal_id, cost=cost,
+            idem=str(run.get("idempotency_key") or "").strip()[:128],
+            over_wall=over_wall, cap=agent.max_dollars if agent else None)
+        audited = audit_event(EventKind.EXTERNAL_RUN_INGESTED, agent="external_agents",
+                              goal_id=goal_id, external_agent=agent_id,
+                              outcome=outcome, cost_dollars=cost, steps=len(steps),
+                              over_budget=over_budget, over_wall=over_wall, live=True)
+    except (AuditRefused, ExternalAgentsDependencyError, OSError) as exc:
+        raise ExternalLiveFinishPending from exc
+    if audited is not True:
+        raise ExternalLiveFinishPending
+    out = {"goal_id": goal_id, "over_budget": over_budget,
            "over_wall": over_wall}
     if contained:
         out["contained"] = True
+    if not w._complete_live_finish_receipt(
+            goal_id, agent_id=agent_id, request_hash=request_hash, response=json.dumps(out)):
+        raise ExternalLiveFinishPending
+    if not contained:  # a run closed under containment says nothing about the agent
+        _observe_drift_run(agent_id, run, outcome=outcome, cost=cost)
     return out
 
 

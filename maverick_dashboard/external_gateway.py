@@ -364,12 +364,14 @@ def external_run_finish(
     goal_id: int, payload: ExternalRunFinishIn,
     agent_id: str = Depends(_require_agent),
 ) -> dict:
-    """Close a live run with its outcome, steps, and cost."""
+    """Close a live run or return its confirmed result to an exact retry."""
     _rate_limit(agent_id, "runs")
     from maverick import external_agents as xa
     try:
         out = xa.finish_run(agent_id, goal_id, payload.model_dump(),
                             shield=_shield(), world_factory=_world)
+    except xa.ExternalLiveFinishPending as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     return {"ok": True, **out}
@@ -608,7 +610,7 @@ _OPENAPI: dict = {
                             "duration_seconds": {"type": "number"},
                             "idempotency_key": {"type": "string"},
                         }}}}},
-                "responses": {"200": {"description": "Closed", "content": {
+                "responses": {"200": {"description": "Closed or confirmed exact retry", "content": {
                     "application/json": {"schema": {
                         "type": "object",
                         "properties": {
@@ -616,7 +618,9 @@ _OPENAPI: dict = {
                             "goal_id": {"type": "integer"},
                             "over_budget": {"type": "boolean"},
                             "over_wall": {"type": "boolean"},
-                        }}}}}},
+                        }}}}},
+                    "403": {"description": "No matching live run or confirmed request"},
+                    "503": {"description": "The finish could not be confirmed"}},
             },
         },
         "/api/v1/external/approvals/{approval_id}": {

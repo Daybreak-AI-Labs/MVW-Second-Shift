@@ -43,6 +43,7 @@ from ..event_admission import (
     compatible_event_goal,
     execution_binding_lock,
 )
+from ..goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
 from ..goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
 from ..learning_store_pg_schema import LEARNING_TENANT_MIGRATION
 from ..metadata_history import POSTGRES_INDEXES as _HISTORY_INDEXES
@@ -2032,8 +2033,9 @@ class PostgresWorldModel:
     def _finish_live_external_goal(
         self, goal_id: int, *, agent_id: str, summary: str, outcome: str, steps: list[str],
         cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
+        request_hash: str,
     ) -> bool:
-        """Finish an owned live run and its operating records in one transaction."""
+        """Finish an owned live run and reserve its receipt in one transaction."""
         if outcome not in {"success", "failure"}:
             raise ValueError("invalid live run outcome")
         from ..crypto_at_rest import EncryptionUnavailable
@@ -2042,8 +2044,14 @@ class PostgresWorldModel:
         owner = f"agent:{agent_id}"
         status = "done" if outcome == "success" else "blocked"
         scope, params = _mutation_tenant_scope()
-        owned_live = f"id=%s AND owner=%s AND status IN ('active', 'pending') AND {scope}"
-        bound = (goal_id, owner, *params)
+        # Even a deliberate reopen does not make a receipted agent run new.
+        # Check again in the UPDATE's fresh snapshot after taking the goal lock.
+        owned_live = (
+            f"id=%s AND owner=%s AND status IN ('active', 'pending') AND {scope} "
+            "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts prior "
+            "WHERE prior.goal_id=goals.id AND prior.kind=%s AND prior.operation_id=%s)"
+        )
+        bound = (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION)
         with self._tx() as cur:
             cur.execute(
                 "SELECT CASE WHEN %s THEN title END, tenant_id IS NULL FROM goals "
@@ -2065,7 +2073,7 @@ class PostgresWorldModel:
                 " UPDATE goals SET completed_at=CASE WHEN %s='done' "
                 " THEN GREATEST(updated_at + 0.000001, %s) END, status=%s, result=%s, "
                 " updated_at=GREATEST(updated_at + 0.000001, %s) "
-                f" WHERE {owned_live} RETURNING id"
+                f" WHERE {owned_live} RETURNING id, updated_at"
                 "), step_events AS ("
                 " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
                 " SELECT finished.id, %s, 'status', step.content, %s FROM finished "
@@ -2077,11 +2085,58 @@ class PostgresWorldModel:
                 " SELECT id, %s, %s, %s, %s, %s, %s, %s, %s FROM finished"
                 "), invalidated_signoffs AS ("
                 " DELETE FROM signoffs USING finished WHERE signoffs.goal_id=finished.id"
-                ") SELECT id FROM finished",
+                "), finish_receipt AS ("
+                " INSERT INTO goal_mutation_receipts(goal_id, kind, operation_id, actor, "
+                " request_hash, receipt, created_at) "
+                " SELECT id, %s, %s, %s, %s, 'null', updated_at FROM finished RETURNING goal_id"
+                ") SELECT EXISTS(SELECT FROM finish_receipt) FROM finished",
                 (status, now, status, _seal(result, "goals.result"), now, *bound,
                  owner, now, [_seal(step, "goal_events.content") for step in steps],
                  now, now, _seal(result, "episodes.summary"), _seal(outcome, "episodes.outcome"),
-                 cost_dollars, input_tokens, output_tokens, tool_calls),
+                 cost_dollars, input_tokens, output_tokens, tool_calls,
+                 LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION, owner, request_hash),
+            )
+            closed = cur.fetchone()
+            if closed is not None and not closed[0]:
+                raise RuntimeError("The live finish receipt was not saved.")
+            return closed is not None
+
+    def _get_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str,
+    ) -> str | None:
+        """Read the receipt only while its exact finished goal is still owned."""
+        owner = f"agent:{agent_id}"
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT r.receipt FROM goals g JOIN goal_mutation_receipts r ON r.goal_id=g.id "
+                "WHERE g.id=%s AND g.owner=%s AND g.status IN ('done', 'blocked') "
+                f"AND {scope} AND r.created_at=g.updated_at AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s",
+                (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION,
+                 owner, request_hash),
+            )
+            row = cur.fetchone()
+        return row[0] if row is not None else None
+
+    def _complete_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str, response: str,
+    ) -> bool:
+        """Acknowledge only the pending receipt for the same terminal version."""
+        owner = f"agent:{agent_id}"
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        with self._tx() as cur:
+            # Lock the current goal before the child, in the same order as finish.
+            cur.execute(
+                "WITH owned_terminal AS ("
+                " SELECT g.id, g.updated_at FROM goals g WHERE g.id=%s AND g.owner=%s "
+                f" AND g.status IN ('done', 'blocked') AND {scope} FOR UPDATE"
+                ") UPDATE goal_mutation_receipts r SET receipt=%s FROM owned_terminal g "
+                "WHERE r.goal_id=g.id AND r.created_at=g.updated_at AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt='null' "
+                "RETURNING r.goal_id",
+                (goal_id, owner, *params, response, LIVE_FINISH_RECEIPT_KIND,
+                 LIVE_FINISH_RECEIPT_OPERATION, owner, request_hash),
             )
             return cur.fetchone() is not None
 

@@ -1889,9 +1889,11 @@ class WorldModel:
     def _finish_live_external_goal(
         self, goal_id: int, *, agent_id: str, summary: str, outcome: str,
         steps: list[str], cost_dollars: float, input_tokens: int,
-        output_tokens: int, tool_calls: int,
+        output_tokens: int, tool_calls: int, request_hash: str,
     ) -> bool:
-        """Commit screened steps, one ended episode and terminal goal together."""
+        """Commit the terminal run with a pending finish receipt."""
+        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
+
         if outcome not in {"success", "failure"}:
             raise ValueError("invalid live run outcome")
         owner = f"agent:{agent_id}"
@@ -1901,8 +1903,10 @@ class WorldModel:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT title FROM goals WHERE id=? AND owner=? AND status IN ('active', 'pending')",
-                (goal_id, owner),
+                "SELECT g.title FROM goals g WHERE g.id=? AND g.owner=? AND g.status IN ('active', 'pending') "
+                "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r "
+                "WHERE r.goal_id=g.id AND r.kind=? AND r.operation_id=?)",
+                (goal_id, owner, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION),
             ).fetchone()
             if row is None:
                 return False
@@ -1923,7 +1927,45 @@ class WorldModel:
                 output_tokens=output_tokens, tool_calls=tool_calls,
             )
             self.set_goal_status(goal_id, "done" if outcome == "success" else "blocked", result=result)
+            # Bind the receipt to the actual monotonic goal version, not the
+            # wall clock. A later edit or reopen invalidates the old receipt.
+            saved = conn.execute(
+                "INSERT INTO goal_mutation_receipts(goal_id, kind, operation_id, actor, "
+                "request_hash, receipt, created_at) "
+                "SELECT id, ?, ?, ?, ?, 'null', updated_at FROM goals WHERE id=?",
+                (LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION, owner, request_hash, goal_id),
+            )
+            if saved.rowcount != 1:
+                raise RuntimeError("The live finish receipt could not be saved.")
             return True
+
+    def _get_live_finish_receipt(self, goal_id: int, *, agent_id: str, request_hash: str) -> str | None:
+        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
+
+        row = self._read_one(
+            "SELECT r.receipt FROM goal_mutation_receipts r JOIN goals g ON g.id=r.goal_id "
+            "WHERE g.id=? AND g.owner=? AND g.status IN ('done', 'blocked') AND g.updated_at=r.created_at "
+            "AND r.kind=? AND r.operation_id=? AND r.actor=g.owner AND r.request_hash=?",
+            (goal_id, f"agent:{agent_id}", LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION, request_hash),
+        )
+        return row[0] if row is not None else None
+
+    def _complete_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str, response: str,
+    ) -> bool:
+        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
+
+        with self._writing() as conn:
+            written = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=? "
+                "WHERE goal_id=? AND kind=? AND operation_id=? AND actor=? AND request_hash=? "
+                "AND receipt='null' AND EXISTS (SELECT 1 FROM goals g "
+                "WHERE g.id=goal_mutation_receipts.goal_id AND g.owner=goal_mutation_receipts.actor "
+                "AND g.status IN ('done', 'blocked') AND g.updated_at=goal_mutation_receipts.created_at)",
+                (response, goal_id, LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION,
+                 f"agent:{agent_id}", request_hash),
+            )
+            return written.rowcount == 1
 
     # ---- projects ("matters"): a workspace grouping related goals ----------
 

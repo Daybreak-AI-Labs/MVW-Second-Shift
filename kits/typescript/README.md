@@ -33,8 +33,11 @@ await client.finishRun(run.goalId, { outcome: allowed ? "success" : "failure",
   cancellation of the agent's own work to the caller.
 - For a completed run use `reportRun({ title, ...result })`. Put one tool name
   per call in `tools`, including repeats. For a completed-run retry after an
-  uncertain response, reuse the same `idempotency_key` and payload. For a
-  live run, use the same ID and result when retrying its finish.
+  uncertain response, reuse the same `idempotency_key` and payload. After a
+  lost live-finish reply, send the same goal ID and result, including the
+  same key if you used one. A confirmed finish returns its saved result
+  without charging again. If the finish remains unconfirmed, check the
+  Operating Record before submitting a separate run report.
 - An HTTP attempt times out after 10 seconds. For 429 or a marked capacity refusal, the client
   waits for `Retry-After` before retrying, up to two retries within 140 seconds total.
   A heartbeat has 10 seconds total and approval polls share the approval

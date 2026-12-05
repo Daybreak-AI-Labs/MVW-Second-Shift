@@ -1,5 +1,8 @@
-"""Atomic, revision-bound human edits shared by the dashboard and authorized tools."""
+"""Saved receipts for atomic, revision-bound goal mutations."""
 from __future__ import annotations
+
+LIVE_FINISH_RECEIPT_KIND = "external_live_finish"
+LIVE_FINISH_RECEIPT_OPERATION = "v1"
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS goal_mutation_receipts ("
