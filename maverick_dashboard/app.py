@@ -873,8 +873,9 @@ app.include_router(models_router)
 app.include_router(models_agent_router)
 app.include_router(create_models_page_router(templates))
 from .settings_api import router as settings_router  # noqa: E402
-from .settings_page import create_settings_page_router  # noqa: E402
+from .settings_page import SETTINGS_LINK_GROUPS, create_settings_page_router  # noqa: E402
 
+templates.env.globals["copilot_settings_links"] = SETTINGS_LINK_GROUPS
 app.include_router(settings_router)
 app.include_router(create_settings_page_router(templates))
 from .spend_api import create_spend_router  # noqa: E402

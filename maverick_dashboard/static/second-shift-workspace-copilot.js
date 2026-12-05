@@ -12,6 +12,7 @@
   var close = element("close");
   var find = element("find");
   var recordId = element("id");
+  var setting = element("setting");
   var kind = element("kind");
   var findButton = find.querySelector("button");
   var status = element("status");
@@ -46,7 +47,8 @@
 
   function setBusy(value) {
     busy = value;
-    recordId.disabled = value || invalidated;
+    recordId.disabled = value || invalidated || recordField() !== recordId;
+    if (setting) setting.disabled = value || invalidated || recordField() !== setting;
     findButton.disabled = value || invalidated;
     if (kind) kind.disabled = value || invalidated;
     limit.disabled = value || invalidated;
@@ -62,7 +64,7 @@
   function toggle(show) {
     panel.hidden = !show;
     launch.setAttribute("aria-expanded", String(show));
-    if (show) (invalidated ? close : recordId).focus();
+    if (show) (invalidated ? close : recordField()).focus();
     else launch.focus();
   }
 
@@ -77,7 +79,8 @@
     var approval = recordKind === "approval";
     var discovery = recordKind === "discovery";
     var audit = recordKind === "audit";
-    selected = approval || discovery || audit ? null : item;
+    var settings = recordKind === "settings";
+    selected = approval || discovery || audit || settings ? null : item;
     approvalRecord = approval ? item : null;
     pendingDecision = null;
     approve.hidden = !approvalRecord || !approvalRecord.approval;
@@ -111,11 +114,12 @@
       ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
       : (audit ? item.when : item.platform);
     element("identity").textContent = identity + (detail ? " · " + detail : "");
-    var description = discovery || audit ? "" : approval ? item.target : item.description;
+    element("identity").hidden = settings;
+    var description = discovery || audit || settings ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
     open.href = item.href;
-    open.textContent = audit ? "Open audit entry" : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
+    open.textContent = settings ? "Open Settings" : audit ? "Open audit entry" : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
     var state = element("agent-state");
     state.hidden = !endingIsolation && !control;
@@ -132,6 +136,7 @@
       reviewDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
     }
     recordId.value = "";
+    if (setting) setting.value = "";
     showRecord(null);
     setBusy(false);
     var changed = "Your access or workspace changed. ";
@@ -223,6 +228,24 @@
     return data;
   }
 
+  function parseSettingTarget(id) {
+    var option = setting && setting.selectedOptions[0];
+    if (!option || option.value !== id || !/^[a-z][a-z0-9_]{0,63}$/.test(id)) return null;
+    var href = option.dataset.settingsHref;
+    if (href !== "/settings#section-" + id && href !== "/settings#platform-title-" + id) return null;
+    return {id: id, label: option.textContent.trim(), href: href};
+  }
+
+  async function lookupSettings(target) {
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/settings?" + new URLSearchParams({target: target.id}), {
+      cache: "no-store", timeout: 8000, onAccess: invalidate
+    }, "find this destination in Settings");
+    if (!data || data.id !== target.id || data.label !== target.label || data.href !== target.href) {
+      throw new Error("Second Shift could not find that exact Settings destination. Try again.");
+    }
+    return data;
+  }
+
   function hasReview(item, review) {
     return typeof item.target === "string" && !!item.target &&
       typeof review.summary === "string" && !!review.summary &&
@@ -254,19 +277,30 @@
       invalid: "Enter the exact platform record shown in Outside agents.", finding: "Finding discovery…", found: "Platform record found."},
     audit: {label: "Audit entry link", button: "Find audit entry", length: 512, lookup: lookupAuditEntry, parse: parseAuditEntryLink,
       invalid: "Paste the exact entry link from Audit trail.", finding: "Finding audit entry…", found: "Audit entry found."},
+    settings: {label: "Settings destination", button: "Find in Settings", length: 64, lookup: lookupSettings, parse: parseSettingTarget,
+      invalid: "Choose a Settings section or platform.", finding: "Finding in Settings…", found: "Settings destination found."},
   };
 
   function recordKind() { return kind ? kind.value : find.dataset.defaultKind; }
+  function recordField() { return recordKind() === "settings" && setting ? setting : recordId; }
 
-  recordId.addEventListener("input", function () {
+  function clearResult() {
     showRecord(null);
     message("");
-  });
+  }
+
+  recordId.addEventListener("input", clearResult);
+  if (setting) setting.addEventListener("change", clearResult);
 
   if (kind) kind.addEventListener("change", function () {
     var choice = recordKind();
     var form = lookups[choice];
+    var useSetting = recordField() !== recordId;
     element("id-label").textContent = form.label;
+    element("id-label").hidden = recordId.hidden = useSetting;
+    element("id-help").hidden = useSetting;
+    if (setting) element("setting-label").hidden = setting.hidden = !useSetting;
+    setBusy(busy);
     findButton.textContent = form.button;
     element("help-caption").textContent = choice === "audit" ? "Paste the entry link from"
       : choice === "discovery" ? "Use the platform record shown in" : "Use the ID shown in";
@@ -277,9 +311,21 @@
     recordId.maxLength = form.length;
     recordId.inputMode = choice === "approval" ? "numeric" : "text";
     recordId.value = "";
-    showRecord(null);
-    message("");
-    recordId.focus();
+    if (setting) setting.value = "";
+    clearResult();
+    recordField().focus();
+  });
+
+  open.addEventListener("click", function (event) {
+    if (recordKind() !== "settings" || window.location.pathname !== "/settings" || invalidated ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !open.hasAttribute("href")) return;
+    toggle(false);
+    if (window.location.hash === open.hash) {
+      // An unchanged fragment will not emit hashchange. Let the Settings
+      // handler focus its exact heading without the browser overriding it.
+      event.preventDefault();
+      window.dispatchEvent(new Event("hashchange"));
+    }
   });
 
   find.addEventListener("submit", async function (event) {
@@ -287,7 +333,8 @@
     if (busy || invalidated) return;
     var choice = recordKind();
     var form = lookups[choice];
-    var id = choice === "discovery" ? recordId.value : recordId.value.trim();
+    var id = recordField().value;
+    if (choice !== "discovery" && choice !== "settings") id = id.trim();
     showRecord(null);
     var target = id;
     if (form.parse) target = form.parse(id);
@@ -300,7 +347,7 @@
     message(form.finding);
     try {
       var result = await form.lookup(target);
-      if (invalidated) return;
+      if (invalidated || (choice === "settings" && (recordKind() !== choice || setting.value !== target.id))) return;
       showRecord(result, choice);
       message(form.found);
     } catch (error) {

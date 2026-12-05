@@ -16,8 +16,10 @@
     ('approval', 'Approval', 'Approval ID', 'Find approval', 10) if _copilot_approvals else none,
     ('discovery', 'Platform discovery', 'Platform record', 'Find discovery', 541) if _copilot_discovery else none,
     ('audit', 'Audit entry', 'Audit entry link', 'Find audit entry', 512) if _copilot_audit else none,
+    ('settings', 'Settings', 'Settings destination', 'Find in Settings', 64) if _copilot_settings else none,
   ] | reject('none') | list %}
   {% set _kind, _name, _initial_label, _initial_button, _initial_length = _kinds[0] %}
+  {% set _settings_first = _kind == 'settings' %}
   <form id="workspace-copilot-find" autocomplete="off" data-default-kind="{{ _kind }}">
     {% if _kinds | length > 1 %}
     <label for="workspace-copilot-kind">Record type</label>
@@ -25,14 +27,27 @@
       {% for option in _kinds %}<option value="{{ option[0] }}">{{ option[1] }}</option>{% endfor %}
     </select>
     {% endif %}
-    <label for="workspace-copilot-id" id="workspace-copilot-id-label">{{ _initial_label }}</label>
+    <label for="workspace-copilot-id" id="workspace-copilot-id-label"{% if _settings_first %} hidden{% endif %}>{{ _initial_label }}</label>
+    {% if _copilot_settings %}
+    <label for="workspace-copilot-setting" id="workspace-copilot-setting-label"{% if not _settings_first %} hidden{% endif %}>Settings destination</label>
+    {% endif %}
     <div class="workspace-copilot__find">
       <input class="input" id="workspace-copilot-id" maxlength="{{ _initial_length }}" required
-             {% if _kind == 'approval' %}inputmode="numeric"{% endif %} spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
+             {% if _kind == 'approval' %}inputmode="numeric"{% endif %} spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help"{% if _settings_first %} hidden disabled{% endif %}>
+      {% if _copilot_settings %}
+      <select class="input" id="workspace-copilot-setting" required{% if not _settings_first %} hidden disabled{% endif %}>
+        <option value="">Choose a section or platform</option>
+        {% for group, links in copilot_settings_links %}
+        <optgroup label="{{ group }}">
+          {% for id, title, href in links %}<option value="{{ id }}" data-settings-href="{{ href }}">{{ title }}</option>{% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      {% endif %}
       <button class="btn btn--primary" type="submit">{{ _initial_button }}</button>
     </div>
-    <small class="muted" id="workspace-copilot-id-help"><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the ID shown in' }}</span>
-      {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents">Outside agents</a>{% endif %}
+    <small class="muted" id="workspace-copilot-id-help"{% if _settings_first %} hidden{% endif %}><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the ID shown in' }}</span>
+      {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents"{% if _kind not in ['agent', 'discovery'] %} hidden{% endif %}>Outside agents</a>{% endif %}
       {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _kind != 'approval' %} hidden{% endif %}>Approvals</a>{% endif %}
       {% if _copilot_audit %}<a id="workspace-copilot-audit-help" href="/audit"{% if _kind != 'audit' %} hidden{% endif %}>Audit trail</a>{% endif %}.
     </small>

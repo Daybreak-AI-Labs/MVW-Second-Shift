@@ -49,7 +49,7 @@
   <article class="settings-platform-card" data-platform-card="{{ card.id }}" data-governance="{{ 'on' if card.governance else 'off' }}" aria-labelledby="platform-title-{{ card.id }}">
     <form data-platform-form autocomplete="off">
       <header class="settings-platform-header">
-        <h3 id="platform-title-{{ card.id }}">{{ card.title }}</h3>
+        <h3 id="platform-title-{{ card.id }}" tabindex="-1">{{ card.title }}</h3>
         <span data-platform-status class="badge {{ 'active' if card.status == 'Working' else ('pending' if card.status == 'Missing something' else '') }}">{{ card.status }}</span>
       </header>
       <p class="muted" data-platform-health role="status">{% if card.last_check %}Last checked {{ card.last_check }}. Found {{ card.agent_count }} {{ 'agent' if card.agent_count == 1 else 'agents' }}.{% endif %}{% if card.reason %} {{ card.reason }}{% endif %}</p>

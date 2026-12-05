@@ -23,6 +23,18 @@
     showSection(id, true);
   }
 
+  function showLocation() {
+    var id = location.hash.slice(1);
+    var platformPanel = panels.find(function (panel) { return panel.id === "section-platform_checks"; });
+    var heading = id.startsWith("platform-title-") && document.getElementById(id);
+    if (heading && platformPanel && platformPanel.contains(heading) && heading.matches("[data-platform-card] h3")) {
+      showSection(platformPanel.id, false);
+      heading.focus();
+    } else {
+      showSection(id, panels.some(function (panel) { return panel.id === id; }));
+    }
+  }
+
   links.forEach(function (link) {
     link.addEventListener("click", function (event) {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -31,9 +43,16 @@
     });
   });
   sectionSelect.addEventListener("change", function () { navigate(sectionSelect.value); });
-  window.addEventListener("hashchange", function () { showSection(location.hash.slice(1), false); });
+  window.addEventListener("hashchange", showLocation);
   workspace.classList.add("settings-workspace--interactive");
-  showSection(location.hash.slice(1), false);
+  showLocation();
+  // On a direct fragment load the browser can reset focus after the deferred
+  // script runs. Restore the heading after that native navigation settles.
+  if (location.hash) window.addEventListener("load", function () {
+    requestAnimationFrame(function () {
+      if (document.activeElement === document.body) showLocation();
+    });
+  }, {once: true});
 
   var master = document.getElementById("platform-master");
 

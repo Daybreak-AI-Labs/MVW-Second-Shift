@@ -1,4 +1,4 @@
-"""Find enrolled agents, platform discoveries and audit entries by exact reference."""
+"""Find native records and Settings destinations by exact reference."""
 
 from __future__ import annotations
 
@@ -148,6 +148,32 @@ def exact_agent(request: Request, response: Response) -> dict:
                 return _lookup_agent(request, response)
         except VisibilityStoreError as exc:
             raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+
+
+@router.get("/settings")
+def exact_settings_target(request: Request, response: Response) -> dict[str, str]:
+    """Offer one native Settings link, without reading any settings or providers."""
+    from .app import require_page_visible
+    from .settings_page import SETTINGS_LINK_GROUPS
+
+    with single_read(fresh=True):
+        require_permission(request, "admin")
+        try:
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/settings")
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+    params = request.query_params
+    target = params.get("target", "")
+    if (len(params.multi_items()) != 1 or set(params) != {"target"}
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", target)):
+        raise HTTPException(422, "Choose one Settings destination.", headers=_PRIVATE)
+    for _, links in SETTINGS_LINK_GROUPS:
+        for key, label, href in links:
+            if key == target:
+                response.headers.update(_PRIVATE)
+                return {"id": key, "label": label, "href": href}
+    raise HTTPException(404, "That Settings destination is not available.", headers=_PRIVATE)
 
 
 @router.get("/audit-entry")
