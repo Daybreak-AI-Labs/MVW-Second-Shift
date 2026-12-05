@@ -1582,6 +1582,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         "/api/v1/agent-control-plane/principals/isolation-review",
         "/api/v1/agent-control-plane/principals/isolation-apply",
         "/api/v1/agent-control-plane/principals/contain-timeboxed",
+        "/api/v1/agent-control-plane/bulk/select",
         "/api/v1/agent-control-plane/bulk/actions",
     }
     if (private_control_request or route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"

@@ -62,6 +62,10 @@
   var workspaceScopeValue = root.dataset.workspaceValue || "";
   var rosterRows = [];
   var fleetSelection = null;
+  var fleetFormVersion = 0;
+  var fleetContextChanged = false;
+  var fleetReleaseDialog = null;
+  var fleetReleaseStale = "The group or its isolations changed. Review the group again.";
 
   var planeRequested = 0;
   var planeApplied = 0;
@@ -308,12 +312,16 @@
     if (Array.isArray(payload.results)) {
       payload.results.forEach(function (item) {
         if (!item || typeof item !== "object") { return; }
+        if (payload.verb === "release") {
+          lines.push(item.principal + " · " + (item.ok ? "Isolation ended" : "Not released"));
+          return;
+        }
         lines.push(nameOf(item.principal) + ": " + (item.ok ? "done" :
           "not done" + (RESULT_CODES[item.code] ? " — " + RESULT_CODES[item.code] : "")));
       });
     }
     if (Array.isArray(payload.principals) && !Array.isArray(payload.results)) {
-      payload.principals.forEach(function (principal) { lines.push(nameOf(principal)); });
+      payload.principals.forEach(function (principal) { lines.push(payload.verb === "release" ? principal : nameOf(principal)); });
     }
     return lines;
   }
@@ -521,8 +529,9 @@
       fleetControls.disabled = !fleetAllowed || !controlPlaneReady;
       fleetControls.setAttribute("aria-disabled", String(fleetControls.disabled));
     }
-    fleetReview.disabled = !fleetAllowed || !controlPlaneReady;
-    fleetApply.disabled = !fleetAllowed || !controlPlaneReady || !fleetSelection;
+    var contextUnavailable = fleetContextChanged && fleetVerb && fleetVerb.value === "release";
+    fleetReview.disabled = !fleetAllowed || !controlPlaneReady || contextUnavailable;
+    fleetApply.disabled = !fleetAllowed || !controlPlaneReady || !fleetSelection || contextUnavailable;
   }
 
   function updateRuntimeControls() {
@@ -574,15 +583,21 @@
       first.platform === second.platform);
   }
 
-  function validateFleetSelection(payload, requestedScope) {
+  function validateFleetSelection(payload, requestedScope, requestedVerb) {
     if (!payload || typeof payload !== "object" ||
         payload.schema !== "second-shift.agent-control-plane-selection.v1" ||
         typeof payload.tenant !== "string" || payload.tenant !== payload.tenant.trim() ||
-        !/^[0-9a-f]{64}$/.test(String(payload.snapshot_sha256 || "")) ||
+        typeof payload.snapshot_sha256 !== "string" || payload.snapshot_sha256.length !== 64 ||
+        !/^[0-9a-f]{64}$/.test(payload.snapshot_sha256) ||
         typeof payload.captured_at !== "number" || !Number.isFinite(payload.captured_at) ||
         payload.captured_at <= 0 || !Array.isArray(payload.principals) ||
+        !payload.principals.every(function (principal) { return typeof principal === "string"; }) ||
         !payload.principals.length || payload.principals.length > 500) {
       throw failServer("The group review reply was incomplete.");
+    }
+    var expectedVerb = requestedVerb === "release" ? "release" : null;
+    if ((payload.verb ?? null) !== expectedVerb) {
+      throw failServer("The group review reply was for a different action. Review the group again.");
     }
     if (payload.platform !== null && payload.platform !== undefined &&
         (typeof payload.platform !== "string" || !payload.platform ||
@@ -595,7 +610,9 @@
         new Set(principals).size !== principals.length) {
       throw failServer("The group review reply was not in the expected order.");
     }
-    if (requestedScope.tenant !== null && payload.tenant !== requestedScope.tenant) {
+    var expectedTenant = expectedVerb === "release" && requestedScope.tenant === null && workspaceScopeKnown
+      ? workspaceScopeValue : requestedScope.tenant;
+    if (expectedTenant !== null && payload.tenant !== expectedTenant) {
       throw failServer("The group review reply was for a different workspace.");
     }
     if ((requestedScope.platform || null) !== (payload.platform || null)) {
@@ -608,7 +625,9 @@
       principals: principals,
       snapshot_sha256: payload.snapshot_sha256,
       captured_at: payload.captured_at,
-      requested_scope: requestedScope
+      verb: expectedVerb,
+      requested_scope: requestedScope,
+      requested_verb: requestedVerb
     };
   }
 
@@ -663,14 +682,39 @@
     if (!controlPlaneReady) {
       throw fail("Second Shift has not confirmed the current state of your agents yet, so nothing was sent. Refresh and try again.");
     }
+    var requestedVerb = fleetVerb ? String(fleetVerb.value || "") : "";
+    if (requestedVerb === "release" && (!canAdmin || fleetContextChanged)) {
+      throw fail("Reopen Agent controls with administrator access to review a group release.");
+    }
     var requestedScope = fleetScopeFromForm();
+    var version = fleetFormVersion;
+    invalidateFleetSelection("Checking the exact group…");
     var payload = {};
     if (requestedScope.tenant !== null) { payload.tenant = requestedScope.tenant; }
     if (requestedScope.platform) { payload.platform = requestedScope.platform; }
-    var returned = await request("/bulk/select", {
-      method: "POST", body: JSON.stringify(payload)
-    });
-    fleetSelection = validateFleetSelection(returned, requestedScope);
+    if (requestedVerb === "release") { payload.verb = "release"; }
+    var returned;
+    try {
+      returned = await request("/bulk/select", {method: "POST", body: JSON.stringify(payload)});
+    } catch (error) {
+      var empty = requestedVerb === "release" && error.status === 404 && error.payload &&
+        error.payload.detail === "No protected isolations match this group.";
+      invalidateFleetSelection(empty ? error.payload.detail : "The group could not be reviewed. Check the selection and review again.");
+      if (!empty) throw error;
+      show(error.payload.detail, null, ticket);
+      return null;
+    }
+    if (version !== fleetFormVersion || !fleetVerb || fleetVerb.value !== requestedVerb ||
+        !sameFleetScope(requestedScope, fleetScopeFromForm()) || (requestedVerb === "release" && fleetContextChanged)) {
+      invalidateFleetSelection("The group or action changed. Press Review group again.");
+      return null;
+    }
+    try {
+      fleetSelection = validateFleetSelection(returned, requestedScope, requestedVerb);
+    } catch (error) {
+      invalidateFleetSelection("The group review could not be confirmed. Press Review group again.");
+      throw error;
+    }
     fleetSelectionState.textContent = "Reviewed " + fleetSelection.principals.length +
       (fleetSelection.principals.length === 1 ? " agent or person." : " agents and people.") +
       " You can now apply the action.";
@@ -679,35 +723,138 @@
     return returned;
   }
 
+  function fleetSelectionBody(selection) {
+    var body = {
+      schema: selection.schema,
+      tenant: selection.tenant,
+      platform: selection.platform,
+      principals: selection.principals,
+      snapshot_sha256: selection.snapshot_sha256,
+      captured_at: selection.captured_at
+    };
+    if (selection.verb === "release") body.verb = "release";
+    return body;
+  }
+
+  async function confirmFleetRelease(selection) {
+    var dialog = document.getElementById("mv-confirm");
+    var heading = document.getElementById("mv-confirm-msg");
+    if (!dialog || typeof dialog.showModal !== "function" || !heading) {
+      throw fail("The exact group could not be shown in a confirmation. No changes were submitted.");
+    }
+    if (dialog.open) return false;
+    var region = document.createElement("div");
+    region.id = "acp-fleet-release-targets";
+    region.tabIndex = 0;
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-label", "Reviewed targets");
+    region.style.maxHeight = "min(16rem, 35vh)";
+    region.style.overflow = "auto";
+    region.style.overflowWrap = "anywhere";
+    var targets = document.createElement("ul");
+    selection.principals.forEach(function (principal) {
+      var item = document.createElement("li");
+      item.textContent = principal;
+      targets.appendChild(item);
+    });
+    region.appendChild(targets);
+    heading.insertAdjacentElement("afterend", region);
+    fleetReleaseDialog = dialog;
+    var count = selection.principals.length;
+    try {
+      return await confirmAction("End isolation for " + count + (count === 1 ? " reviewed agent or person" : " reviewed agents or people") +
+        "? Each target is checked before release. Some can stay isolated even when others are released.", "End isolation for group");
+    } finally {
+      fleetReleaseDialog = null;
+      region.remove();
+    }
+  }
+
+  function validateFleetReleaseReceipt(receipt, selection, partial) {
+    if (!receipt || receipt.verb !== "release" || receipt.audit_written !== true || receipt.ok !== !partial ||
+        !Array.isArray(receipt.results) || receipt.results.length !== selection.principals.length) {
+      throw failServer("The group release outcome could not be confirmed.");
+    }
+    var returned = validateFleetSelection(receipt.selection, selection.requested_scope, "release");
+    if (returned.tenant !== selection.tenant || returned.platform !== selection.platform ||
+        returned.snapshot_sha256 !== selection.snapshot_sha256 || returned.captured_at !== selection.captured_at ||
+        returned.principals.length !== selection.principals.length || returned.principals.some(function (id, index) {
+          return id !== selection.principals[index];
+        })) {
+      throw failServer("The group release reply did not identify the exact reviewed targets.");
+    }
+    var outcomes = receipt.results.map(function (item, index) {
+      if (!item || item.principal !== selection.principals[index] || item.verb !== "release" || item.audit_written !== true ||
+          (item.ok !== true && !(partial && item.ok === false && item.code === "stale_selection"))) {
+        throw failServer("A reviewed target's release outcome could not be confirmed.");
+      }
+      return {principal: item.principal, ok: item.ok};
+    });
+    if (partial && outcomes.every(function (item) { return item.ok; })) {
+      throw failServer("The group release outcome could not be confirmed.");
+    }
+    return outcomes;
+  }
+
+  function showFleetReleaseResult(result, requestError, selection, refreshed, ticket) {
+    var partial = requestError && requestError.status === 409;
+    var receipt = partial ? requestError.payload : result;
+    var rosterNote = refreshed.planeOk ? "" : " Reload the agent list to check current state.";
+    if (partial && receipt && receipt.detail === fleetReleaseStale && !Object.prototype.hasOwnProperty.call(receipt, "results")) {
+      show(fleetReleaseStale + rosterNote, null, ticket);
+      return null;
+    }
+    if (requestError && (requestError.status === 401 || requestError.status === 403)) {
+      show("Second Shift refused the group release because access could not be confirmed. Reopen Agent controls before reviewing again", null, ticket);
+      return null;
+    }
+    try {
+      var outcomes = validateFleetReleaseReceipt(receipt, selection, Boolean(partial));
+      var released = outcomes.filter(function (item) { return item.ok; }).length;
+      var summary = partial
+        ? "Isolation ended for " + released + " of " + outcomes.length + " reviewed targets. Review the group again before another release."
+        : "Isolation ended for all " + outcomes.length + " reviewed targets.";
+      show(summary + rosterNote, {verb: "release", selection: fleetSelectionBody(selection), results: outcomes, audit_written: true}, ticket);
+      return receipt;
+    } catch (_) {
+      show("Some isolations may have changed. Check Agent controls and the Audit trail before reviewing again." + rosterNote, null, ticket);
+      return null;
+    }
+  }
+
+  function showChangedFleetContext(ticket) {
+    show("Your access or workspace changed. Reopen Agent controls to check the current state and Audit trail before reviewing again", null, ticket);
+  }
+
   async function applyFleetAction(ticket) {
     if (!controlPlaneReady || !fleetSelection) {
       throw fail("Press Review group before applying an action.");
     }
+    var selection = fleetSelection;
     var requestedScope = fleetScopeFromForm();
-    if (!sameFleetScope(requestedScope, fleetSelection.requested_scope)) {
-      invalidateFleetSelection("The group changed. Press Review group again.");
-      throw fail("The group changed. Press Review group again.");
-    }
     var action = fleetActionFromForm();
-    var count = fleetSelection.principals.length;
+    var release = action.verb === "release";
+    if (!sameFleetScope(requestedScope, selection.requested_scope) || selection.requested_verb !== action.verb ||
+        (release && (selection.verb !== "release" || fleetContextChanged))) {
+      invalidateFleetSelection("The group or action changed. Press Review group again.");
+      throw fail("The group or action changed. Press Review group again.");
+    }
+    var count = selection.principals.length;
+    var version = fleetFormVersion;
     var timing = action.release_after_seconds === null ? "" : " The releases become eligible after " +
       duration(action.release_after_seconds) + ". An administrator can then run due releases.";
-    if (!(await confirmAction(
+    var confirmed = release ? await confirmFleetRelease(selection) : await confirmAction(
       VERB_LABELS[action.verb] + " " + count + (count === 1 ? " agent or person" : " agents and people") +
         "? If anyone's status changed since you reviewed the group, nothing will be changed." + timing,
       VERB_LABELS[action.verb] + " group"
-    ))) { return null; }
-    var body = {
-      selection: {
-        schema: fleetSelection.schema,
-        tenant: fleetSelection.tenant,
-        platform: fleetSelection.platform,
-        principals: fleetSelection.principals,
-        snapshot_sha256: fleetSelection.snapshot_sha256,
-        captured_at: fleetSelection.captured_at
-      },
-      verb: action.verb
-    };
+    );
+    if (confirmed !== true) return null;
+    if (release && (fleetContextChanged || !controlPlaneReady || selection !== fleetSelection || version !== fleetFormVersion ||
+        fleetVerb.value !== action.verb || !sameFleetScope(requestedScope, fleetScopeFromForm()))) {
+      invalidateFleetSelection("The group or action changed. Press Review group again.");
+      return null;
+    }
+    var body = {selection: fleetSelectionBody(selection), verb: action.verb};
     if (action.reason !== null) { body.reason = action.reason; }
     if (action.release_after_seconds !== null) {
       body.release_after_seconds = action.release_after_seconds;
@@ -723,7 +870,18 @@
       requestError = error;
     }
     invalidateFleetSelection("Review the group again before another group action.");
-    var refreshed = await refresh();
+    if (release && fleetContextChanged) {
+      showChangedFleetContext(ticket);
+      return null;
+    }
+    var refreshed = release ? await refresh().catch(function () { return {planeOk: false}; }) : await refresh();
+    if (release) {
+      if (fleetContextChanged) {
+        showChangedFleetContext(ticket);
+        return null;
+      }
+      return showFleetReleaseResult(result, requestError, selection, refreshed, ticket);
+    }
     if (requestError) {
       if (requestError.payload && typeof requestError.payload === "object") {
         show("The group action was not fully confirmed. The list below shows the current state", requestError.payload, ticket);
@@ -1698,11 +1856,24 @@
   if (fleetForm && fleetReview && fleetApply) {
     ["input", "change"].forEach(function (eventName) {
       fleetForm.addEventListener(eventName, function () {
+        fleetFormVersion += 1;
         if (fleetSelection) {
           invalidateFleetSelection("Fleet inputs changed; review a new exact selection.");
         }
       });
     });
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("second-shift:context-changed", function () {
+        fleetContextChanged = true;
+        if (fleetVerb && fleetVerb.value === "release") {
+          invalidateFleetSelection("Your access or workspace changed. Reopen Agent controls to review group releases.");
+          showChangedFleetContext();
+        }
+        if (fleetReleaseDialog && fleetReleaseDialog.open) {
+          fleetReleaseDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
+        }
+      });
+    }
     fleetReview.addEventListener("click", function (event) {
       var button = event.currentTarget;
       runGuarded(button, false, function (ticket) {

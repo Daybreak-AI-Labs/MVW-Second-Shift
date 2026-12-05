@@ -40,6 +40,7 @@ _REVIEWED_PG_ADMISSION = Lock()
 _ISOLATION_STALE = "The agent or its isolation changed. Review the current record before trying again."
 _ISOLATION_UNAVAILABLE = "The isolation could not be checked. Try again."
 _ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and Audit trail before reviewing again."
+_FLEET_RELEASE_STALE = "The group or its isolations changed. Review the group again."
 
 
 def reviewed_control_admission():
@@ -163,6 +164,7 @@ class BulkSelectIn(_StrictModel):
 
     tenant: SelectionText | None = None
     platform: SelectionText | None = None
+    verb: Literal["release"] | None = None
 
     @model_validator(mode="after")
     def require_tenant_or_platform(self):
@@ -187,6 +189,7 @@ class BulkSelectionIn(_StrictModel):
     principals: list[OpaquePrincipal] = Field(min_length=1, max_length=500)
     snapshot_sha256: SnapshotDigest
     captured_at: float = Field(gt=0)
+    verb: Literal["release"] | None = None
 
     @model_validator(mode="after")
     def require_canonical_selection(self):
@@ -209,6 +212,7 @@ class BulkSelectionIn(_StrictModel):
             principals=tuple(self.principals),
             snapshot_sha256=self.snapshot_sha256,
             captured_at=self.captured_at,
+            verb=self.verb,
         )
 
 
@@ -473,7 +477,7 @@ def _timebox_projection(records: list[dict]) -> list[dict]:
     return [{field: record[field] for field in visible if field in record} for record in records]
 
 
-def _require_schedule_access(request: Request, permission: str, *, write: bool = False) -> None:
+def _require_control_page_access(request: Request, permission: str, *, write: bool = False) -> None:
     from .app import _require_same_origin, require_page_visible
 
     try:
@@ -490,14 +494,14 @@ def _require_schedule_access(request: Request, permission: str, *, write: bool =
 
 
 def _read_schedule_records(request: Request) -> list[dict]:
-    _require_schedule_access(request, "audit")
+    _require_control_page_access(request, "audit")
     return acp.timeboxed_containments()
 
 
 def _admitted_schedule(request: Request, function, *args, **kwargs):
     # Permissions and page visibility may change while the worker waits.
     with reviewed_control_admission(), single_read(fresh=True):
-        _require_schedule_access(request, "admin", write=True)
+        _require_control_page_access(request, "admin", write=True)
         if (reason := kwargs.get("reason")) is not None:
             reason = reason.strip()
             if not reason or not reason.isprintable() or redact(reason)[0] != reason:
@@ -506,6 +510,77 @@ def _admitted_schedule(request: Request, function, *args, **kwargs):
             kwargs["reason"] = reason
         kwargs["actor"] = _actor(request)
         return function(*args, **kwargs)
+
+
+def _review_fleet_release(request: Request, body: BulkSelectIn) -> acp.BulkSelection:
+    with single_read(fresh=True):
+        _require_control_page_access(request, "admin", write=True)
+        if not acp.enabled(strict=True):
+            raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
+        try:
+            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb="release", actor=_actor(request))
+        except LookupError:
+            raise HTTPException(404, "No protected isolations match this group.", headers=_PRIVATE) from None
+
+
+def _run_fleet_release(request: Request, selection: acp.BulkSelection) -> acp.BulkControlResult:
+    # A queued apply must recheck the operator before it can end any isolation.
+    with reviewed_control_admission(), single_read(fresh=True):
+        _require_control_page_access(request, "admin", write=True)
+        if not acp.enabled(strict=True):
+            raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
+        return acp.bulk_action(selection, verb="release", actor=_actor(request))
+
+
+def _fleet_release_uncertain(selection: acp.BulkSelection) -> HTTPException:
+    return HTTPException(503, {
+        "code": "bulk_release_needs_review",
+        "message": "Some isolations may have changed. Check Agent controls and the Audit trail before reviewing again.",
+        "operation": "bulk-release",
+        "selection_sha256": selection.snapshot_sha256,
+        "target_count": len(selection.principals),
+        "applied": "unknown",
+    }, headers=_PRIVATE)
+
+
+def _fleet_release_receipt(result: acp.BulkControlResult, selection: acp.BulkSelection) -> JSONResponse:
+    if (result.verb != "release" or result.selection != selection or result.audit_written is not True
+            or tuple(item.principal for item in result.results) != selection.principals):
+        raise _fleet_release_uncertain(selection)
+    items = []
+    for item in result.results:
+        if (item.verb != "release" or item.audit_written is not True
+                or (item.ok is not True and (item.ok is not False or item.code != "stale_selection"))):
+            raise _fleet_release_uncertain(selection)
+        items.append({
+            "verb": "release", "principal": item.principal, "ok": item.ok,
+            "code": None if item.ok else "stale_selection",
+            "audit_written": True, "notes": [],
+            "detail": "Isolation ended." if item.ok else "This target changed. No release was applied to it.",
+        })
+    ok = all(item["ok"] for item in items)
+    if result.ok is not ok:
+        raise _fleet_release_uncertain(selection)
+    return JSONResponse(status_code=200 if ok else 409, content={
+        "verb": "release", "selection": selection.to_dict(), "results": items,
+        "ok": ok, "audit_written": True, "notes": [],
+    }, headers=_PRIVATE)
+
+
+async def _apply_fleet_release(request: Request, selection: acp.BulkSelection) -> JSONResponse:
+    await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
+    if selection.verb != "release":
+        raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE)
+    try:
+        result = await run_in_threadpool(_run_fleet_release, request, selection)
+    except acp.ControlPlaneStaleSelection:
+        raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+    except Exception:  # noqa: BLE001 -- a dependency or audit failure can follow an applied row
+        raise _fleet_release_uncertain(selection) from None
+    return _fleet_release_receipt(result, selection)
 
 
 def _release_check_uncertain(code: str) -> dict:
@@ -762,9 +837,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         )
 
     @router.post("/bulk/select")
-    async def bulk_select(request: Request, body: BulkSelectIn):
+    async def bulk_select(request: Request, response: Response, body: BulkSelectIn):
         """Materialize an exact roster snapshot before any fleet mutation."""
 
+        if body.verb == "release":
+            response.headers.update(_PRIVATE)
+            try:
+                selection = await _call(_review_fleet_release, request, body)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **_PRIVATE}
+                raise
+            return selection.to_dict()
         require_permission(request, "respond")
         selection = await _call(
             acp.select_bulk,
@@ -777,14 +860,18 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def bulk_actions(request: Request, body: BulkActionIn):
         """Apply one verb only to an exact, still-current reviewed selection."""
 
+        selection = body.selection.to_core()
+        if body.verb == "release":
+            return await _apply_fleet_release(request, selection)
+        if selection.verb is not None:
+            raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE)
         scheduled = body.release_after_seconds is not None
         if scheduled:
-            await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
-        elif body.verb in {"contain", "release"}:
+            await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
+        elif body.verb == "contain":
             require_permission(request, "admin")
         else:
             require_permission(request, "respond")
-        selection = body.selection.to_core()
         handler = (_admitted_schedule, request, acp.bulk_action) if scheduled else (acp.bulk_action,)
         result = await _bulk_mutation_call(
             f"bulk-{body.verb}",
@@ -817,7 +904,7 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def sweep_timeboxes(request: Request):
         """Run due releases using server time; this cannot advance a clock."""
 
-        await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
+        await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
         try:
             results = await _call(
                 _admitted_schedule,
@@ -919,7 +1006,7 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
 
     @router.post("/principals/contain-timeboxed")
     async def opaque_contain_timeboxed(request: Request, response: Response, body: TimeboxedContainIn):
-        await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
+        await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
         response.headers.update(_PRIVATE)
         result = await _mutation_call(
             "timeboxed-contain",

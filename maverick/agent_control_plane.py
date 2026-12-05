@@ -41,6 +41,7 @@ import math
 import re
 import secrets
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
@@ -191,6 +192,7 @@ class BulkSelection:
     principals: tuple[str, ...]
     snapshot_sha256: str
     captured_at: float
+    verb: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,7 +202,16 @@ class BulkSelection:
             "principals": list(self.principals),
             "snapshot_sha256": self.snapshot_sha256,
             "captured_at": self.captured_at,
+            **({"verb": self.verb} if self.verb is not None else {}),
         }
+
+
+@dataclass(frozen=True)
+class _FleetReleaseTarget:
+    """Private, freshly recomputed authority behind an exact release review."""
+
+    generation: str
+    external_identity: str | None = None
 
 
 @dataclass
@@ -618,11 +629,119 @@ def _snapshot_sha256(view: ControlPlaneSnapshot, *, tenant: str) -> str:
     })
 
 
+def _read_fleet_release_authorities() -> tuple[dict, dict, frozenset[str]]:
+    """Read effective trust, enrollments and pending IDs without UI projections."""
+    from . import agent_trust, external_agents
+    from .config import single_read
+    from .record_documents import read_texts
+
+    try:
+        with single_read(fresh=True):
+            managed_text, sidecar_text = read_texts(agent_trust.managed_path(), external_agents.registry_path())
+            managed = agent_trust._decode_managed(managed_text)
+            trust = agent_trust._registry(None, strict=True, read_managed=lambda: managed)
+            sidecar = external_agents._decode_sidecar(sidecar_text, strict=True)
+            pending = frozenset(entry["id"] for entry in managed if agent_trust._enrollment_is_pending(entry))
+    except Exception:
+        raise ControlPlaneDependencyError("fleet release identity") from None
+    return trust, sidecar, pending
+
+
+def _fleet_release_identity(
+    agent_id: str, trust: dict, sidecar: dict, pending: frozenset[str],
+) -> str | None:
+    """Bind exact enrolled, trust-only, and genuinely orphaned identities."""
+    from .agent_trust import _entry_from_agent, valid_agent_id
+    from .external_agents import PLATFORMS
+
+    if agent_id in pending or not valid_agent_id(agent_id):
+        return None
+    agent = trust.get(agent_id)
+    enrollment = sidecar.get(agent_id)
+    if agent is None:
+        # A leftover enrollment with no trust (including a split enrollment)
+        # cannot authorize releasing the surviving capability revocation.
+        return _sha256_payload(["orphan", agent_id]) if enrollment is None else None
+    if enrollment is None:
+        return _sha256_payload(["trust-only", _entry_from_agent(agent)])
+    platform = enrollment.get("platform", "custom")
+    enrolled_at = enrollment.get("enrolled_at")
+    generations = [enrollment.get(key) for key in ("enrollment_generation", "control_generation")]
+    if (
+        not isinstance(platform, str) or platform not in PLATFORMS
+        or type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800
+        or any(value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value))
+               for value in generations)
+    ):
+        return None
+    return _sha256_payload([
+        "enrolled", _entry_from_agent(agent), enrolled_at, generations, platform,
+        enrollment.get("external_ref"), enrollment.get("description"),
+        enrollment.get("contained"),
+    ])
+
+
+def _select_fleet_release(
+    tenant: str, platform: str | None, actor: str,
+) -> tuple[BulkSelection, dict[str, _FleetReleaseTarget]]:
+    from .external_agents import PLATFORMS
+
+    revoked = _revocations()
+    protected = {
+        principal: row for principal, row in revoked.items()
+        if row.protected and re.fullmatch(r"[0-9a-f]{32}", row.generation)
+    }
+    trust, sidecar, pending = (
+        _read_fleet_release_authorities()
+        if any(is_external(principal) for principal in protected) else ({}, {}, frozenset())
+    )
+    targets = {}
+    needle = platform.casefold() if platform is not None else None
+    for principal, incident in sorted(protected.items()):
+        if not is_external(principal):
+            if needle is None:
+                targets[principal] = _FleetReleaseTarget(incident.generation)
+            continue
+        agent_id = _external_id(principal)
+        identity = _fleet_release_identity(agent_id, trust, sidecar, pending)
+        if identity is None:
+            continue
+        if needle is not None:
+            enrollment = sidecar.get(agent_id)
+            if enrollment is None:
+                continue
+            slug = enrollment.get("platform", "custom")
+            if needle not in (slug.casefold(), PLATFORMS[slug].casefold()):
+                continue
+        targets[principal] = _FleetReleaseTarget(incident.generation, identity)
+    principals = tuple(targets)
+    _require_bulk_target_count(principals)
+    selection = BulkSelection(
+        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb="release",
+        snapshot_sha256=_sha256_payload([
+            "second-shift.fleet-release.v1", tenant, platform, actor,
+            [(principal, target.generation, target.external_identity) for principal, target in targets.items()],
+        ]),
+    )
+    return selection, targets
+
+
+def _require_bulk_target_count(principals: tuple[str, ...]) -> None:
+    if not principals:
+        raise LookupError("selection matched no governed principals")
+    if len(principals) > _MAX_BULK_TARGETS:
+        raise ControlPlaneError(
+            f"selection exceeds the {_MAX_BULK_TARGETS}-principal safety bound"
+        )
+
+
 def select_bulk(
     *,
     tenant: str | None = None,
     platform: str | None = None,
     source: ControlPlaneSnapshot | None = None,
+    verb: str | None = None,
+    actor: str = "",
 ) -> BulkSelection:
     """Select an exact active-tenant fleet subset from one roster snapshot.
 
@@ -643,6 +762,10 @@ def select_bulk(
     selected_platform = (
         _check_platform_selector(platform) if platform is not None else None
     )
+    if verb is not None:
+        if verb != "release" or source is not None:
+            raise ValueError("only release accepts an exact isolation review")
+        return _select_fleet_release(selected_tenant, selected_platform, _check_actor(actor))[0]
     view = source if source is not None else snapshot()
     rows = list(view.rows)
     if selected_platform is not None:
@@ -658,12 +781,7 @@ def select_bulk(
             )
         ]
     principals = tuple(sorted({row.principal for row in rows}))
-    if not principals:
-        raise LookupError("selection matched no governed principals")
-    if len(principals) > _MAX_BULK_TARGETS:
-        raise ControlPlaneError(
-            f"selection exceeds the {_MAX_BULK_TARGETS}-principal safety bound"
-        )
+    _require_bulk_target_count(principals)
     return BulkSelection(
         tenant=selected_tenant,
         platform=selected_platform,
@@ -673,20 +791,25 @@ def select_bulk(
     )
 
 
-def _refresh_bulk_selection(selection: BulkSelection) -> BulkSelection:
+def _refresh_bulk_selection(
+    selection: BulkSelection, *, verb: str, actor: str,
+) -> dict[str, _FleetReleaseTarget]:
     if not isinstance(selection, BulkSelection):
         raise TypeError("selection must be a BulkSelection")
+    if selection.verb != ("release" if verb == "release" else None):
+        raise ControlPlaneStaleSelection("Select the exact group for this action again.")
     active_tenant = _active_tenant_scope()
     if selection.tenant != active_tenant:
         raise ControlPlaneStaleSelection(
             "selection tenant is not the active tenant; re-select in that tenant"
         )
     try:
-        fresh = select_bulk(
-            tenant=selection.tenant,
-            platform=selection.platform,
-            source=snapshot(),
-        )
+        if selection.verb == "release":
+            platform = _check_platform_selector(selection.platform) if selection.platform is not None else None
+            fresh, release_targets = _select_fleet_release(selection.tenant, platform, actor)
+        else:
+            fresh = select_bulk(tenant=selection.tenant, platform=selection.platform, source=snapshot())
+            release_targets = {}
     except LookupError as exc:
         raise ControlPlaneStaleSelection(
             "selection is stale; refresh the roster before acting"
@@ -698,7 +821,7 @@ def _refresh_bulk_selection(selection: BulkSelection) -> BulkSelection:
         raise ControlPlaneStaleSelection(
             "selection is stale; refresh the roster before acting"
         )
-    return fresh
+    return release_targets
 
 
 def _trust_entry(agent_id: str):
@@ -1556,8 +1679,33 @@ def _observed_release_generation(principal: str) -> str:
     return ""
 
 
+def _release_with_identity_guard(
+    principal: str, *, registry: Any | None, clear: Callable[[], None],
+    generation: str | None, identity: str | None,
+):
+    from .agent_edr import release as edr_release
+    from .authority_effects import authority_effect_fence
+
+    with ExitStack() as guards:
+        def checked_clear() -> None:
+            # This callback starts under the native principal and revocations
+            # write locks. Only then take the existing trust/effect fence, and
+            # keep it through publication (not just the dependent-store clear).
+            guards.enter_context(authority_effect_fence())
+            current = _fleet_release_identity(_external_id(principal), *_read_fleet_release_authorities())
+            if current is None or not secrets.compare_digest(current, identity or ""):
+                raise RevocationGenerationMismatch("the reviewed release identity changed")
+            clear()
+
+        return edr_release(
+            principal, registry=registry, expected_generation=generation,
+            durable_clear=checked_clear if identity is not None else clear,
+        )
+
+
 def release(principal: str, *, actor: str = "", registry: Any | None = None,
             expected_generation: str | None = None,
+            _expected_identity: str | None = None,
             ) -> ControlResult:
     """Undo a :func:`contain`: unrevoke, unseal, and (external) lift the
     gateway's containment and the trust revocation.
@@ -1570,7 +1718,6 @@ def release(principal: str, *, actor: str = "", registry: Any | None = None,
     actor = _check_actor(actor)
     if expected_generation is not None and not re.fullmatch(r"[0-9a-f]{32}", expected_generation):
         raise ValueError("reviewed release requires a protected generation")
-    from .agent_edr import release as edr_release
     result = ControlResult("release", principal, ok=False)
     released_generation = (
         _observed_release_generation(principal)
@@ -1626,11 +1773,9 @@ def release(principal: str, *, actor: str = "", registry: Any | None = None,
                         )
                 raise RuntimeError("dependent containment release failed") from None
 
-        outcome = edr_release(
-            principal,
-            registry=registry,
-            durable_clear=_clear_external_authorities,
-            expected_generation=expected_generation,
+        outcome = _release_with_identity_guard(
+            principal, registry=registry, clear=_clear_external_authorities,
+            generation=expected_generation, identity=_expected_identity,
         )
         result.notes.extend(outcome.notes)
         result.notes.extend(f"failed: {f}" for f in outcome.failed)
@@ -1866,6 +2011,23 @@ def _bulk_failure_result(
     return _audit_result(result, actor, result.detail)
 
 
+def _release_fleet_member(principal: str, target: _FleetReleaseTarget, *, actor: str) -> ControlResult:
+    from .revocation import shared
+
+    with shared().containment_authority(principal):
+        try:
+            return release(
+                principal, actor=actor, expected_generation=target.generation,
+                _expected_identity=target.external_identity,
+            )
+        except ControlPlaneStaleSelection:
+            result = ControlResult(
+                "release", principal, ok=False, code="stale_selection",
+                detail="the reviewed isolation or identity changed; no release was applied",
+            )
+            return _audit_result(result, actor, result.detail)
+
+
 def bulk_action(
     selection: BulkSelection,
     *,
@@ -1909,7 +2071,7 @@ def bulk_action(
     # Never use the supplied object as a live wildcard. This fresh scan checks
     # both the complete state digest and the exact membership before any row
     # reaches the existing containment/revocation authority.
-    _refresh_bulk_selection(selection)
+    release_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor)
     results: list[ControlResult] = []
     with _trace_control_operation(
         "agent_control_plane.bulk_action",
@@ -1933,7 +2095,7 @@ def bulk_action(
                 elif verb == "resume":
                     result = resume(principal, actor=actor)
                 elif verb == "release":
-                    result = release(principal, actor=actor)
+                    result = _release_fleet_member(principal, release_targets[principal], actor=actor)
                 elif selected_seconds is not None:
                     timebox = contain_timeboxed(
                         principal,
@@ -1972,6 +2134,12 @@ def bulk_action(
                     code="action_error",
                 )
             results.append(result)
+            if verb == "release" and result.audit_written is not True:
+                from .audit import AuditRefused
+
+                # A previous row may have changed. Stop before another widening
+                # action rather than claim a completed batch without evidence.
+                raise AuditRefused("a fleet release audit could not be confirmed")
     summary = BulkControlResult(
         verb=verb,
         selection=selection,
