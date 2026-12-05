@@ -2256,6 +2256,47 @@ and ports were cleared, the comparison was not repeated, and the
 draft stayed off the preview. This did not measure browser paint,
 mixed traffic or current hosted Round 4 qualification.
 
+#### Separate the Approvals query from page rendering
+
+The follow-up ran fresh signed in-process TestClient requests against
+`58b7925` (the same product code as `a76180b`) and `d4de60c`. It reused
+the strict encrypted PostgreSQL fixture shape with 26 governance
+cards and four genuine pending first votes. Each A/B/B/A arm completed
+24 requests without instrumentation and 24 with fixed phase timers.
+All 192 rendered the same expected card bodies, with no change to
+approvals, votes, outbox or issued sessions. The separate native
+bootstrap checked signed roles and exact-review parity before sampling.
+
+The phase comparison **failed calibration**. The first two arms fell
+outside the preset median process CPU and complete-response wall
+margins. One baseline's instrumented median was 94.36 ms lower than
+its bare median. The first candidate's was 6.41 ms higher. The reverse
+pair stayed within both margins. This shows that the two blocks did
+not stay comparable in both orders. It does not identify the cause
+of the variation or invalidate the earlier native HTTP result.
+
+| Median phase in the better-matched reverse pair | Baseline | Joined draft |
+| --- | ---: | ---: |
+| Approval reads, inclusive elapsed | 8.94 ms | 5.28 ms |
+| Approval reads, inclusive thread CPU | 4.29 ms | 2.76 ms |
+| Approval PostgreSQL transactions, inclusive elapsed | 6.74 ms | 3.37 ms |
+| Approval card model assembly, including progress | 8.42 ms | 4.39 ms |
+| Jinja rendering, elapsed | 3.01 ms | 3.01 ms |
+
+These are nested phases, not costs to add or subtract across medians.
+The observed read path issued six driver execute calls before and three
+in the draft, including setup calls. That is neither a wire round-trip
+count nor PostgreSQL server CPU. The new authorization check took
+about 0.015 ms in this pair. The observed direction was less client-side
+read work, with no evidence that rendering or that added check explains
+the native slowdown. Keep the draft held. A same-scope server plan check
+is the narrower next way to test for repeated database probes, without
+repeating the earlier HTTP comparison.
+
+An initial setup failed before requests due to a missing import. The
+corrected diagnostic kept the same data shape, clocks and limits.
+Both disposable fixtures were cleared. No app or preview code changed.
+
 ### Format only the Audit rows needed for the current page
 
 The list still decodes the whole bounded tail and checks read warnings, row

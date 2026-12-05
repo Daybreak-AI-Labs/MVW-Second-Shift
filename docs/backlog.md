@@ -3888,6 +3888,38 @@ nonregression margin, and all owned benchmark resources were removed.
 The current preview and Round 4 status are unchanged.
 [Full Approvals queue comparison](mvw-performance.md#read-the-native-approvals-queue-and-governance-votes-together).
 
+## Eighty-third local verification pass
+
+For SS-12, an isolated Approvals phase comparison on `58b7925` versus
+`d4de60c` completed 192 matching signed responses with unchanged
+encrypted records and sessions. Two of four arms missed observer
+calibration. In the two arms within limits, combined read elapsed time
+went from 8.94 to 5.28 ms and Jinja stayed near 3.01 ms. Card model
+time includes its vote progress read, so these phases cannot be added.
+The full comparison did not explain the earlier native page slowdown.
+The draft remains held and the preview unchanged. A source-only
+server plan check is staged. It has not run.
+[Phase comparison](mvw-performance.md#separate-the-approvals-query-from-page-rendering).
+
+For SS-05 and SS-10, seven tests for the proposed Factory compatibility
+guard were staged in scratch (`7589938`). They describe concealment in
+Outside agents, its exact detail and Copilot, Home, Drift and switching.
+They also check that generic recovery refuses a staged Factory record
+while ordinary reviewed enrollment can keep using its existing path.
+The draft has no staging writer or product code. Whitespace checks
+passed. None of the proposed behavior is verified until the guard runs
+against the native paths and its rollback build.
+
+For SS-12, source review mapped the remaining real integration of the
+211-request driver. It keeps the 200 original pinned page connections
+and 11 cold workflow connections, prepares all originals before one
+release, and retains the stock header-write deadline and receipt
+checks. A retry cannot serve as evidence for an original write.
+Two socket-free tests of the full schedule passed. They exercised
+pre-release cancellation without a send and continued peer draining
+after a failure while the busy retry did not replace its original
+witness. The real adapter has not run or been changed.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
