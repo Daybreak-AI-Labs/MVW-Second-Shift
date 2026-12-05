@@ -4905,6 +4905,61 @@ the durable append or a verified replay. The vote and delivery timestamps
 are not reliable file addresses, especially when delivery was retried
 after rollover. Neither follow-up is enabled here.
 
+## One hundred and fourth local verification pass
+
+For SS-06 and SS-10, dormant `40f422d` adds a private Factory receipt
+reader backed by one committed World snapshot. SQLite reads the parent,
+signoffs and outbox in a deferred transaction on the file reader, with
+the shared connection fallback for isolated in-memory databases. It
+does not take a World write reservation. PostgreSQL reads all three with
+one exact-tenant application SELECT, including the encryption posture
+marker on cold reads. It keeps the raw card workspace separate from the
+encoded vote scope. The existing GUC bind still applies under RLS.
+
+Both readers keep delivered and undelivered rows and reject overflow
+instead of validating a truncated receipt. These limits bound the
+returned data, not the cost of scanning a large outbox. No new index or
+latency claim was made. A private wrapper passes the snapshot through the
+unchanged receipt validator and maps missing or unreadable evidence to
+an unconfirmed approval. It does not settle the release, make audit
+delivery, or issue a key. No browser or Copilot path calls it yet.
+
+The `codex/factory-approval-receipt-reader` candidate, with tests-only
+child `afceb3e`, passed 229 focused SQLite tests with eight skips in
+each posture. Ten new reader cases covered committed file and memory
+snapshots, wrong scope or provenance, cap overflow, read failure, and
+retry. An ordinary audit acknowledgment committed between the parent
+and child SELECTs on another SQLite connection. That read still saw the
+previous complete snapshot, while the next read saw the new one.
+Ruff and whitespace checks passed.
+
+Six restricted PostgreSQL 16 cases passed in each configuration with
+forced RLS, sealed approvals and size-eight pools. Cold and warm reads
+each used one application SELECT, one checkout and the existing tenant
+GUC bind. The cold query included the migration marker, and the warm
+query skipped it. Wrong tenant and wrong provenance returned no record,
+and each child set failed closed at one row over its cap. During an
+ordinary audit acknowledgment, the reader saw the previously committed
+pending state before the commit, then the complete approved state
+afterward. It did not lock any rows for update or change stored evidence.
+The PostgreSQL fixture was removed.
+
+An installed SQLite fixture recorded a real signed native approval and
+kept the Factory version waiting by withholding publication in the
+fixture only. A clean process reopened the saved World data and committed
+WAL, independently verified the signed audit entry, and exercised both
+the backend reader and wrapper. Each call used a deferred begin, three
+SELECTs, and rollback of its read transaction. A missing child read
+refused the receipt, cleared the transaction and recovered on retry.
+A mismatched attachment also refused. Saved World, Factory, authority
+and audit bytes remained unchanged. No provider or access key was used.
+The scratch service was removed and the sample preview is unchanged.
+
+This reader is not wired to settlement. The signed entry in the fixture
+was verified separately. An internal signed append acknowledgment that
+retains the real audit day and row hash is still needed for bounded
+independent signature proof without guessing the file from timestamps.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
