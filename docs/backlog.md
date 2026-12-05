@@ -378,9 +378,12 @@ step after an interruption. A later update must match the saved generation
 in both stores and preserve existing keys, meters, and containment. A simple
 collision refusal without a durable receipt would strand an interrupted first
 release. A legacy pending enrollment without that evidence needs
-reconciliation, not automatic adoption. Native Factory release is the path
-to verify first. Check that a rollback build cannot treat a private staged
-receipt as active trust or expose it through ordinary enrollment recovery.
+reconciliation, not automatic adoption. Verify that same-ID and distinct-ID
+settlements finish or refuse without deadlocking a small PostgreSQL pool.
+If the required locks cannot be obtained, refuse before staging trust.
+Native Factory release is the path to verify first. Check that a rollback
+build cannot treat a private staged receipt as active trust or expose it
+through ordinary enrollment recovery.
 Retirement and export-time key creation also need that ownership check
 before changing an enrollment. Verify those separately. In-panel release
 remains open.
@@ -3537,6 +3540,50 @@ For SS-05 and SS-10, a separate draft covers independent same-ID refusal,
 an owned version update that preserves keys and usage, and missing or replaced
 ownership. Refusal fixtures are guarded against writes. The source checks
 passed, but the draft tests have not run and no Factory implementation changed.
+
+## Seventy-sixth local verification pass
+
+For SS-12, the workflow TCP trace ran once against frozen `65f7def` with
+the existing 211-request workload and 200 ms first-write gate. All 211
+original headers were observed. The 144 in-window writes were all signed
+page requests. All eleven workflow writes were late. The last original
+write completed about 208 ms after release. The run remains `not-qualified`.
+
+| Client interval | Ten live starts, median | Local Teams decision |
+| --- | ---: | ---: |
+| Task offer to connection start callback | 86.9 ms | 86.0 ms |
+| Connection start to completion callback | 43.7 ms | 43.6 ms |
+| Connection completion to HTTP/1.1 header start | 1.5 ms | 1.5 ms |
+
+All eleven traces matched without missing or invalid edges. The longer
+observed wait was before the connection call. The connection interval
+includes client coroutine scheduling and transport setup, so it is not
+TCP packet time. None of these intervals measures server processing or
+browser response. Keep the mixed gate open. The next comparable run needs
+driver resources separate from the documented app and database budgets.
+Do not infer a product speed change from this or the earlier local runs.
+
+All 200 signed pages matched the original sockets, workers, and expected
+content. All ten live workflows and the local Teams rejection completed.
+Restricted PostgreSQL and signed Audit verified the original receipts,
+one synthetic charge per workflow, and unchanged waiting requests. A
+fresh store read and a clean app restart confirmed the expected records.
+Both test ports and the disposable fixture were cleared. The sample
+preview stayed ready and unchanged.
+
+For SS-12, filtered Audit pages are an independently measurable product
+path. The existing code formats nonmatching records before checking
+Group or Agent. The prior retained 10,000-row rare-agent case had only
+three matches and was covered for correctness, not timed. Draft `468c7a7`
+skips obvious nonmatches after the same bounded read and duplicate checks.
+Person matching, private expiry display, exports and exact signed
+verification stay on their existing paths. The sparse cross-day fixture
+now formats three rows instead of thirteen and returns the same results.
+Both focused SQLite suites passed 138 tests and Ruff was clean. This
+draft has not been promoted. The matched plan measures full-response HTTP
+p95 and worker CPU on 1,000- and 10,000-row rare filters with ordinary-page
+nonregression controls. No response timings have been recorded on the draft.
+This product comparison is separate from Round 4 qualification.
 
 ## Previous work carried forward
 
