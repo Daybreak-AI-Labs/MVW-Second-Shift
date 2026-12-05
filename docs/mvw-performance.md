@@ -2354,3 +2354,38 @@ the same selected records and signed-link checks and removed its synthetic
 data. It did not run HTTP, reproduce app worker scheduling or explain the
 date-only p95 misses. Check the retained read and validation path before
 doing more display optimization.
+
+### Reduce parser overhead without reading fewer Audit rows
+
+An isolated process used the `eccdaef` reader and two standard-library
+parser variants on the same closed, signed 10,000-row day. It compared
+36 complete tail calls, with six paired observations in each order for
+each variant. All returned records and read reports matched. Tests kept
+ordinary and duplicate-field-checked rows on their existing paths and
+compared the native page rows and signed exact links. They covered BOM,
+non-JSON whitespace, incomplete and malformed records, UTF-8 and read bounds.
+
+Reusing ordinary decoders alone saved 3.9 and 4.3 ms on paired median
+tail CPU, but missed 5% in one order. The column-one object variant
+saved 5.6 and 14.4 ms (7.8% and 16.8%), exceeding the diagnostic
+requirement of at least 3 ms and 5% in both orders. It uses the standard
+object decoder and still checks that the whole line is valid JSON. The
+same strict second parse still checks exact-link candidates for duplicate
+fields. The comparison did not run HTTP or replace a missed latency gate.
+
+### Reuse the strict decoder for exact Audit entry reads
+
+An exact-entry read still parses every visited line in its bounded
+snapshot, refuses duplicate fields, and leaves whole-day signature
+verification on its existing path. Draft `9e1dc43` moves creation of the
+strict standard-library JSON decoder out of the per-line work. It is
+local to that exact-entry read, not shared across requests.
+
+A separate in-process comparison loaded the two exact reader versions
+against the same 10,000-row signed, sealed synthetic day. The rest of the
+runtime was identical. The whole-day Verify path ran for correctness
+before timing. Missing and invalid duplicate-field results matched, and
+the sealed bytes did not change. In four opposite-order blocks of six
+exact lookups, median CPU fell from 94.4 to 76.4 ms and from 93.9 to
+78.9 ms. This is about 15–18 ms less CPU for exact lookups on this
+fixture. It does not measure HTTP, browser waiting, or Verify duration.

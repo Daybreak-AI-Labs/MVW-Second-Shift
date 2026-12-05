@@ -3627,6 +3627,63 @@ for either filter, while formatting used at most about 1.4 ms. This is
 not an HTTP result. It directs the next investigation to read and validation
 costs without changing fail-closed checks. [Paired timing and CPU evidence](mvw-performance.md#skip-formatting-obvious-nonmatches-in-filtered-audit-lists).
 
+## Seventy-eighth local verification pass
+
+For SS-12, an isolated parser comparison kept the same 10,000 signed rows,
+selected records, exact links and synthetic error reports. A standard-library
+object parsing variant saved paired median CPU of 5.6 and 14.4 ms in
+opposite orders. Its faster path still checks the end of the JSON line and
+preserves duplicate-field checking for exact-link candidates. Reusing the
+ordinary decoder alone missed the diagnostic threshold in one order. These
+are CPU measurements on one local fixture, not response-time or release
+qualification. [Parser comparison](mvw-performance.md#reduce-parser-overhead-without-reading-fewer-audit-rows).
+
+The measured tail object path is in a separate draft (`e986fc1`). It
+passed 151 focused tests in each SQLite posture. No matched HTTP
+measurements or release checks have run for that draft.
+
+For exact Audit entry reads, `9e1dc43` reuses one strict JSON decoder as
+it checks the existing bounded set of rows. On the same 10,000-row signed
+day with synthetic data, process CPU medians fell from 94.4 to 76.4 ms
+and from 93.9 to 78.9 ms in two orders. Explicit signature verification,
+missing and duplicate-field outcomes matched. This did not measure HTTP.
+[Exact-reader CPU check](mvw-performance.md#reuse-the-strict-decoder-for-exact-audit-entry-reads).
+
+An isolated link-count draft (`6682aca`) avoids building a collision table
+for days with no selected signed link. When a link is selected, it counts
+that hash against every parsed row in the same day, even outside the filter
+and lookahead. A same-day collision suppresses the link. The other days
+remain separate. The draft passed 112 focused tests in each SQLite posture.
+No timings have been recorded for it.
+
+A separate regression-only draft (`6b7c144`) pins the existing UTF-8 and
+line-size rules across plaintext, legacy sealed and framed Audit tails.
+An invalid selected row publishes no partial rows. Older discarded rows
+do not poison the selected window. Both focused postures passed 50 tests.
+Those guards do not change product code. The exact-decoder verification
+build (`660fa70`) includes them without including either of the list drafts.
+
+Installed `660fa70` passed signed desktop and mobile Chromium checks on
+SQLite. The native Audit link opened the same signed entry as Copilot, and
+explicit Verify succeeded both before and after restart. Unavailable
+entries stayed unavailable and a signed viewer was refused. The read-only
+paths made no changes to the 112 signed records or retained file bytes.
+
+Signed Chromium on encrypted PostgreSQL with forced row-level security
+also opened and explicitly verified exact isolation and expiry entries.
+Copilot linked to the same native entries without implicitly verifying
+them. Viewer access was refused. A separate unreadable test day was refused
+by native lookup, Verify and Copilot. A clean restart preserved all 135
+signed rows and the original files. Both disposable fixtures were cleaned
+up. The exact-opening HTTP comparison is planned separately and has not run.
+
+The exact release candidate (`660fa70`) passed Ruff and both full
+PostgreSQL suites with 5,845 tests passed and 63 skipped per posture. The
+local preview now runs that code. It retained the original SQLite rows,
+settings, six agents, four pending approvals and eight Audit history
+files. Liveness, readiness, Audit and an empty Audit filter all returned
+HTTP 200 after the refresh. These checks did not measure page latency.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
