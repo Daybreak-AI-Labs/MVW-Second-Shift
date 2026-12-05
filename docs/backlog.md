@@ -4197,6 +4197,57 @@ attempt to unseal before the marker check. Ruff and whitespace passed.
 The Release tests have not run. No writer was enabled and the local
 preview did not change.
 
+## Ninetieth local verification pass
+
+For SS-05 and SS-10, the dormant `201eaf0` draft on
+`codex/factory-reservation-protected-release-guard` adds a check inside
+the exact protected revocation writer, before any live unseal, trust
+restore, gateway release, or compensation. It reads both stored
+enrollment records under the shared effect fence, which stays held
+through publication. A known reservation refuses a reviewed or legacy
+Release as a conflict. An unreadable record returns unavailable without
+exposing its contents. The existing protected-generation comparison,
+admin-only permission, and handling of later effect failures remain.
+
+The exact candidate passed 299 focused SQLite tests with 12
+PostgreSQL-only skips in each posture. A fake sealed registry confirmed
+the check ran before unseal or reseal, including when only the writer
+could see the marker. An unreadable writer view kept the hold and the
+same review worked after the read recovered. Ordinary protected Release,
+legacy and reviewed controls, and neighboring pause and containment
+compatibility tests passed. Repository Ruff and whitespace checks passed.
+
+The exact candidate passed all eight signed cases in each posture on a
+disposable restricted PostgreSQL 16 database with the deployment kit's
+eight-connection pool. Reviews and refusals changed no authority rows
+or revisions. The fake sealed registry was not unsealed on refusal.
+After a readable retry, ordinary release persisted across fresh
+connection pools and kept the neighboring hold. The fixture was removed.
+
+On the installed SQLite wheel, signed Chromium saw eight legacy and
+eight reviewed-preselection reservation conflicts across a clean
+restart. The held generations stayed unchanged and no successful
+release was recorded for them. Lower roles could not release, and
+ordinary Resume still refused protected isolation. On the native End
+isolation workflow, Cancel sent no apply request. Confirm used the
+exact review and cleared the ordinary trust, gateway, and capability
+holds. The change survived restart, and the old review was rejected.
+The Auditor verified the signed control and gateway release events.
+Both process starts passed readiness and liveness. The installed check
+did not use a live worker or PostgreSQL.
+
+Fleet eligibility and reviewed apply, schedule verification, rollback,
+and the Factory staging writer remain open. The shared protected Release
+check also applies when those surfaces call it, but this does not
+verify their eligibility, settlement, or timing. Fleet widening must
+exclude a marked roster record even when ordinary managed trust still
+exists, and an earlier review must become stale before any dependent
+write. A due schedule may update its own bookkeeping, but must not
+clear a marked hold or report that isolation ended. The tests-only
+`c13b18c` draft specifies six Fleet Resume and Release cases and passed
+syntax, Ruff and whitespace checks. These cases have not run. No writer
+was enabled and the local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
