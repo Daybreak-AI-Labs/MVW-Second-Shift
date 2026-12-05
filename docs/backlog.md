@@ -4586,6 +4586,55 @@ activation and exact replay check. Static checks passed and the tests
 have not run. That work, the Heartbeat writer, run completion, Factory
 writer and rollback remain open. The local preview did not change.
 
+## Ninety-eighth local verification pass
+
+For SS-05 and SS-10, the dormant `c1177f0` candidate on
+`codex/factory-reservation-live-start-refresh-guard` carries the bearer
+reservation requirement into Start's existing fenced authority refresh.
+If the roster is unavailable or the enrollment is now reserved, Start
+returns a private 401 before making a prepared goal active or returning
+the saved active receipt for an exact keyed retry. The existing joined
+authority read does the check. This adds no checkout or lock.
+
+The earlier prepared row and signed admission may already be durable
+when the final check declines. They are not a successful activation,
+and the refusal does not revoke a run already active. Focused SQLite
+coverage passed 218 tests with 38 skips in each posture. That included
+both late refusal cases before activation or receipt disclosure,
+plus normal exact replay, signed admission, Heartbeat, idle expiry and
+finish compatibility. Ruff and whitespace checks passed.
+
+On restricted PostgreSQL 16 with forced tenant RLS, all five cases in
+`test_factory_bearer_live_start_refresh_guard.py` passed in each posture.
+Every Start attempt made one joined SELECT before the fence and one
+inside it, with two total checkouts and no other named-document SQL.
+Actual stored active and prepared sentinels and exact and decoy roster
+records remained unchanged. This fixture used stand-ins for activation,
+receipt reread and audit, so it does not prove a real PostgreSQL write or
+cross-worker atomicity.
+
+The installed wheel passed both probes on two clean CLI starts with a
+real SQLite store. Four prepared attempts and four active replays were
+refused at the actual final fence. The prepared rows still had no
+heartbeat. After restart and recovery of the roster read, exact retries
+activated the same two prepared goals and returned the original success
+for both already active goals without changing their saved receipts or
+heartbeats. All four unique signed admission entries verified without
+duplicates. A signed administrator checked the recovered run's exact
+native scorecard in Chromium. There is no Copilot action for a bearer
+Start. These were isolated fixtures, not a deployment or a latency test.
+
+The separate Heartbeat writer, live completion, no-key export, Factory
+writer and rollback are still open. The current candidate does not
+publish reservations, and the Heartbeat writer still binds a run to its
+agent ID, not the enrollment that activated it. A fresh-only Factory
+writer can be verified separately if it refuses existing enrollments
+and IDs with still-live runs from an earlier enrollment. Reusing one
+of those IDs would require a persistent run-enrollment binding. An
+in-place reservation change on an active enrollment would require a
+writer-qualified authority check. No new Heartbeat lock was added.
+The sample preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
