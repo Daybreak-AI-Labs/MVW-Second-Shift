@@ -35,7 +35,8 @@ def _hold_slots(root, count, notices):
             value.release()
 
 
-@pytest.mark.parametrize("mode", ["shared", "per-worker", "startup-failure", "missing-credential"])
+@pytest.mark.parametrize("mode", ["shared", "single-worker", "other-platform", "unavailable-protocol",
+                                  "per-worker", "startup-failure", "missing-credential"])
 def test_listener_cli_keeps_the_supervisor_and_peer_policy(monkeypatch, mode):
     import uvicorn
 
@@ -53,12 +54,15 @@ def test_listener_cli_keeps_the_supervisor_and_peer_policy(monkeypatch, mode):
         finally:
             events.append(("exit", workers))
 
-    def check_launch(target, *, host, port, proxy_headers, log_level):
-        assert target == "maverick_dashboard.app:app"
+    def check_launch(target, *, host, port, proxy_headers, forwarded_allow_ips, log_level):
+        assert target == (dashboard.app if mode == "single-worker" else "maverick_dashboard.app:app")
         assert (host, port) == ("127.0.0.1", 8123)
-        assert proxy_headers is False and log_level == "info"
+        assert proxy_headers is False and forwarded_allow_ips == "127.0.0.2" and log_level == "info"
+
+    http_protocols = []
 
     def shared(target, *, workers, **options):
+        http_protocols.append(options.pop("http", None))
         check_launch(target, **options)
         events.append(("shared", workers))
 
@@ -73,17 +77,23 @@ def test_listener_cli_keeps_the_supervisor_and_peer_policy(monkeypatch, mode):
 
     host = "0.0.0.0" if mode == "missing-credential" else "127.0.0.1"
     argv = ["second-shift", "--host", host, "--port", "8123"]
-    if mode != "shared":
+    shared_modes = ("shared", "single-worker", "other-platform", "unavailable-protocol")
+    if mode not in shared_modes:
         argv.append("--per-worker-listeners")
     listener = ModuleType("maverick_dashboard.worker_listener")
     listener.WorkerListenerError = ListenerError
     listener.serve = per_worker
     monkeypatch.setitem(sys.modules, listener.__name__, listener)
+    if mode == "unavailable-protocol":
+        monkeypatch.setitem(sys.modules, "maverick_dashboard.shared_http", None)
     monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(sys, "platform", "darwin" if mode == "other-platform" else "linux")
     monkeypatch.setattr(dashboard, "_dashboard_token", lambda: "")
     monkeypatch.setattr(logging_config, "configure_logging", lambda: None)
-    monkeypatch.setattr(proxy_auth, "uvicorn_launch_kwargs", lambda: {"proxy_headers": False})
-    monkeypatch.setattr(worker_coordination, "worker_count", lambda: 4)
+    monkeypatch.setattr(proxy_auth, "uvicorn_launch_kwargs",
+                        lambda: {"proxy_headers": False, "forwarded_allow_ips": "127.0.0.2"})
+    workers = 1 if mode == "single-worker" else 4
+    monkeypatch.setattr(worker_coordination, "worker_count", lambda: workers)
     monkeypatch.setattr(worker_coordination, "supervisor", supervisor)
     monkeypatch.setattr(uvicorn, "run", shared)
 
@@ -97,7 +107,14 @@ def test_listener_cli_keeps_the_supervisor_and_peer_policy(monkeypatch, mode):
             dashboard.main()
     else:
         dashboard.main()
-    assert events == [("enter", 4), ("shared" if mode == "shared" else "per-worker", 4), ("exit", 4)]
+    assert events == [("enter", workers), ("shared" if mode in shared_modes else "per-worker", workers),
+                      ("exit", workers)]
+    if mode == "shared":
+        from maverick_dashboard.shared_http import SharedTCPProtocol
+
+        assert http_protocols == [SharedTCPProtocol]
+    else:
+        assert http_protocols == ([None] if mode in shared_modes else [])
 
 
 def test_only_one_process_runs_the_timers_and_another_takes_over(tmp_path):

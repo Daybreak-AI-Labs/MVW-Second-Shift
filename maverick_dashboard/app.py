@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import weakref
@@ -2350,7 +2351,13 @@ def main() -> None:
                 raise SystemExit(str(exc)) from None
             return
         target = app if count == 1 else "maverick_dashboard.app:app"
-        uvicorn.run(target, host=args.host, port=args.port, log_level="info", workers=count, **proxy_kwargs)
+        server_options = {"log_level": "info", **proxy_kwargs}
+        if count > 1 and sys.platform == "linux":
+            with suppress(ImportError):
+                from .shared_http import SharedTCPProtocol
+
+                server_options["http"] = SharedTCPProtocol
+        uvicorn.run(target, host=args.host, port=args.port, workers=count, **server_options)
 
 
 # This must remain after every route declaration so lazy included-router

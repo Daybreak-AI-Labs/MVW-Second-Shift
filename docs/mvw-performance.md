@@ -1023,3 +1023,72 @@ second and the slowest page p95 was 61 ms. All 400 screens, 400 run reports
 and ten Teams decisions succeeded. The separate release serial run completed
 all 72 calls under 200 ms, with a slowest Teams decision of 160 ms. These
 runs shared the Cloud CPU quota.
+
+### TCP write delay with a shared listener
+
+Four runs on `625f053` paired signed Teams requests with their server
+observations. They used the native four-worker shared listener, loopback
+HTTP and the same six serial operations. Each run sent 24 signed Teams
+decisions and completed every request. All four workers inherited the same
+listening socket, and the 24 timed Teams decisions reused one connection
+per run. In the enabled arms the probe set TCP_NODELAY on the parent socket
+and verified that the accepted connection inherited it.
+
+| Run order | Post-write p95 | Teams client median | Teams client p95 | Teams under 200 ms |
+| --- | ---: | ---: | ---: | ---: |
+| First pair, stock | 45.04 ms | 124.25 ms | 151.95 ms | 24 / 24 |
+| First pair, enabled | 2.12 ms | 84.25 ms | 174.74 ms | 23 / 24 |
+| Second pair, enabled | 0.85 ms | 83.84 ms | 126.38 ms | 24 / 24 |
+| Second pair, stock | 44.19 ms | 124.11 ms | 164.15 ms | 24 / 24 |
+
+Post-write time measures the interval from the final ASGI body write to
+client completion. It includes delivery, scheduling and response checking.
+The median Teams response reached the client about 40 ms sooner in both
+pairs. The one 227 ms response in the enabled arm spent 218 ms before the
+server sent headers. That request spent 149 ms in outer PostgreSQL transactions.
+
+The updated Linux launcher uses Uvicorn's auto-selected HTTP protocol and
+sets TCP_NODELAY before native HTTP handling on each accepted connection
+in shared multi-worker mode. Another two pairs measured that production
+path. The observer read the real socket option after the protocol ran.
+Both builds had one listener with the option disabled on the parent and
+on each of the four inherited descriptors. The updated workers enabled the
+option on the accepted connections while retaining their TCP and peer
+metadata. All four runs verified 24 signed Teams decisions with delivery receipts.
+
+| Run order | Post-write p95 | Teams client median | Teams client p95 | Teams under 200 ms |
+| --- | ---: | ---: | ---: | ---: |
+| First pair, baseline | 47.11 ms | 131.99 ms | 168.06 ms | 23 / 24 |
+| First pair, updated | 3.34 ms | 80.90 ms | 359.57 ms | 21 / 24 |
+| Second pair, updated | 0.94 ms | 87.33 ms | 108.17 ms | 24 / 24 |
+| Second pair, baseline | 46.05 ms | 128.06 ms | 164.08 ms | 23 / 24 |
+
+Median page latency fell by 43–48 ms for Home, Outside agents and Approvals
+across the two pairs. All 480 non-Teams calls completed under 200 ms. The
+three updated Teams calls over 200 ms all spent more than 300 ms before
+headers. One spent 235 ms in outer PostgreSQL transactions and another spent
+235 ms syncing an audit file. The post-write wait fell in both comparisons.
+The all-call serial target still needs a repeatable pass.
+
+On the updated shared listener, all 100 simultaneous pages finished within
+1.04 seconds and the slowest page p95 was 1.01 seconds. With 500 active
+people and 100 agents, all 2,000 pages finished under one second. The
+slowest page p95 was 89 ms. All 400 screens, 400 run reports and ten local
+Teams decisions completed without errors. The separate release serial run
+finished all 72 calls under 200 ms, with a slowest Teams call of 132 ms.
+These checks shared the Cloud CPU quota.
+
+The separate mixed burst used 500 simultaneous page requests, 25 live-agent
+workflows and one Teams decision on the native shared listener. All four
+runs completed every workflow and request without errors.
+
+| Run order | Slowest page p95 | Page queue p95 | Busiest worker | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| First pair, baseline | 8.03 s | 7.72 s | 237 / 500 | 92 / 500 |
+| First pair, updated | 11.01 s | 10.54 s | 367 / 500 | 85 / 500 |
+| Second pair, updated | 8.45 s | 8.00 s | 268 / 500 | 86 / 500 |
+| Second pair, baseline | 8.82 s | 8.24 s | 289 / 500 | 86 / 500 |
+
+The mixed-burst p95 moved in opposite directions across the two pairs, along
+with the busiest worker's share and page queue time. The 5.19-second hosted
+comparison still needs the separate application and database resource limits.
