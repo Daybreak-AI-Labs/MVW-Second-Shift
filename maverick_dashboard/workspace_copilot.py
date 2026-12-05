@@ -150,6 +150,53 @@ def exact_agent(request: Request, response: Response) -> dict:
             raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
 
 
+@router.get("/owned-agent")
+def exact_owned_agent(request: Request, response: Response) -> dict[str, str]:
+    """Offer the link to a current My agents card without reading its summary."""
+    from maverick import agent_owners
+    from maverick.client import ClientBindingError
+    from maverick.paths import TenantPolicyError
+
+    from .app import require_page_visible
+    from .my_agents_page import request_identity
+
+    unavailable = "My agents could not be read. Try again."
+    not_found = "No agent you own has that exact ID. Check My agents and try again."
+    with single_read(fresh=True):
+        try:
+            require_page_permission(request, "/my-agents")
+            current_tenant_id_strict()
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/my-agents")
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+        except (ClientBindingError, TenantPolicyError) as exc:
+            raise HTTPException(503, unavailable, headers=_PRIVATE) from exc
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
+
+        params = request.query_params
+        agent_id = params.get("agent_id", "")
+        if len(params.multi_items()) != 1 or not agent_trust.valid_agent_id(agent_id):
+            raise HTTPException(422, "Enter one exact agent ID from My agents.", headers=_PRIVATE)
+        load_config()
+        if config_source_errors():
+            raise HTTPException(503, unavailable, headers=_PRIVATE)
+        who = request_identity(request)
+        if not external_agents.enabled() or not who:
+            raise HTTPException(404, not_found, headers=_PRIVATE)
+        try:
+            label = agent_owners.navigation_label(who, agent_id)
+        except agent_owners.AgentOwnersError as exc:
+            raise HTTPException(503, unavailable, headers=_PRIVATE) from exc
+        if label is None:
+            raise HTTPException(404, not_found, headers=_PRIVATE)
+
+    response.headers.update(_PRIVATE)
+    return {"id": agent_id, "label": label, "href": f"/my-agents#agent-{agent_id}"}
+
+
 @router.get("/settings")
 def exact_settings_target(request: Request, response: Response) -> dict[str, str]:
     """Offer one native Settings link, without reading any settings or providers."""

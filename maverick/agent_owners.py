@@ -129,6 +129,24 @@ def owned_by(who: Identity, *, now: float | None = None) -> list[dict]:
     return _views(mine, moment)
 
 
+def navigation_label(who: Identity, agent_id: str) -> str | None:
+    """Name one exact owned card from the strict roster, without its summary."""
+    from .safety.secret_detector import redact
+
+    if not who:
+        return None
+    row = next((item for item in _roster() if item["id"] == agent_id), None)
+    if row is None or not owns(row, who):
+        return None
+    description = row.get("description")
+    try:
+        if isinstance(description, str):
+            return _label(redact(description)[0]) or "Owned agent"
+    except Exception:  # noqa: BLE001 -- the label is optional, never show unchecked text
+        pass
+    return "Owned agent"
+
+
 def by_owner(*, now: float | None = None) -> dict[str, list[dict]]:
     """Views of every agent whose owner is an email address, grouped by that
     address. Agents with no usable owner address are left out. Reads only."""
