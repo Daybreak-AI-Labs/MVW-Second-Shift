@@ -473,8 +473,6 @@ class AuditLog:
             audit_dir = data_dir("audit")
         self.audit_dir = audit_dir
         self._lock = threading.Lock()
-        self._live_finish_warm_lock = threading.Lock()
-        self._live_finish_warm_day = ""
         self._current_path: Path | None = None
         self._current_day: str | None = None
         self._signing_enabled = _resolve_signing(sign)
@@ -699,20 +697,7 @@ class AuditLog:
 
         # The chosen path, signer and redacted payload belong to this attempt.
         # Do not make an unrelated start wait on this finish's identity proof.
-        self._warm_first_live_finish(path)
         return self._write_strict_signed(path, signer, payload, identity, live_finish=True)
-
-    def _warm_first_live_finish(self, path: Path) -> None:
-        """Coalesce cold proof in this worker before entering the shared guard."""
-        from .signing import _warm_live_finish_prefix
-
-        with self._live_finish_warm_lock:
-            # Filenames are ordered UTC days. Do not revisit a rolled day or
-            # repeat speculative I/O if the first bounded snapshot failed.
-            if path.name <= self._live_finish_warm_day:
-                return
-            _warm_live_finish_prefix(path)
-            self._live_finish_warm_day = path.name
 
     def _strict_append_or_replay(
         self, path: Path, signer: Any, payload: dict[str, Any], identity: tuple[str, str] | None,

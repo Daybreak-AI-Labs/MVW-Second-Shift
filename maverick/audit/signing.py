@@ -63,7 +63,6 @@ from ..file_lock import (
     cross_process_lock,
     ensure_private_directory,
     ensure_private_file,
-    open_private_read,
 )
 from .errors import AuditRefused
 
@@ -1039,37 +1038,8 @@ class _VerifiedLiveFinishPrefix:
 
 
 _LIVE_FINISH_PREFIX_LIMIT = 128
-_LIVE_FINISH_WARM_BYTES = 2 * 1024 * 1024
 _live_finish_prefixes: OrderedDict[Path, _VerifiedLiveFinishPrefix] = OrderedDict()
 _live_finish_prefix_lock = threading.Lock()
-
-
-def _warm_live_finish_prefix(path: Path) -> None:
-    """Try to verify a bounded active-day prefix without holding audit locks."""
-    if os.environ.get(_KMS_WRAPPED_KEY_ENV):
-        # The authoritative lookup already unwraps this key. Do not add a
-        # speculative cloud call on the first finish of the day.
-        return
-    with _live_finish_prefix_lock:
-        if path.absolute() in _live_finish_prefixes:
-            return
-    from ..crypto_at_rest import is_sealed
-
-    try:
-        with os.fdopen(open_private_read(path), "rb", buffering=0) as source:
-            raw = source.read(_LIVE_FINISH_WARM_BYTES)
-        boundary = raw.rfind(b"\n") + 1
-        if boundary and not is_sealed(raw):
-            # A concurrent append or rewrite cannot authorize anything here.
-            # Only the locked verifier may match this proof to current bytes,
-            # current keys and (if present) the exact retained receipt.
-            verify_chain(
-                path, segment=raw[:boundary].decode("utf-8"), max_breaks=1,
-                _reuse_live_finish_prefix=True, _speculative_live_finish_prefix=True,
-            )
-    # failure-policy: best_effort -- the locked verifier still applies every check.
-    except Exception:
-        return
 
 
 def _match_live_finish_prefix(
@@ -1103,7 +1073,6 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     max_breaks: int | None = None,
     _reuse_live_finish_signatures: bool = False,
     _reuse_live_finish_prefix: bool = False,
-    _speculative_live_finish_prefix: bool = False,
 ) -> list[ChainBreak]:
     """Walk every line; verify chain links + signatures.
 
@@ -1120,8 +1089,6 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     The strict live-finish writer may reuse completed proof of an exact
     newline-ended prefix under its segment lock. Each verification still
     reads the source bytes and independently resolves present key trust.
-    Speculative warmup publishes only a break-free prefix and cannot
-    replace a proof published by a locked verifier in the meantime.
     """
     if max_breaks is not None and (type(max_breaks) is not int or not 1 <= max_breaks <= 1000):
         raise ValueError("max_breaks must be an integer from 1 to 1000")
@@ -1178,8 +1145,7 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
 
     start_line = 0
     observed_prefix: _VerifiedLiveFinishPrefix | None = None
-    if (_reuse_live_finish_prefix and lines is None and text.endswith("\n")
-            and (max_breaks is None or _speculative_live_finish_prefix)):
+    if _reuse_live_finish_prefix and lines is None and max_breaks is None and text.endswith("\n"):
         try:
             if pubkey_hex is None:
                 current_registry = dict(trusted_audit_public_keys())
@@ -1291,8 +1257,6 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
             prev = row_hash
     if observed_prefix is not None and not breaks:
         with _live_finish_prefix_lock:
-            if _speculative_live_finish_prefix and path_key in _live_finish_prefixes:
-                return breaks
             _live_finish_prefixes[path_key] = replace(observed_prefix, line_no=line_no, tip=prev)
             _live_finish_prefixes.move_to_end(path_key)
             if len(_live_finish_prefixes) > _LIVE_FINISH_PREFIX_LIMIT:
