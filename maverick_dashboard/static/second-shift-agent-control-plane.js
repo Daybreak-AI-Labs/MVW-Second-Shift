@@ -57,7 +57,6 @@
   var verbPrincipal = document.getElementById("acp-verb-principal");
   var attenuatePrincipal = document.getElementById("acp-attenuate-principal");
   var denyTools = document.getElementById("acp-deny-tools");
-  var fleetScope = document.getElementById("acp-fleet-scope");
   var workspaceScopeKnown = root.dataset.workspaceScope === "true";
   var workspaceScopeValue = root.dataset.workspaceValue || "";
   var rosterRows = [];
@@ -547,7 +546,7 @@
 
   function updateFleetControls() {
     if (!fleetControls || !fleetReview || !fleetApply) { return; }
-    var fleetAllowed = canOperate || canAdmin;
+    var fleetAllowed = workspaceScopeKnown && (canOperate || canAdmin);
     if (fleetControls.dataset.roleDisabled !== "true") {
       fleetControls.disabled = !fleetAllowed || !controlPlaneReady;
       fleetControls.setAttribute("aria-disabled", String(fleetControls.disabled));
@@ -589,9 +588,10 @@
 
   function fleetScopeFromForm() {
     if (!fleetForm) { throw fail("Group actions are unavailable. Refresh the page and try again."); }
+    if (!workspaceScopeKnown) { throw fail("Second Shift could not confirm your workspace. Reopen Agent controls and try again."); }
     var form = new FormData(fleetForm);
     var scope = String(form.get("scope") || "");
-    if (scope === "workspace" && workspaceScopeKnown) {
+    if (scope === "workspace") {
       return { tenant: workspaceScopeValue, platform: null };
     }
     if (scope.indexOf("platform:") === 0) {
@@ -1669,17 +1669,6 @@
       return row.kind === "external" && !row.contained;
     }).map(function (row) { return [row.principal, displayName(row)]; }),
     "No outside agents connected");
-    if (fleetScope) {
-      var groups = [];
-      if (workspaceScopeKnown) { groups.push(["workspace", "Everyone in this workspace"]); }
-      var seen = {};
-      rosterRows.forEach(function (row) {
-        if (row.kind !== "external" || !row.platform || seen[row.platform]) { return; }
-        seen[row.platform] = true;
-        groups.push(["platform:" + row.platform, "Outside agents from " + row.platform]);
-      });
-      refillSelect(fleetScope, groups, "No groups available");
-    }
     renderTools();
   }
 

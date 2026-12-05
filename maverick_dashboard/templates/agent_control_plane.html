@@ -76,7 +76,32 @@
   <section class="panel" aria-labelledby="acp-fleet-title">
     <div class="section-head"><h2 id="acp-fleet-title">Act on a group</h2><span class="muted" id="acp-fleet-selection-state" role="status" aria-live="polite" aria-atomic="true">Choose a group and press Review group first.</span></div>
     <p class="muted">Enter a reason before reviewing Pause or Isolate. A release schedule makes an isolation eligible to end after the wait. An administrator still needs to run due releases. Some targets may keep their current state even when the action succeeds for others.</p>
-    <form class="acp-form" id="acp-fleet-form" autocomplete="off"><fieldset id="acp-fleet-controls" disabled aria-disabled="true"{% if not (acp_can_operate or acp_can_admin) %} data-role-disabled="true"{% endif %}><div class="acp-fields"><label>Group<select class="select" name="scope" id="acp-fleet-scope"><option value="">Loading…</option></select></label><label>Action<select class="select" name="verb" id="acp-fleet-verb">{% if acp_can_operate %}<option value="suspend">Pause</option><option value="resume">Resume</option>{% endif %}{% if acp_can_admin %}<option value="contain">Isolate</option><option value="release">End isolation</option>{% endif %}</select></label><label>Reason (needed to pause or isolate)<input class="input" name="reason" maxlength="500"></label><label>Release eligible after (Isolate only)<select class="select" name="release_after_seconds"><option value="">No scheduled release</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option><option value="2678400">31 days</option></select></label><input data-auto-reference type="hidden" name="idempotency_key"></div><div class="acp-actions"><button class="btn" id="acp-fleet-review" type="button">Review group</button><button class="btn btn--primary" id="acp-fleet-apply" type="button" disabled>Apply to reviewed group</button></div></fieldset></form>
+    <form class="acp-form" id="acp-fleet-form" autocomplete="off">
+      <fieldset id="acp-fleet-controls" disabled aria-disabled="true"{% if not (acp_can_operate or acp_can_admin) %} data-role-disabled="true"{% endif %}>
+        <div class="acp-fields">
+          <label>Group<select class="select" name="scope" id="acp-fleet-scope">
+            {% if not (acp_can_operate or acp_can_admin) %}
+              <option value="">Group actions unavailable</option>
+            {% elif not acp_workspace_scope_known %}
+              <option value="">Workspace unavailable</option>
+            {% else %}
+              <option value="">Choose…</option>
+              <option value="workspace">Everyone in this workspace</option>
+              <optgroup label="Outside agents by platform">
+                {% for slug, label in acp_fleet_platforms.items() %}
+                  <option value="platform:{{ slug }}">{{ label }}</option>
+                {% endfor %}
+              </optgroup>
+            {% endif %}
+          </select></label>
+          <label>Action<select class="select" name="verb" id="acp-fleet-verb">{% if acp_can_operate %}<option value="suspend">Pause</option><option value="resume">Resume</option>{% endif %}{% if acp_can_admin %}<option value="contain">Isolate</option><option value="release">End isolation</option>{% endif %}</select></label>
+          <label>Reason (needed to pause or isolate)<input class="input" name="reason" maxlength="500"></label>
+          <label>Release eligible after (Isolate only)<select class="select" name="release_after_seconds"><option value="">No scheduled release</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option><option value="2678400">31 days</option></select></label>
+          <input data-auto-reference type="hidden" name="idempotency_key">
+        </div>
+        <div class="acp-actions"><button class="btn" id="acp-fleet-review" type="button">Review group</button><button class="btn btn--primary" id="acp-fleet-apply" type="button" disabled>Apply to reviewed group</button></div>
+      </fieldset>
+    </form>
   </section>
 
   {% if acp_can_audit %}
