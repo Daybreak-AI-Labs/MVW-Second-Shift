@@ -2263,3 +2263,30 @@ data. Test counting newlines per chunk and assembling the same suffix
 once. Keep the read bounds, snapshot validation, and handling of incomplete
 or malformed rows. The list does not verify the whole signature chain, so
 the remaining CPU is not evidence of an expensive full-day chain check.
+
+### Assemble the same bounded Audit tail once
+
+Candidate `f63a562` combines the Audit list lookahead with a tail reader
+that counts bytes and newlines per chunk, then joins the same chunks once.
+It does not read fewer rows or authenticate less data. The read order and
+byte limits, snapshot validation, incomplete-row handling, and signed-entry
+checks are unchanged. A clean comparison against the previously running
+`e3753db` runtime measures the two changes together. It does not measure
+the reader change by itself.
+
+The second local run repeated the normalized full-response checks and
+four-arm A–B–B–A procedure with a new sealed 1,000- and 10,000-row fixture.
+All 18 parity cases and 512 signed gzip documents passed, with 16 per
+worker per batch. As before, the driver timed the complete response and the
+kernel supplied whole-worker CPU. No shared CPU throttling was recorded.
+
+| Local measure | Baseline A | Combined A | Baseline B | Combined B |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 rows, HTTP p95 | 87.06 ms | 64.98 ms | 127.73 ms | 90.43 ms |
+| 10,000 rows, HTTP p95 | 777.90 ms | 180.82 ms | 1,096.34 ms | 195.36 ms |
+| 10,000 rows, mean worker CPU per document | 598.47 ms | 128.47 ms | 657.05 ms | 141.67 ms |
+
+At 10,000 rows, p95 was 77–82% lower and all timing gates passed. Both
+1,000-row nonregression checks passed. The under-200 ms p95 is for this
+local serial first-page Audit fixture only. Browser paint, mixed workloads,
+other routes, and the hosted 5.19-second result are not covered.

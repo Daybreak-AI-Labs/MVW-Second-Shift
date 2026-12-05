@@ -73,8 +73,9 @@ and changes nothing, except that an export is itself recorded.
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page
   quick it searches the newest 10,000 entries of each day and at most 20,000
-  entries in all; when a limit cut a read short the page says so. Narrow the
-  dates to reach older entries.
+  entries in all. It stops formatting once it finds enough matching entries
+  for the page and the next-page link, while still checking the same read
+  limits and warnings. Narrow the dates to reach older entries.
 - **Integrity check**: the button checks the signature chain of the newest 30
   days (up to 90 with `?days=`) and says whether anything was changed or
   removed after it was written. It runs only when asked. A trail with unsigned

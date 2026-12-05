@@ -2804,6 +2804,65 @@ passed 46 focused SQLite tests in both postures. PostgreSQL, installed
 browser and restart verification remain open. It is not part of the Audit
 list candidate or the sample preview.
 
+## Sixty-first local verification pass
+
+For SS-12, the combined Audit candidate assembles the same bounded suffix
+once and stops formatting after it has enough matches for the page. It
+does not shorten the scan or change snapshot checks, encrypted reads,
+incomplete-row warnings, duplicate detection, or exact-entry verification.
+New file-level checks cover the same read order, byte bounds, split UTF-8,
+and legacy and framed encrypted tails. They live in `tests/new`.
+[Audit reader parity tests](../tests/new/test_audit_tail_chunk_assembly.py).
+
+All 18 response comparisons and 512 signed HTTP requests passed against
+the old runtime on the sealed PostgreSQL fixture. At 10,000 entries the
+combined HTTP p95 fell from 777.90 to 180.82 ms and from 1,096.34 to
+195.36 ms in the opposite order. Both predeclared large-day timing gates
+and both 1,000-entry nonregression checks passed. These results do not
+isolate the reader's contribution, measure mixed traffic, or qualify the
+hosted 5.19-second result.
+[Combined signed Audit timing](mvw-performance.md#assemble-the-same-bounded-audit-tail-once).
+
+Signed Chromium compared the installed baseline and `3eaf72c`, whose app
+bytes match the benchmark candidate. Both displayed the same 135 rows and
+recorded times across three pages. The signed fixture included a five-chunk
+day and rows split across chunk boundaries. Rare filters, exact isolation
+and expiry links, explicit verification, denied roles, and foreign workspace
+refusals matched. The signed bytes were unchanged after cold restart, with
+no browser writes or outbound calls.
+
+The first full pass found a test false positive, not displayed data. A
+synthetic invoice's digits appeared by chance in an opaque Copilot review
+digest. The test now reproduces that overlap deterministically, checks the
+two expected digest fields separately, and still checks the rest of the
+response for invoice text and the full response for the synthetic secret.
+The old assertion failed as expected and all 20 focused Copilot rejection
+tests passed in each posture with the correction. No application files
+changed, so the signed browser and timing proofs still match the runtime.
+The first default rerun stopped advancing late in the suite without a
+reported assertion failure. Its interrupted result was retained. The
+nearest PostgreSQL test on the stalled worker passed on its own. The
+guarded default retry with a per-test timeout passed without another stall.
+Both full PostgreSQL postures passed 5,792 tests with 63 skips each on
+`65f7def`. Ruff and whitespace checks passed.
+
+The sample preview now runs that application. The restart kept the
+original SQLite rows, settings, eight audit history files, six agents,
+and four pending requests. Both health probes, Audit, and its date filter
+returned 200. An unknown exact Audit entry returned 404 without a detail.
+Each of the four Home links still opened just its matching request, and
+the full queue still showed all four. No sample record was inserted or
+changed for the rollout.
+
+For SS-07, the separate Copilot candidate `d82ea30` also passed its installed
+signed browser checks on SQLite and encrypted PostgreSQL with enforced row
+security. Two historic isolation links survived a cold restart and opened
+the exact native entries. Each lookup sent one GET with no writes or whole-day
+verification. The native check ran only when requested. The saved Audit bytes
+did not change. A viewer was denied, and a signed auditor from a different
+workspace could not open the entries. This candidate is not part of the
+Audit speed release. Integration tests and rollout remain open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
