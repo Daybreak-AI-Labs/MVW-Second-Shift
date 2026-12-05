@@ -479,7 +479,7 @@ def _matches(entry: dict, filters: Filters) -> bool:
     return True
 
 
-def read(filters: Filters, *, want: int, exact_signed: bool = False) -> Result:
+def read(filters: Filters, *, want: int, exact_signed: bool = False, stop_after_lookahead: bool = False) -> Result:
     """The newest ``want`` entries that pass the filters (one more is read to
     know whether there is a next page), within the read bounds."""
     from maverick.audit.reader import tail_events
@@ -520,6 +520,10 @@ def read(filters: Filters, *, want: int, exact_signed: bool = False) -> Result:
                 if isinstance(row.get("hash"), str) and hashes.get(row["hash"]) == 1 and _signed_exact_candidate(row):
                     entry["signed_exact_candidate"] = True
                 found.append(entry)
+                # The whole tail and all collision checks above are already
+                # done. The index does not need descriptions after lookahead.
+                if stop_after_lookahead and len(found) > want:
+                    break
         if len(found) > want:
             break
     return Result(entries=found[:want + 1], has_next=len(found) > want, truncated=truncated, unreadable_days=unreadable)
@@ -529,7 +533,7 @@ def page_of(filters: Filters, *, exact_access: Callable[[], None] | None = None)
     from maverick.audit.signing import trusted_audit_public_keys
 
     want = filters.page * PAGE_SIZE
-    result = read(filters, want=want, exact_signed=exact_access is not None)
+    result = read(filters, want=want, exact_signed=exact_access is not None, stop_after_lookahead=True)
     start = (filters.page - 1) * PAGE_SIZE
     shown = result.entries[start:want]
     candidates = []
