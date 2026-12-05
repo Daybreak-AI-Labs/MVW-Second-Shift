@@ -103,6 +103,10 @@ class ControlPlaneStaleSelection(ControlPlaneError):
     """The authority changed after an operator reviewed a control action."""
 
 
+class _TimeboxClaimLost(ControlPlaneError):
+    """This worker's schedule claim is no longer current."""
+
+
 @dataclass(frozen=True)
 class AgentPrincipal:
     """One row of the roster: a principal and what the runtime knows of it."""
@@ -967,7 +971,7 @@ def _timebox_marker(operation_id: str) -> str:
 
 def _reserve_timebox(
     *, tenant: str, principal: str, request_sha256: str, reason_sha256: str,
-    idempotency_sha256: str, seconds: float, now: float,
+    idempotency_sha256: str, operation_id: str, seconds: float, now: float,
 ) -> tuple[str, dict[str, Any]]:
     """Reserve one idempotent arm operation before touching enforcement."""
 
@@ -985,11 +989,10 @@ def _reserve_timebox(
                 existing["lease_until"] = now + _TIMEBOX_LEASE_SECONDS
                 existing["updated_at"] = now
                 existing["attempts"] = int(existing["attempts"]) + 1
-                return "claimed", dict(existing)
+                return "reclaim", dict(existing)
             return "existing", dict(existing)
         if len(records) >= _MAX_TIMEBOX_RECORDS:
             raise ControlPlaneError("timeboxed containment record capacity reached")
-        operation_id = f"tb-{idempotency_sha256[:24]}"
         record = {
             "idempotency_sha256": idempotency_sha256,
             "request_sha256": request_sha256,
@@ -1033,15 +1036,13 @@ def _finish_timebox(
     now: float,
     generation: str | None = None,
     error_code: str = "",
+    claim: dict[str, Any],
 ) -> dict[str, Any]:
     if status not in _TIMEBOX_STATUSES:
         raise ValueError("invalid timebox status")
 
     def _finish(record: dict[str, Any]) -> None:
-        # A concurrent manual release must not be overwritten by an old timer
-        # worker that had already claimed this record.
-        if record["status"] == "manually_released" and status != "manually_released":
-            return
+        _require_timebox_claim(record, claim)
         record["status"] = status
         record["updated_at"] = now
         record["lease_until"] = 0.0
@@ -1050,6 +1051,13 @@ def _finish_timebox(
             record["generation"] = generation
 
     return _update_timebox(idempotency_sha256, _finish)
+
+
+def _require_timebox_claim(record: dict[str, Any], claim: dict[str, Any]) -> None:
+    # A replacement armer/sweeper or a manual release can finish while an
+    # earlier worker was paused. The saved outcome belongs to the latest claim.
+    if record["status"] != claim["status"] or record["attempts"] != claim["attempts"]:
+        raise _TimeboxClaimLost("The isolation schedule is already being resolved. Check its current state.")
 
 
 def _timebox_result(
@@ -1197,6 +1205,7 @@ def resume(principal: str, *, actor: str = "") -> ControlResult:
 def contain(principal: str, *, reason: str, actor: str = "",
             registry: Any | None = None, edges: dict[str, Any] | None = None,
             expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
+            _revoked_at: float | None = None,
             ) -> ControlResult:
     """Incident response: the security plane's containment, from the console.
 
@@ -1245,7 +1254,7 @@ def contain(principal: str, *, reason: str, actor: str = "",
                 return False
 
         outcome = edr_contain(principal, reason=f"{actor}: {reason}",
-                              registry=registry, edges=edges,
+                              registry=registry, edges=edges, now=_revoked_at,
                               durable_apply=_apply_external_authorities,
                               expected_revocation=expected_revocation)
         result.notes.extend(outcome.notes)
@@ -1267,6 +1276,7 @@ def _audit_timebox_result(
     *,
     actor: str,
     verb: str,
+    require_control_audit: bool = False,
 ) -> TimeboxedContainment:
     """Emit only through the established CONTROL_PLANE_ACTION audit stream."""
 
@@ -1280,9 +1290,60 @@ def _audit_timebox_result(
         timebox_status=timebox.status,
         release_at=timebox.release_at,
     )
-    if not written:
+    timebox.result.audit_written = written is True and (
+        not require_control_audit or timebox.result.audit_written is True
+    )
+    if written is not True:
         timebox.result.notes.append("time-box control audit row was not written")
     return timebox
+
+
+def _timebox_arm_matches(record: dict[str, Any], revocation: Revocation | None, reason: str) -> bool:
+    """Identify a revocation created by this attempt, not by matching prose alone."""
+    return bool(
+        revocation is not None
+        and revocation.protected
+        and re.fullmatch(r"[0-9a-f]{32}", revocation.generation)
+        and revocation.revoked_at == float(record["created_at"])
+        and revocation.reason == reason
+    )
+
+
+def _superseded_timebox(
+    claim: dict[str, Any], *, now: float, verb: str, detail: str,
+) -> tuple[dict[str, Any], ControlResult]:
+    record = _finish_timebox(
+        claim["idempotency_sha256"], status="superseded", now=now,
+        error_code="superseded", claim=claim,
+    )
+    return record, ControlResult(verb, claim["principal"], ok=False, code="superseded", detail=detail)
+
+
+def _recover_timebox_arm(
+    claim: dict[str, Any], observed: Revocation | None, expected_reason: str,
+) -> tuple[dict[str, Any], ControlResult]:
+    """Recover a saved isolation without starting a new one on retry."""
+    if observed is None or not _timebox_arm_matches(claim, observed, expected_reason):
+        # The first worker may have isolated successfully and another operator
+        # then ended it. The old receipt never authorizes isolating again.
+        return _superseded_timebox(
+            claim, now=time.time(), verb="contain",
+            detail="the original isolation could not be confirmed; review the current state",
+        )
+    try:
+        record = _finish_timebox(
+            claim["idempotency_sha256"], status="scheduled", now=time.time(),
+            generation=observed.generation, claim=claim,
+        )
+        return record, ControlResult(
+            "contain", claim["principal"], ok=True, code="recovered",
+            detail="isolation recovered and eligible for release after its saved deadline",
+        )
+    except ControlPlaneError:
+        return claim, ControlResult(
+            "contain", claim["principal"], ok=False, code="dependency_unavailable",
+            detail="containment remains protected; release schedule is unavailable",
+        )
 
 
 def contain_timeboxed(
@@ -1298,8 +1359,8 @@ def contain_timeboxed(
     The schedule is deliberately *not* stored in the revocation registry: a
     revocation remains fail-closed until a timer observes its exact protected
     generation. A crash after the protected revocation lands but before the
-    schedule write is recoverable by the marker in that revocation; a timer can
-    never release a later, unrelated containment.
+    schedule write is recoverable only with the exact published arm proof.
+    Recovering an old claim never starts a new isolation.
 
     This bounded API has no subtree/edge option. A subtree has multiple
     protected generations and must be scheduled as separately reviewed rows,
@@ -1321,18 +1382,36 @@ def contain_timeboxed(
         reason=reason,
         seconds=seconds,
     )
-    marker = _timebox_marker(f"tb-{key_sha256[:24]}")
-    if len(reason) + len(marker) + 1 > _MAX_REASON:
+    operation_id = f"tb-{secrets.token_hex(12)}"
+    if len(reason) + len(_timebox_marker(operation_id)) + 1 > _MAX_REASON:
         raise ValueError("reason is too long for a time-boxed containment marker")
-    now = time.time()
+    from .revocation import shared
+
+    # Keep a retry of this principal from replacing a claim while its original
+    # writer is still applying it. Each schedule-document lock is short-lived
+    # and released before taking the revocations writer. An ancestor's subtree
+    # containment still bypasses this principal lock, so the CAS is necessary.
+    with shared().containment_authority(principal):
+        return _arm_timebox(
+            principal, reason=reason, actor=actor, tenant=tenant, seconds=seconds,
+            key_sha256=key_sha256, request_sha256=request_sha256, reason_sha256=reason_sha256,
+            operation_id=operation_id,
+        )
+
+
+def _arm_timebox(
+    principal: str, *, reason: str, actor: str, tenant: str, seconds: float,
+    key_sha256: str, request_sha256: str, reason_sha256: str, operation_id: str,
+) -> TimeboxedContainment:
     phase, record = _reserve_timebox(
         tenant=tenant,
         principal=principal,
         request_sha256=request_sha256,
         reason_sha256=reason_sha256,
         idempotency_sha256=key_sha256,
+        operation_id=operation_id,
         seconds=seconds,
-        now=now,
+        now=time.time(),
     )
     if phase == "in_progress":
         raise ControlPlaneError(
@@ -1382,43 +1461,21 @@ def contain_timeboxed(
                 _timebox_result(record, result), actor=actor, verb="timebox-contain",
             )
 
-        if (
-            observed is not None
-            and bool(getattr(observed, "protected", False))
-            and marker in str(getattr(observed, "reason", ""))
-        ):
-            try:
-                record = _finish_timebox(
-                    key_sha256,
-                    status="scheduled",
-                    now=time.time(),
-                    generation=str(getattr(observed, "generation", "")),
-                )
-                result = ControlResult(
-                    "contain",
-                    principal,
-                    ok=True,
-                    code="recovered",
-                    detail="protected containment recovered; release is scheduled",
-                )
-            except ControlPlaneError:
-                result = ControlResult(
-                    "contain",
-                    principal,
-                    ok=False,
-                    code="dependency_unavailable",
-                    detail="containment remains protected; release schedule is unavailable",
-                )
+        marked_reason = f"{reason} {_timebox_marker(record['operation_id'])}"
+        expected_reason = f"{actor}: {marked_reason}"
+        if phase == "reclaim":
+            record, result = _recover_timebox_arm(record, observed, expected_reason)
             return _audit_timebox_result(
                 _timebox_result(record, result), actor=actor, verb="timebox-contain",
             )
 
-        if observed is not None and bool(getattr(observed, "protected", False)):
+        if observed is not None and observed.protected:
             record = _finish_timebox(
                 key_sha256,
                 status="failed",
                 now=time.time(),
                 error_code="protected_containment",
+                claim=record,
             )
             result = ControlResult(
                 "contain",
@@ -1431,40 +1488,47 @@ def contain_timeboxed(
                 _timebox_result(record, result), actor=actor, verb="timebox-contain",
             )
 
-        result = contain(
-            principal,
-            reason=f"{reason} {marker}",
-            actor=actor,
-        )
+        try:
+            result = contain(
+                principal, reason=marked_reason, actor=actor, expected_revocation=observed,
+                # The reserved timestamp and exact reason prove ownership even
+                # if the revocation commits but schedule confirmation is lost.
+                _revoked_at=float(record["created_at"]),
+            )
+        except ControlPlaneStaleSelection:
+            record, result = _superseded_timebox(
+                record, now=time.time(), verb="contain",
+                detail="isolation changed while arming; current isolation retained",
+            )
+            return _audit_timebox_result(
+                _timebox_result(record, result), actor=actor, verb="timebox-contain",
+            )
         if not result.ok:
             record = _finish_timebox(
                 key_sha256,
                 status="failed",
                 now=time.time(),
                 error_code="containment_failed",
+                claim=record,
             )
             return _audit_timebox_result(
-                _timebox_result(record, result), actor=actor, verb="timebox-contain",
+                _timebox_result(record, result), actor=actor, verb="timebox-contain", require_control_audit=True,
             )
 
         try:
             from .revocation import shared
 
             landed = shared().revoked().get(principal)
-            if (
-                landed is None
-                or not bool(getattr(landed, "protected", False))
-                or marker not in str(getattr(landed, "reason", ""))
-                or not str(getattr(landed, "generation", ""))
-            ):
+            if landed is None or not _timebox_arm_matches(record, landed, expected_reason):
                 raise ControlPlaneError("time-boxed containment could not be verified")
             record = _finish_timebox(
                 key_sha256,
                 status="scheduled",
                 now=time.time(),
-                generation=str(getattr(landed, "generation", "")),
+                generation=landed.generation,
+                claim=record,
             )
-            result.detail = "contained; durable automatic release is scheduled"
+            result.detail = "isolated and eligible for release after the saved deadline"
         except Exception:
             # The protected containment is intentionally left live. Its durable
             # arming record and marker let the same idempotency key recover a
@@ -1473,7 +1537,7 @@ def contain_timeboxed(
             result.code = "schedule_unavailable"
             result.detail = "containment remains protected; release schedule is unavailable"
         return _audit_timebox_result(
-            _timebox_result(record, result), actor=actor, verb="timebox-contain",
+            _timebox_result(record, result), actor=actor, verb="timebox-contain", require_control_audit=True,
         )
 
 
@@ -1653,17 +1717,77 @@ def _claim_due_timeboxes(*, now: float, limit: int) -> list[dict[str, Any]]:
 
 
 def _retry_timebox_release(
-    idempotency_sha256: str,
-    *, now: float, error_code: str,
+    claim: dict[str, Any], *, now: float, error_code: str,
 ) -> dict[str, Any]:
     def _retry(record: dict[str, Any]) -> None:
-        if record["status"] == "releasing":
-            record["status"] = "scheduled"
-            record["lease_until"] = 0.0
-            record["updated_at"] = now
-            record["error_code"] = error_code
+        _require_timebox_claim(record, claim)
+        record["status"] = "scheduled"
+        record["lease_until"] = 0.0
+        record["updated_at"] = now
+        record["error_code"] = error_code
 
-    return _update_timebox(idempotency_sha256, _retry)
+    return _update_timebox(claim["idempotency_sha256"], _retry)
+
+
+def _timebox_retry_outcome(
+    claim: dict[str, Any], result: ControlResult, *, now: float, error_code: str,
+) -> dict[str, Any]:
+    try:
+        return _retry_timebox_release(claim, now=now, error_code=error_code)
+    except _TimeboxClaimLost:
+        raise
+    except ControlPlaneError:
+        result.notes.append("release schedule retry record is unavailable")
+        return claim
+
+
+def _release_due_timebox(
+    claim: dict[str, Any], *, now: float, actor: str,
+) -> tuple[dict[str, Any], ControlResult, bool]:
+    """Resolve one claim and report whether a native audit was also required."""
+    from .revocation import shared
+
+    principal = claim["principal"]
+    generation = claim["generation"]
+    try:
+        observed = shared().revoked().get(principal)
+    except Exception:
+        result = ControlResult(
+            "timebox-release", principal, ok=False, code="dependency_unavailable",
+            detail="revocation registry is unavailable",
+        )
+        record = _timebox_retry_outcome(claim, result, now=now, error_code="dependency_unavailable")
+        return record, result, False
+
+    if observed is None:
+        record = _finish_timebox(
+            claim["idempotency_sha256"], status="manually_released", now=now, claim=claim,
+        )
+        return record, ControlResult(
+            "timebox-release", principal, ok=True, code="already_released",
+            detail="isolation had already ended; no change was made",
+        ), False
+
+    try:
+        if (not observed.protected or observed.generation != generation
+                or not re.fullmatch(r"[0-9a-f]{32}", generation)):
+            raise ControlPlaneStaleSelection("The scheduled isolation is no longer current.")
+        # The checked generation also reaches the strict writer. An ancestor
+        # may isolate this target without taking its principal lock in between.
+        result = release(principal, actor=actor, expected_generation=generation)
+    except ControlPlaneStaleSelection:
+        record, result = _superseded_timebox(
+            claim, now=now, verb="timebox-release",
+            detail="isolation no longer matched the schedule; no release was applied",
+        )
+        return record, result, False
+
+    result.verb = "timebox-release"
+    if result.ok:
+        record = _finish_timebox(claim["idempotency_sha256"], status="released", now=now, claim=claim)
+    else:
+        record = _timebox_retry_outcome(claim, result, now=now, error_code="release_failed")
+    return record, result, True
 
 
 def sweep_timeboxed_releases(
@@ -1699,99 +1823,19 @@ def sweep_timeboxed_releases(
             "control_plane.tenant_bound": bool(_active_tenant_scope()),
         },
     ):
-        for record in claimed:
-            principal = str(record["principal"])
-            key_sha256 = str(record["idempotency_sha256"])
-            generation = str(record["generation"])
+        for claim in claimed:
             try:
-                from .revocation import shared
-
-                observed = shared().revoked().get(principal)
-            except Exception:
-                result = ControlResult(
-                    "timebox-release",
-                    principal,
-                    ok=False,
-                    code="dependency_unavailable",
-                    detail="revocation registry is unavailable",
-                )
-                try:
-                    record = _retry_timebox_release(
-                        key_sha256,
-                        now=selected_now,
-                        error_code="dependency_unavailable",
-                    )
-                except ControlPlaneError:
-                    result.notes.append("release schedule retry record is unavailable")
-                results.append(
-                    _audit_timebox_result(
-                        _timebox_result(record, result),
-                        actor=actor,
-                        verb="timebox-release",
-                    ).result
-                )
+                record, result, require_control_audit = _release_due_timebox(claim, now=selected_now, actor=actor)
+            except _TimeboxClaimLost:
+                # A reclaimed worker (or a manual release) owns the result.
+                # Never overwrite its outcome or add a duplicate terminal audit.
                 continue
-
-            if observed is None:
-                record = _finish_timebox(
-                    key_sha256,
-                    status="manually_released",
-                    now=selected_now,
-                )
-                result = ControlResult(
-                    "timebox-release",
-                    principal,
-                    ok=True,
-                    code="already_released",
-                    detail="containment was already manually released",
-                )
-            elif (
-                not bool(getattr(observed, "protected", False))
-                or str(getattr(observed, "generation", "")) != generation
-            ):
-                record = _finish_timebox(
-                    key_sha256,
-                    status="superseded",
-                    now=selected_now,
-                    error_code="superseded",
-                )
-                result = ControlResult(
-                    "timebox-release",
-                    principal,
-                    ok=False,
-                    code="superseded",
-                    detail="time-boxed release retained a newer or nonmatching containment",
-                )
-            else:
-                result = release(principal, actor=actor)
-                result.verb = "timebox-release"
-                if result.ok:
-                    record = _finish_timebox(
-                        key_sha256,
-                        status="released",
-                        now=selected_now,
-                    )
-                elif result.code == "concurrent_containment":
-                    record = _finish_timebox(
-                        key_sha256,
-                        status="superseded",
-                        now=selected_now,
-                        error_code="superseded",
-                    )
-                else:
-                    try:
-                        record = _retry_timebox_release(
-                            key_sha256,
-                            now=selected_now,
-                            error_code="release_failed",
-                        )
-                    except ControlPlaneError:
-                        result.notes.append("release schedule retry record is unavailable")
             results.append(
                 _audit_timebox_result(
                     _timebox_result(record, result),
                     actor=actor,
                     verb="timebox-release",
+                    require_control_audit=require_control_audit,
                 ).result
             )
     return results

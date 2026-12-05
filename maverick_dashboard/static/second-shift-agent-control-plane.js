@@ -44,6 +44,13 @@
   var fleetReview = document.getElementById("acp-fleet-review");
   var fleetApply = document.getElementById("acp-fleet-apply");
   var fleetSelectionState = document.getElementById("acp-fleet-selection-state");
+  var timeboxCheck = document.getElementById("acp-timebox-check");
+  var timeboxSweep = document.getElementById("acp-timebox-sweep");
+  var timeboxStatus = document.getElementById("acp-timebox-status");
+  var timeboxTable = document.getElementById("acp-timebox-table");
+  var timeboxRows = document.getElementById("acp-timebox-rows");
+  var timeboxBusy = false;
+  var timeboxCanSweep = false;
   var haltControls = document.getElementById("acp-halt-controls");
   var clearHalt = document.getElementById("acp-clear-halt");
   var outputSummary = document.getElementById("acp-output-summary");
@@ -93,7 +100,7 @@
     dependency_unavailable: "Part of Second Shift needed for this is not available right now. Try again in a minute.",
     not_applied: "The change did not take effect.",
     containment_failed: "The agent could not be fully isolated. Try again.",
-    schedule_unavailable: "The automatic end of isolation could not be scheduled. End the isolation yourself when it is no longer needed.",
+    schedule_unavailable: "A release could not be scheduled. End the isolation manually when it is no longer needed.",
     concurrent_containment: "Someone else changed this agent at the same time. Check the list and try again.",
     already_released: "This agent was already released from isolation.",
     superseded: "A newer isolation replaced this one, so it was left in place.",
@@ -102,6 +109,10 @@
     concurrent_halt: "Someone else changed the emergency stop at the same time. Check its state and try again.",
     idempotent_replay: "This exact change had already been applied.",
     recovered: "An earlier unfinished change was completed."
+  };
+  var TIMEBOX_STATUS_LABELS = {
+    arming: "Preparing schedule", scheduled: "Scheduled", releasing: "Release in progress", released: "Released",
+    manually_released: "Already ended", superseded: "Newer isolation retained", failed: "Schedule failed"
   };
 
   function human(value) {
@@ -628,13 +639,13 @@
     if (secondsRaw) {
       seconds = Number(secondsRaw);
       if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 2678400) {
-        throw fail("Choose how long the isolation should last from the list.");
+        throw fail("Choose when the release becomes eligible from the list.");
       }
     }
     var idempotencyKey = String(form.get("idempotency_key") || "").trim();
     if (seconds !== null) {
       if (verb !== "contain") {
-        throw fail("Automatic ending only applies when you isolate a group. Choose Never, or choose Isolate.");
+        throw fail("Scheduled releases only apply when you isolate a group. Choose No scheduled release, or choose Isolate.");
       }
       if (!/^[A-Za-z0-9._:-]{1,160}$/.test(idempotencyKey)) {
         throw fail("The page is not ready yet. Refresh it and try again.");
@@ -679,9 +690,11 @@
     }
     var action = fleetActionFromForm();
     var count = fleetSelection.principals.length;
+    var timing = action.release_after_seconds === null ? "" : " The releases become eligible after " +
+      duration(action.release_after_seconds) + ". An administrator can then run due releases.";
     if (!(await confirmAction(
       VERB_LABELS[action.verb] + " " + count + (count === 1 ? " agent or person" : " agents and people") +
-        "? If anyone's status changed since you reviewed the group, nothing will be changed.",
+        "? If anyone's status changed since you reviewed the group, nothing will be changed." + timing,
       VERB_LABELS[action.verb] + " group"
     ))) { return null; }
     var body = {
@@ -729,6 +742,131 @@
   function isNonNegativeInteger(value) {
     return typeof value === "number" && Number.isFinite(value) &&
       Number.isInteger(value) && value >= 0;
+  }
+
+  function updateTimeboxButtons() {
+    timeboxCheck.disabled = timeboxBusy;
+    if (timeboxSweep) timeboxSweep.disabled = !canAdmin || timeboxBusy || !timeboxCanSweep;
+  }
+
+  async function readTimeboxList() {
+    timeboxCanSweep = false;
+    try {
+      var payload = await request("/timeboxes", {cache: "no-store"});
+      if (!payload || !Array.isArray(payload.items) || payload.items.length !== payload.count || payload.count > 2000) {
+        throw failServer("The schedule list could not be read.");
+      }
+      var rows = payload.items.map(function (item) {
+        if (!item || typeof item.principal !== "string" || typeof item.release_at !== "number" ||
+            !Number.isFinite(item.release_at) || item.release_at <= 0 ||
+            typeof item.status !== "string" ||
+            !Object.prototype.hasOwnProperty.call(TIMEBOX_STATUS_LABELS, item.status)) {
+          throw failServer("A release schedule could not be read.");
+        }
+        var principal = document.createElement("th");
+        principal.scope = "row";
+        principal.textContent = checkPrincipal(item.principal);
+        var timestamp = document.createElement("time");
+        timestamp.dateTime = new Date(item.release_at * 1000).toISOString();
+        timestamp.textContent = timestamp.dateTime.replace("T", " ").replace(/(?:\.000)?Z$/, "");
+        var eligibleAt = document.createElement("td");
+        eligibleAt.appendChild(timestamp);
+        var row = document.createElement("tr");
+        row.append(principal, cell(TIMEBOX_STATUS_LABELS[item.status]), eligibleAt);
+        return row;
+      });
+      timeboxRows.replaceChildren(...rows);
+      timeboxTable.hidden = rows.length === 0;
+      timeboxCanSweep = payload.items.some(function (item) {
+        return item.status === "scheduled" || item.status === "releasing";
+      });
+      return payload.items;
+    } catch (_) {
+      timeboxRows.replaceChildren();
+      timeboxTable.hidden = true;
+      return null;
+    }
+  }
+
+  async function checkTimeboxSchedules() {
+    if (timeboxBusy) return;
+    timeboxBusy = true;
+    updateTimeboxButtons();
+    timeboxStatus.textContent = "Checking scheduled releases…";
+    try {
+      var items = await readTimeboxList();
+      timeboxStatus.textContent = items === null ? "Second Shift could not read scheduled releases. Check again."
+        : items.length === 0 ? "No scheduled releases found." : "Scheduled releases checked.";
+    } finally {
+      timeboxBusy = false;
+      updateTimeboxButtons();
+    }
+  }
+
+  function timeboxSweepMessage(payload) {
+    if (!payload || !Array.isArray(payload.items) || payload.items.length !== payload.count) {
+      throw failServer("The release outcome could not be confirmed.");
+    }
+    if (payload.count === 0 && payload.summary === undefined) return "No due releases were processed.";
+    var counts = {released: 0, already_ended: 0, superseded: 0};
+    payload.items.forEach(function (item) {
+      if (!item || typeof item.principal !== "string" || item.audit_written !== true ||
+          typeof item.ok !== "boolean" || (!item.ok && item.code !== "superseded")) {
+        throw failServer("The release outcome could not be confirmed.");
+      }
+      checkPrincipal(item.principal);
+      if (item.code === "superseded") counts.superseded += 1;
+      else if (item.code === "already_released") counts.already_ended += 1;
+      else counts.released += 1;
+    });
+    var summary = payload.summary;
+    if (!summary || !Object.keys(counts).every(function (key) { return summary[key] === counts[key]; })) {
+      throw failServer("The release outcome could not be confirmed.");
+    }
+    var outcomes = [];
+    if (summary.released) outcomes.push(summary.released + (summary.released === 1 ? " isolation ended." : " isolations ended."));
+    if (summary.already_ended) outcomes.push(summary.already_ended +
+      (summary.already_ended === 1 ? " isolation had already ended." : " isolations had already ended."));
+    if (summary.superseded) outcomes.push(summary.superseded +
+      (summary.superseded === 1 ? " newer isolation was left in place." : " newer isolations were left in place."));
+    return outcomes.join(" ") || "No due releases were processed.";
+  }
+
+  async function runDueTimeboxes() {
+    if (!canAdmin || timeboxBusy || !timeboxCanSweep) return;
+    timeboxBusy = true;
+    updateTimeboxButtons();
+    try {
+      var confirmed;
+      try {
+        confirmed = await confirmAction("Run due releases in this workspace? Second Shift checks schedules that are due. " +
+          "Each release applies only to its original isolation. A newer isolation stays in place.", "Run due releases");
+      } catch (_) {
+        timeboxStatus.textContent = "The confirmation could not open. No releases were submitted.";
+        return;
+      }
+      if (confirmed !== true) return;
+      timeboxStatus.textContent = "Checking due releases…";
+      var result = "";
+      try {
+        result = timeboxSweepMessage(await request("/timeboxes/sweep", {method: "POST"}));
+      } catch (_) {
+        // A lost receipt can follow a completed release. Re-read without replaying the write.
+      }
+      var refreshed = await Promise.allSettled([readTimeboxList(), refresh()]);
+      if (!result) {
+        timeboxCanSweep = false;
+        timeboxStatus.textContent = "Isolation state may have changed. Check scheduled releases, Agent controls, and Audit trail before running again.";
+        return;
+      }
+      var schedulesRead = refreshed[0].status === "fulfilled" && refreshed[0].value !== null;
+      var rosterRead = refreshed[1].status === "fulfilled" && refreshed[1].value.planeOk;
+      timeboxStatus.textContent = result + (schedulesRead ? "" : " Check scheduled releases again for the current schedule list.") +
+        (rosterRead ? "" : " Reload the agent list for the current isolation state.");
+    } finally {
+      timeboxBusy = false;
+      updateTimeboxButtons();
+    }
   }
 
   function hasMetricContract(value, names) {
@@ -1577,6 +1715,14 @@
         return withBusy(button, function () { return applyFleetAction(ticket); });
       }, true);
     });
+  }
+
+  if (canAudit && timeboxCheck && timeboxStatus && timeboxTable && timeboxRows) {
+    updateTimeboxButtons();
+    timeboxCheck.addEventListener("click", function () { return checkTimeboxSchedules(); });
+    if (canAdmin && timeboxSweep) {
+      timeboxSweep.addEventListener("click", function () { return runGuarded(timeboxSweep, true, runDueTimeboxes, false); });
+    }
   }
 
   document.getElementById("acp-verb-form").addEventListener("submit", function (event) {

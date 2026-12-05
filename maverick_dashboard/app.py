@@ -1578,11 +1578,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     }:
         return JSONResponse({"detail": "Check the access key request fields."}, status_code=422,
                             headers={"Cache-Control": "private, no-store"})
-    isolation_request = path in {
+    private_control_request = path in {
         "/api/v1/agent-control-plane/principals/isolation-review",
         "/api/v1/agent-control-plane/principals/isolation-apply",
+        "/api/v1/agent-control-plane/principals/contain-timeboxed",
+        "/api/v1/agent-control-plane/bulk/actions",
     }
-    if (isolation_request or route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"
+    if (private_control_request or route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"
             or path in {"/webhook/teams", "/api/v1/external-agents",
                   "/api/v1/workspace-copilot/approval/reject",
                   "/api/v1/workspace-copilot/approval/approve",
@@ -1595,7 +1597,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         from .request_validation import fixed_validation_errors
 
         return JSONResponse({"detail": fixed_validation_errors(exc)}, status_code=422,
-                            headers={"Cache-Control": "private, no-store" if isolation_request else "no-store"})
+                            headers={"Cache-Control": "private, no-store" if private_control_request else "no-store"})
     if _wants_html(request):
         return templates.TemplateResponse(
             request,

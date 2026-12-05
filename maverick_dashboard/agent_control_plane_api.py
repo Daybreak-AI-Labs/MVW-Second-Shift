@@ -47,6 +47,7 @@ def reviewed_control_admission():
     # effect fence, but each has its own pool for the holder's dependent writes.
     return _REVIEWED_PG_ADMISSION if using_postgres() else nullcontext()
 
+
 Principal = Annotated[
     str,
     StringConstraints(strict=True, min_length=1, max_length=128,
@@ -447,10 +448,11 @@ def _bulk_result_response(result: acp.BulkControlResult):
 def _timeboxed_result_response(result: acp.TimeboxedContainment):
     payload = result.to_dict()
     inner = result.result
+    if inner.audit_written is not True or inner.code in {"dependency_unavailable", "schedule_unavailable"}:
+        return JSONResponse(status_code=503, content=payload, headers=_PRIVATE)
     if inner.ok:
         return payload
-    status_code = 503 if inner.code == "dependency_unavailable" else 409
-    return JSONResponse(status_code=status_code, content=payload)
+    return JSONResponse(status_code=409, content=payload, headers=_PRIVATE)
 
 
 def _timebox_projection(records: list[dict]) -> list[dict]:
@@ -469,6 +471,76 @@ def _timebox_projection(records: list[dict]) -> list[dict]:
         "error_code",
     )
     return [{field: record[field] for field in visible if field in record} for record in records]
+
+
+def _require_schedule_access(request: Request, permission: str, *, write: bool = False) -> None:
+    from .app import _require_same_origin, require_page_visible
+
+    try:
+        require_permission(request, permission)
+        if write:
+            _require_same_origin(request)
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/agent-control-plane")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+
+
+def _read_schedule_records(request: Request) -> list[dict]:
+    _require_schedule_access(request, "audit")
+    return acp.timeboxed_containments()
+
+
+def _admitted_schedule(request: Request, function, *args, **kwargs):
+    # Permissions and page visibility may change while the worker waits.
+    with reviewed_control_admission(), single_read(fresh=True):
+        _require_schedule_access(request, "admin", write=True)
+        if (reason := kwargs.get("reason")) is not None:
+            reason = reason.strip()
+            if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+                raise HTTPException(422, "Enter an isolation reason without private values or control characters.",
+                                    headers=_PRIVATE)
+            kwargs["reason"] = reason
+        kwargs["actor"] = _actor(request)
+        return function(*args, **kwargs)
+
+
+def _release_check_uncertain(code: str) -> dict:
+    return {"code": code, "applied": "unknown", "message": (
+        "An isolation may have changed. Check scheduled releases and the Audit trail before running another check."
+    )}
+
+
+def _release_check_response(results: list[acp.ControlResult]) -> JSONResponse:
+    summary = {"released": 0, "already_ended": 0, "superseded": 0}
+    items = []
+    needs_review = False
+    for result in results:
+        if result.audit_written is not True or (not result.ok and result.code != "superseded"):
+            needs_review = True
+            message = "The scheduled release could not be confirmed."
+        elif result.code == "superseded":
+            summary["superseded"] += 1
+            message = "The original isolation changed. Its replacement was left in place."
+        elif result.code == "already_released":
+            summary["already_ended"] += 1
+            message = "The original isolation had already ended."
+        else:
+            summary["released"] += 1
+            message = "The scheduled isolation ended."
+        # Keep the receipt shape, but never expose lower-level audit or storage details.
+        items.append({"verb": result.verb, "principal": result.principal, "ok": result.ok,
+                      "code": result.code, "audit_written": result.audit_written, "detail": message, "notes": []})
+    payload = {"items": items, "count": len(items)}
+    if needs_review:
+        payload["detail"] = _release_check_uncertain("timebox_release_needs_review")
+        return JSONResponse(status_code=503, content=payload, headers=_PRIVATE)
+    if items:
+        payload["summary"] = summary
+    return JSONResponse(content=payload, headers=_PRIVATE)
 
 
 def _reviewed_external_control(
@@ -705,15 +777,19 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def bulk_actions(request: Request, body: BulkActionIn):
         """Apply one verb only to an exact, still-current reviewed selection."""
 
-        if body.verb in {"contain", "release"}:
+        scheduled = body.release_after_seconds is not None
+        if scheduled:
+            await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
+        elif body.verb in {"contain", "release"}:
             require_permission(request, "admin")
         else:
             require_permission(request, "respond")
         selection = body.selection.to_core()
+        handler = (_admitted_schedule, request, acp.bulk_action) if scheduled else (acp.bulk_action,)
         result = await _bulk_mutation_call(
             f"bulk-{body.verb}",
             selection,
-            acp.bulk_action,
+            *handler,
             selection,
             verb=body.verb,
             actor=_actor(request),
@@ -721,12 +797,19 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
             release_after_seconds=body.release_after_seconds,
             idempotency_key=body.idempotency_key,
         )
+        if scheduled and any(item.audit_written is not True or item.code == "schedule_unavailable"
+                             for item in result.results):
+            return JSONResponse(status_code=503, content=result.to_dict(), headers=_PRIVATE)
         return _bulk_result_response(result)
 
     @router.get("/timeboxes")
-    async def timeboxes(request: Request):
-        require_permission(request, "audit")
-        records = await _call(acp.timeboxed_containments)
+    async def timeboxes(request: Request, response: Response):
+        response.headers.update(_PRIVATE)
+        try:
+            records = await _call(_read_schedule_records, request)
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
         items = _timebox_projection(records)
         return {"items": items, "count": len(items)}
 
@@ -734,28 +817,21 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def sweep_timeboxes(request: Request):
         """Run due releases using server time; this cannot advance a clock."""
 
-        require_permission(request, "admin")
+        await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
         try:
             results = await _call(
+                _admitted_schedule,
+                request,
                 acp.sweep_timeboxed_releases,
-                actor=_actor(request),
             )
-        except AuditRefused as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "code": "timebox_release_audit_refused",
-                    "message": (
-                        "a due containment release may have changed state, but its "
-                        "required audit was refused; reconcile from the ledger"
-                    ),
-                    "applied": "unknown",
-                },
-            ) from exc
-        payload = {"items": [result.to_dict() for result in results], "count": len(results)}
-        if any(not result.ok for result in results):
-            return JSONResponse(status_code=503, content=payload)
-        return payload
+        except AuditRefused:
+            raise HTTPException(503, _release_check_uncertain("timebox_release_audit_refused"), headers=_PRIVATE) from None
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                raise HTTPException(503, _release_check_uncertain("timebox_release_needs_review"), headers=_PRIVATE) from None
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
+        return _release_check_response(results)
 
     # Opaque-principal transport.  Identity-provider subjects can contain
     # slashes, pipes, spaces and Unicode, so new clients keep them out of URL
@@ -842,17 +918,19 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return _result_response(result)
 
     @router.post("/principals/contain-timeboxed")
-    async def opaque_contain_timeboxed(request: Request, body: TimeboxedContainIn):
-        require_permission(request, "admin")
+    async def opaque_contain_timeboxed(request: Request, response: Response, body: TimeboxedContainIn):
+        await run_in_threadpool(_require_schedule_access, request, "admin", write=True)
+        response.headers.update(_PRIVATE)
         result = await _mutation_call(
             "timeboxed-contain",
             body.principal,
+            _admitted_schedule,
+            request,
             acp.contain_timeboxed,
             body.principal,
             reason=body.reason,
             release_after_seconds=body.release_after_seconds,
             idempotency_key=body.idempotency_key,
-            actor=_actor(request),
         )
         return _timeboxed_result_response(result)
 
