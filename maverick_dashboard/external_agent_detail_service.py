@@ -15,16 +15,43 @@ _STATUS = {"executed": ("Request completed", "active"), "failed": ("Request fail
     "indeterminate": ("Result unknown — check connected service", "failure"),
     "accepted": ("Accepted; completion unconfirmed", "idle")}
 _ACTIONS = {"get": "Read", "post": "Create", "put": "Replace", "patch": "Update", "delete": "Delete"}
+_LIVE_RUN_LIMIT = 10
+_MAX_TIMESTAMP = 253402300799  # Last supported UTC second in year 9999.
 
 
 def _human(value):
     return re.sub(r"[_:.-]+", " ", str(value or "Unavailable")).strip().capitalize()
 
 
+def _readable_timestamp(value: object) -> bool:
+    return type(value) in (int, float) and 0 < value <= _MAX_TIMESTAMP
+
+
+def _live_run_readback(runs: object) -> list[dict]:
+    """Keep the bounded status separate from completed episodes and spend."""
+    if not isinstance(runs, list) or len(runs) > _LIVE_RUN_LIMIT:
+        raise ValueError("Saved live-run status is unreadable.")
+    rows = []
+    seen: set[int] = set()
+    for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError("Saved live-run status is unreadable.")
+        goal, state = run.get("goal_id"), run.get("state")
+        heartbeat, expired = run.get("heartbeat_at"), run.get("expired_at")
+        if (type(goal) is not int or goal <= 0 or goal in seen or state not in ("live", "expired")
+                or not _readable_timestamp(heartbeat) or (state == "live" and expired is not None)
+                or (state == "expired" and (not _readable_timestamp(expired) or expired < heartbeat))):
+            raise ValueError("Saved live-run status is unreadable.")
+        seen.add(goal)
+        rows.append({"goal_id": goal, "state": state, "heartbeat_at": heartbeat, "expired_at": expired})
+    return rows
+
+
 def detail_for(request: Request, agent_id: str):
     require_page_permission(request, "/external-agents")
     try:
         detail = external_agents.agent_detail(agent_id)
+        detail["live_runs"] = _live_run_readback(detail.get("live_runs", []))
     except external_agents.ExternalAgentsDependencyError as exc:
         raise HTTPException(503, "Saved agent status is unavailable. Reload before deciding what to do next.") from exc
     except external_agents.ExternalAgentsError as exc:

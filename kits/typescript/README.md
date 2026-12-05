@@ -30,7 +30,8 @@ await client.finishRun(run.goalId, { outcome: allowed ? "success" : "failure",
   while waiting for a decision or doing a long step. A `false` heartbeat
   means stop and cancel running work where possible. Check again after
   approval and before the action. The client leaves scheduling and
-  cancellation of the agent's own work to the caller.
+  cancellation of the agent's own work to the caller. A run that missed its
+  idle deadline cannot be restarted by sending a late heartbeat or finish.
 - For a completed run use `reportRun({ title, ...result })`. Put one tool name
   per call in `tools`, including repeats. For a completed-run retry after an
   uncertain response, reuse the same `idempotency_key` and payload. After a

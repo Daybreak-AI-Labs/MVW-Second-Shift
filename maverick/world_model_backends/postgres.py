@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import secrets
 import threading
@@ -46,6 +47,7 @@ from ..event_admission import (
 from ..goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
 from ..goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
 from ..learning_store_pg_schema import LEARNING_TENANT_MIGRATION
+from ..live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 from ..metadata_history import POSTGRES_INDEXES as _HISTORY_INDEXES
 from ..personal_alert_revisions import POSTGRES_MIGRATION as _PERSONAL_ALERT_MIGRATION
 from ..safety.dual_control import distinct_people, person_key
@@ -1194,6 +1196,22 @@ def _mutation_tenant_scope(column: str = "tenant_id") -> tuple[str, list]:
     return f"{column} = %s", [tenant]
 
 
+_VALID_EXTERNAL_HEARTBEAT = "g.heartbeat_at>0 AND g.heartbeat_at<'Infinity'::double precision"
+
+
+def _live_external_goal_filter() -> tuple[str, tuple]:
+    """Exact active agent run predicate; the caller aliases its goal as ``g``."""
+    scope, params = _mutation_tenant_scope("g.tenant_id")
+    return (
+        f"g.status='active' AND {scope} AND {_VALID_EXTERNAL_HEARTBEAT} "
+        "AND EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=g.id AND o.kind=%s "
+        "AND o.ref<>'' AND g.owner='agent:' || o.ref) "
+        "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=%s) "
+        "AND NOT EXISTS (SELECT 1 FROM goal_events e WHERE e.goal_id=g.id AND e.kind=%s)",
+        (*params, LIVE_RUN_ORIGIN_KIND, LIVE_FINISH_RECEIPT_KIND, LIVE_RUN_EXPIRY_KIND),
+    )
+
+
 @dataclass
 class PGGoal:
     """Mirror of maverick.world_model.Goal — same fields for drop-in compat."""
@@ -2018,22 +2036,117 @@ class PostgresWorldModel:
     def _create_live_external_goal(self, title: str, description: str, *,
                                    agent_id: str, domain: str) -> int:
         """Insert a new live run for an agent already authorized by the gateway."""
-        now = time.time()
         with self._tx() as cur:
+            now = time.time()
             cur.execute(
                 "INSERT INTO goals(title, description, status, created_at, updated_at, "
-                "owner, domain, tenant_id, connection_selection) "
-                "VALUES(%s, %s, 'active', %s, %s, %s, %s, %s, %s) RETURNING id",
+                "owner, domain, tenant_id, connection_selection, heartbeat_at) "
+                "VALUES(%s, %s, 'active', %s, %s, %s, %s, %s, %s, %s) RETURNING id",
                 (_seal(title, "goals.title"), _seal(description, "goals.description"),
                  now, now, f"agent:{agent_id}", domain, _active_tenant(),
-                 _seal("", "goals.connection_selection")),
+                 _seal("", "goals.connection_selection"), now),
             )
-            return int(cur.fetchone()[0])
+            goal_id = int(cur.fetchone()[0])
+            # The child RLS policy must see the new parent. In the same
+            # writable CTE its policy read would still use the old snapshot.
+            cur.execute(
+                "INSERT INTO goal_origins(goal_id, kind, ref, created_at) "
+                "VALUES(%s, %s, %s, %s) RETURNING goal_id",
+                (goal_id, LIVE_RUN_ORIGIN_KIND, agent_id, now),
+            )
+            if cur.fetchone() is None:
+                raise RuntimeError("The live run origin was not saved.")
+            return goal_id
+
+    @staticmethod
+    def _expire_locked_live_external_goals(cur, goal_ids: list[int], *, now: float, window: float) -> int:
+        """Commit the expiry and its event together while the caller holds goal locks."""
+        live, params = _live_external_goal_filter()
+        cur.execute(
+            "WITH expired AS ("
+            " UPDATE goals g SET status='blocked', result=%s, completed_at=NULL, "
+            " updated_at=GREATEST(g.updated_at + 0.000001, %s) "
+            f" WHERE g.id=ANY(%s::int[]) AND g.heartbeat_at<=%s AND {live} RETURNING g.id"
+            "), expiry_events AS ("
+            " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
+            " SELECT id, 'external_agents', %s, %s, %s FROM expired RETURNING goal_id"
+            "), invalidated_signoffs AS ("
+            " DELETE FROM signoffs USING expired WHERE signoffs.goal_id=expired.id"
+            ") SELECT (SELECT count(*) FROM expired), (SELECT count(*) FROM expiry_events)",
+            (_seal(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_ids, now - window, *params,
+             LIVE_RUN_EXPIRY_KIND, _seal(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now),
+        )
+        expired, events = cur.fetchone()
+        if expired != events:
+            raise RuntimeError("The live run expiry was not saved.")
+        return int(expired)
+
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float) -> str:
+        """Refresh a truly live exact run, or record an overdue stop."""
+        live, params = _live_external_goal_filter()
+        owned_live = f"g.id=%s AND g.owner=%s AND {live}"
+        bound = (goal_id, f"agent:{agent_id}", *params)
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(f"SELECT g.heartbeat_at FROM goals g WHERE {owned_live} FOR UPDATE", bound)
+            row = cur.fetchone()
+            if row is None or not valid_heartbeat(row[0]):
+                return "inactive"
+            now = time.time()
+            if window > 0 and row[0] <= now - window:
+                stopped = self._expire_locked_live_external_goals(cur, [goal_id], now=now, window=window)
+                return "expired" if stopped else "inactive"
+            # Recheck terminal markers on the fresh UPDATE snapshot. A wait
+            # for an earlier writer can make the original snapshot stale.
+            cur.execute(
+                "UPDATE goals g SET heartbeat_at=GREATEST(g.heartbeat_at, %s) "
+                f"WHERE {owned_live} RETURNING g.id",
+                (now, *bound),
+            )
+            return "live" if cur.fetchone() is not None else "inactive"
+
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50) -> int:
+        """Expire a bounded batch, skipping goals other workers are touching."""
+        bound_limit = max(0, min(int(limit), 50))
+        if not 0 < window < math.inf or not bound_limit:
+            return 0
+        live, params = _live_external_goal_filter()
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                f"SELECT g.id FROM goals g WHERE g.heartbeat_at<=%s AND {live} "
+                "ORDER BY g.heartbeat_at, g.id LIMIT %s FOR UPDATE OF g SKIP LOCKED",
+                (time.time() - window, *params, bound_limit),
+            )
+            goal_ids = [row[0] for row in cur.fetchall()]
+            if not goal_ids:
+                return 0
+            # Recheck still-current rows and the clock after the lock; a
+            # backward clock adjustment does not prematurely stop a run.
+            return self._expire_locked_live_external_goals(cur, goal_ids, now=time.time(), window=window)
+
+    def _list_live_external_goals(self, agent_id: str) -> list:
+        """Report only the latest live or explicitly expired runs for this agent."""
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "SELECT g.id, g.heartbeat_at, expiry.expired_at FROM goal_origins o "
+                "JOIN goals g ON g.id=o.goal_id "
+                "LEFT JOIN LATERAL (SELECT max(e.ts) AS expired_at FROM goal_events e "
+                "WHERE e.goal_id=g.id AND e.kind=%s) expiry ON true "
+                f"WHERE o.kind=%s AND o.ref=%s AND g.owner=%s AND {scope} AND {_VALID_EXTERNAL_HEARTBEAT} "
+                "AND ((g.status='active' AND expiry.expired_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=%s)) "
+                "OR (g.status='blocked' AND expiry.expired_at IS NOT NULL)) "
+                "ORDER BY g.id DESC LIMIT 10",
+                (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}", *params,
+                 LIVE_FINISH_RECEIPT_KIND),
+            )
+            return cur.fetchall()
 
     def _finish_live_external_goal(
         self, goal_id: int, *, agent_id: str, summary: str, outcome: str, steps: list[str],
         cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
         request_hash: str, operation_id: str = LIVE_FINISH_RECEIPT_OPERATION, receipt: str = "null",
+        heartbeat_window: float = 0.0,
     ) -> bool:
         """Finish an owned live run and reserve its receipt in one transaction."""
         if outcome not in {"success", "failure"}:
@@ -2043,34 +2156,33 @@ class PostgresWorldModel:
 
         owner = f"agent:{agent_id}"
         status = "done" if outcome == "success" else "blocked"
-        scope, params = _mutation_tenant_scope()
         # Even a deliberate reopen does not make a receipted agent run new.
         # Check again in the UPDATE's fresh snapshot after taking the goal lock.
-        owned_live = (
-            f"id=%s AND owner=%s AND status IN ('active', 'pending') AND {scope} "
-            "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts prior "
-            "WHERE prior.goal_id=goals.id AND prior.kind=%s)"
-        )
-        bound = (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND)
+        live, params = _live_external_goal_filter()
+        owned_live = f"g.id=%s AND g.owner=%s AND {live}"
+        bound = (goal_id, owner, *params)
         with self._tx() as cur:
             cur.execute(
-                "SELECT CASE WHEN %s THEN title END, tenant_id IS NULL FROM goals "
+                "SELECT CASE WHEN %s THEN g.title END, g.tenant_id IS NULL, g.heartbeat_at FROM goals g "
                 f"WHERE {owned_live} FOR UPDATE",
                 (not summary, *bound),
             )
             row = cur.fetchone()
-            if row is None:
+            if row is None or not valid_heartbeat(row[2]):
+                return False
+            now = time.time()
+            if heartbeat_window > 0 and row[2] <= now - heartbeat_window:
+                self._expire_locked_live_external_goals(cur, [goal_id], now=now, window=heartbeat_window)
                 return False
             result = summary or _unseal(row[0], "goals.title", legacy_row=bool(row[1]))
             if not summary and (result is None or result == _UNSEALED_WITHHELD):
                 raise EncryptionUnavailable("The saved run title could not be read.")
 
-            now = time.time()
             # Every write depends on the same locked, exact parent. Child
             # rows get their tenant stamp from it, not from the caller.
             cur.execute(
                 "WITH finished AS ("
-                " UPDATE goals SET completed_at=CASE WHEN %s='done' "
+                " UPDATE goals g SET completed_at=CASE WHEN %s='done' "
                 " THEN GREATEST(updated_at + 0.000001, %s) END, status=%s, result=%s, "
                 " updated_at=GREATEST(updated_at + 0.000001, %s) "
                 f" WHERE {owned_live} RETURNING id, updated_at"

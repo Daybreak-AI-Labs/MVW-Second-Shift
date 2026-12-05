@@ -44,7 +44,9 @@ from .file_lock import (
     ensure_private_file,
     prepare_private_directory,
 )
+from .goal_mutations import LIVE_FINISH_RECEIPT_KIND
 from .goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
+from .live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 from .metadata_history import SQLITE_INDEXES as _HISTORY_INDEXES
 from .paths import bind_tenant_namespace, current_tenant_id, data_dir
 from .personal_alert_revisions import SQLITE_MIGRATION as _PERSONAL_ALERT_MIGRATION
@@ -72,6 +74,12 @@ WAL_SWITCH_RETRY_SECONDS = 5.0
 
 # Valid PRAGMA synchronous levels (we don't expose OFF — corruption risk).
 _SYNC_MODES = {"NORMAL", "FULL", "EXTRA"}
+
+_UNFINISHED_EXTERNAL_RUN = (
+    "g.status='active' AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r "
+    "WHERE r.goal_id=g.id AND r.kind=?) AND NOT EXISTS (SELECT 1 FROM goal_events e "
+    "WHERE e.goal_id=g.id AND e.kind=?)"
+)
 
 
 def _synchronous_mode() -> str:
@@ -1875,45 +1883,124 @@ class WorldModel:
     def _create_live_external_goal(self, title: str, description: str, *,
                                    agent_id: str, domain: str) -> int:
         """Insert a new live run for an agent already authorized by the gateway."""
-        now = time.time()
         with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
             cur = conn.execute(
                 "INSERT INTO goals(title, description, status, created_at, updated_at, "
-                "owner, domain, connection_selection) VALUES(?, ?, 'active', ?, ?, ?, ?, ?)",
+                "heartbeat_at, owner, domain, connection_selection) VALUES(?, ?, 'active', ?, ?, ?, ?, ?, ?)",
                 (_enc_field(title, "goals.title"), _enc_field(description, "goals.description"),
-                 now, now, f"agent:{agent_id}", domain,
+                 now, now, now, f"agent:{agent_id}", domain,
                  _enc_field("", "goals.connection_selection")),
             )
-            return int(cur.lastrowid)
+            goal_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO goal_origins(goal_id, kind, ref, created_at) VALUES(?, ?, ?, ?)",
+                (goal_id, LIVE_RUN_ORIGIN_KIND, agent_id, now),
+            )
+            return goal_id
+
+    @staticmethod
+    def _locked_live_external_goal(conn: sqlite3.Connection, goal_id: int, agent_id: str,
+                                   *, with_title: bool = False):
+        # Hold the writer reservation before reading ownership or freshness.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        fields = "g.heartbeat_at, g.title" if with_title else "g.heartbeat_at"
+        return conn.execute(
+            f"SELECT {fields} FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
+            "WHERE g.id=? AND g.owner=? AND o.kind=? AND o.ref=? AND " + _UNFINISHED_EXTERNAL_RUN,
+            (goal_id, f"agent:{agent_id}", LIVE_RUN_ORIGIN_KIND, agent_id,
+             LIVE_FINISH_RECEIPT_KIND, LIVE_RUN_EXPIRY_KIND),
+        ).fetchone()
+
+    def _mark_live_external_expired(self, conn: sqlite3.Connection, goal_id: int, now: float) -> None:
+        """Commit the status and durable event together, without metering a run."""
+        changed = conn.execute(
+            "UPDATE goals SET status='blocked', completed_at=NULL, result=?, "
+            "updated_at=MAX(updated_at + 0.000001, ?) WHERE id=? AND status='active'",
+            (_enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_id),
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("The live run expiry could not be saved.")
+        conn.execute("DELETE FROM signoffs WHERE goal_id=?", (goal_id,))
+        conn.execute(
+            "INSERT INTO goal_events(goal_id, agent, kind, content, ts) VALUES(?, ?, ?, ?, ?)",
+            (goal_id, "external_agents", LIVE_RUN_EXPIRY_KIND,
+             _enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now),
+        )
+        self._goal_changed(goal_id)
+
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float) -> str:
+        with self._writing() as conn:
+            row = self._locked_live_external_goal(conn, goal_id, agent_id)
+            if row is None or not valid_heartbeat(row[0]):
+                return "inactive"
+            now = time.time()
+            if window > 0 and row[0] <= now - window:
+                self._mark_live_external_expired(conn, goal_id, now)
+                return "expired"
+            conn.execute("UPDATE goals SET heartbeat_at=MAX(heartbeat_at, ?) WHERE id=?", (now, goal_id))
+            return "live"
+
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50) -> int:
+        """Stop at most one batch of overdue marked runs in this workspace."""
+        bound_limit = max(0, min(int(limit), 50))
+        if not 0 < window < float("inf") or not bound_limit:
+            return 0
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            rows = conn.execute(
+                "SELECT g.id FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
+                "WHERE o.kind=? AND 'agent:' || o.ref=g.owner AND g.heartbeat_at>0 "
+                "AND g.heartbeat_at<=? AND " + _UNFINISHED_EXTERNAL_RUN +
+                " ORDER BY g.heartbeat_at, g.id LIMIT ?",
+                (LIVE_RUN_ORIGIN_KIND, now - window, LIVE_FINISH_RECEIPT_KIND,
+                 LIVE_RUN_EXPIRY_KIND, bound_limit),
+            ).fetchall()
+            for (goal_id,) in rows:
+                self._mark_live_external_expired(conn, goal_id, now)
+            return len(rows)
+
+    def _list_live_external_goals(self, agent_id: str) -> list:
+        """Read the latest live or idle-stopped records for the exact agent."""
+        return self._read_all(
+            "SELECT g.id, g.heartbeat_at, MAX(e.ts) AS expired_at FROM goals g "
+            "JOIN goal_origins o ON o.goal_id=g.id "
+            "LEFT JOIN goal_events e ON e.goal_id=g.id AND e.kind=? "
+            "WHERE o.kind=? AND o.ref=? AND g.owner=? AND g.status IN ('active', 'blocked') "
+            "AND g.heartbeat_at>0 AND g.heartbeat_at<? "
+            "GROUP BY g.id HAVING (g.status='active' AND MAX(e.ts) IS NULL AND NOT EXISTS "
+            "(SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=?)) "
+            "OR (g.status='blocked' AND MAX(e.ts) IS NOT NULL) ORDER BY g.id DESC LIMIT 10",
+            (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}",
+             float("inf"), LIVE_FINISH_RECEIPT_KIND),
+        )
 
     def _finish_live_external_goal(
         self, goal_id: int, *, agent_id: str, summary: str, outcome: str,
         steps: list[str], cost_dollars: float, input_tokens: int,
         output_tokens: int, tool_calls: int, request_hash: str,
-        operation_id: str = "v1", receipt: str = "null",
+        operation_id: str = "v1", receipt: str = "null", heartbeat_window: float = 0.0,
     ) -> bool:
         """Commit the terminal run with a pending finish receipt."""
-        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND
-
         if outcome not in {"success", "failure"}:
             raise ValueError("invalid live run outcome")
         owner = f"agent:{agent_id}"
         with self._writing() as conn:
-            # Reserve the database writer before the ownership and live-state
-            # read. The per-instance lock alone cannot serialize other workers.
-            if not conn.in_transaction:
-                conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT g.title FROM goals g WHERE g.id=? AND g.owner=? AND g.status IN ('active', 'pending') "
-                "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r "
-                "WHERE r.goal_id=g.id AND r.kind=?)",
-                (goal_id, owner, LIVE_FINISH_RECEIPT_KIND),
-            ).fetchone()
-            if row is None:
+            row = self._locked_live_external_goal(conn, goal_id, agent_id, with_title=not summary)
+            if row is None or not valid_heartbeat(row[0]):
+                return False
+            now = time.time()
+            if heartbeat_window > 0 and row[0] <= now - heartbeat_window:
+                self._mark_live_external_expired(conn, goal_id, now)
                 return False
             result = summary
             if not result:
-                title = _dec_field(row[0], context="goals.title")
+                title = _dec_field(row[1], context="goals.title")
                 if title is None or title == _UNSEALED_WITHHELD:
                     from .crypto_at_rest import EncryptionUnavailable
 

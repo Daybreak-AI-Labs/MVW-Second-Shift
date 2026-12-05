@@ -29,7 +29,8 @@ await client.FinishRunAsync(run.GoalId, new RunResult(allowed ? "success" : "fai
   while waiting for a decision or doing a long step. A `false` heartbeat
   means stop and cancel running work where possible. Check again after
   approval and before the action. The client leaves scheduling and
-  cancellation of the agent's own work to the caller.
+  cancellation of the agent's own work to the caller. A run that missed its
+  idle deadline cannot be restarted by sending a late heartbeat or finish.
 - For a completed run use `ReportRunAsync(new RunStart(title), result)`.
   Put one tool name per call in `Tools`, including repeats. For a completed-run
   retry after an uncertain response, reuse the same `IdempotencyKey` and

@@ -119,6 +119,31 @@ The client kits wrap the same screening and run APIs for custom agents.
 Foundry setup still needs verification in a real project.
 [TypeScript kit](../kits/typescript/README.md) · [.NET kit](../kits/dotnet/README.md)
 
+#### Live runs and check-ins
+
+When an agent opens a live run, keep sending heartbeats at the interval in
+the reply, even while waiting for a decision or doing a long step. If a
+heartbeat says to stop, cancel running work where possible. The agent's
+runtime handles cancellation. Second Shift does not cancel work on another
+platform. Screening is still required before each action.
+
+The default idle window is 60 seconds. Set `SECOND_SHIFT_ORPHAN_RECLAIM_SECONDS`
+or `[world_model] orphan_reclaim_seconds` to choose a different window.
+Zero turns off idle expiry, not containment or other stop decisions. Leave
+room for network delays and the per-agent limit of 240 check-ins per minute
+across all of its live runs. An unreadable window never authorizes a check-in.
+
+When a run misses its deadline, the next check-in or first finish is refused.
+The dashboard also saves overdue stops even if the agent never calls again.
+In **Outside agents**, open the exact agent and look under **Live run status**.
+Expired runs are not counted as completed tasks or charged as completed
+runs. A previously recorded finish can still return its original result.
+
+Finish in-flight runs before upgrading from a version that did not mark
+live runs. An older run without a saved live-run mark is not assumed to
+be live and is not changed by the idle timer. Check its Operating Record
+before reporting work separately.
+
 ### Microsoft Copilot Studio
 
 If an administrator has turned on the Copilot Studio gate for the agent's

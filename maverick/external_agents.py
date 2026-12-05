@@ -1717,9 +1717,8 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
 
     The goal lands ``active`` under ``agent:<id>`` so Oversight sees the work
     while it is happening, and the kill switch can bite mid-flight: the agent
-    must heartbeat well within the orphan-reclaim window (default 60s, see
-    ``MAVERICK_ORPHAN_RECLAIM_SECONDS``) or the run is reclaimed to blocked
-    with a restart marker. Schema: ``{title, summary?, department?}``."""
+    must check in within the idle window (default 60s) or the run is blocked.
+    Schema: ``{title, summary?, department?}``."""
     if not enabled():
         raise ExternalAgentsError("external agents plane is disabled")
     if _emergency_stop_on(halt_world_factory):
@@ -1741,7 +1740,12 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
     summary = _clean_text(run.get("summary"), shield=shield)
     if title is None or summary is None or not (title or "").strip():
         raise ExternalAgentsError("run title rejected by the ingest screen")
+    from .live_run_expiry import live_run_window_seconds
     from .world_model import open_world
+
+    window = live_run_window_seconds()
+    if window is None:
+        raise ExternalAgentsDependencyError("The live run check-in setting could not be read.")
     w = (world_factory or open_world)()
     # This is a new record for the outside agent, not a claim on a pending
     # goal or event binding. Publish it as live at commit.
@@ -1758,15 +1762,9 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
             agent_drift.observe_declared(agent_id, declared)
         except Exception:
             log.debug("external_agents: drift observation failed", exc_info=True)
-    from .world_model import reclaim_window_seconds
-    window = reclaim_window_seconds()
-    # The reclaim window is a deadline, not a heartbeat cadence. Returning
-    # that same duration would race a normal network delay against the
-    # recurring sweep. Leave several beat opportunities inside the window.
-    heartbeat_seconds = (
-        1.0 if not math.isfinite(window) or window < 4.0
-        else min(15.0, window / 4.0)
-    )
+    # A short idle window still has margin for a beat. Zero only disables
+    # expiry, not the need to check whether the agent can continue.
+    heartbeat_seconds = 1.0 if window == 0 else min(15.0, max(window / 4.0, min(1.0, window / 2.0)))
     return {"goal_id": gid,
             "heartbeat_seconds": heartbeat_seconds}
 
@@ -1791,10 +1789,18 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
     if meta is None or meta.get("contained"):
         return {"continue": False,
                 "reason": "agent is contained or unenrolled"}
+    from .live_run_expiry import LIVE_RUN_EXPIRY_MESSAGE, live_run_window_seconds
     from .world_model import open_world
-    alive = (world_factory or open_world)().touch_goal(int(goal_id),
-                                                       expected_owner=f"agent:{agent_id}")
-    if not alive:
+
+    window = live_run_window_seconds()
+    if window is None:
+        return {"continue": False, "reason": "The live run check-in setting could not be read."}
+    state = (world_factory or open_world)()._heartbeat_live_external_goal(
+        int(goal_id), agent_id=agent_id, window=window,
+    )
+    if state == "expired":
+        return {"continue": False, "reason": LIVE_RUN_EXPIRY_MESSAGE}
+    if state != "live":
         return {"continue": False,
                 "reason": "run is not live under this agent (finished, "
                           "reclaimed, or not yours)"}
@@ -1860,6 +1866,7 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     from .agent_trust import decide_inbound, lookup, record_denied
     from .goal_mutations import LIVE_FINISH_RECOVERY_OPERATION
     from .live_finish_delivery import deliver_live_finish, prepare_live_finish_receipt
+    from .live_run_expiry import live_run_window_seconds
 
     decision = decide_inbound(agent_id, enforced=True)
     if not decision.allowed:
@@ -1895,8 +1902,11 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
             return confirmed
         raise ExternalAgentsError(not_live)
 
-    if goal.status not in ("active", "pending"):
+    if goal.status != "active":
         return resume()
+    window = live_run_window_seconds()
+    if window is None:
+        raise ExternalLiveFinishPending
     if contained:
         summary, outcome, steps = _CONTAINED_CLOSE, "failure", []
     else:
@@ -1912,7 +1922,7 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     )
     committed = w._finish_live_external_goal(
         goal_id, agent_id=agent_id, summary=summary, outcome=outcome, steps=steps, request_hash=request_hash,
-        operation_id=LIVE_FINISH_RECOVERY_OPERATION, receipt=prepared,
+        operation_id=LIVE_FINISH_RECOVERY_OPERATION, receipt=prepared, heartbeat_window=window,
         cost_dollars=cost,
         input_tokens=max(0, int(run.get("input_tokens") or 0)),
         output_tokens=max(0, int(run.get("output_tokens") or 0)),
@@ -4225,9 +4235,13 @@ def agent_detail(agent_id: str) -> dict:
     row = rows[0]
     row.update(_execution_history(agent_id))
     principal = f"agent:{agent_id}"
+    from .world_model import open_world
+
     try:
-        from .world_model import open_world
         w = open_world()
+    except Exception as exc:
+        raise ExternalAgentsDependencyError("The agent's Operating Record could not be read.") from exc
+    try:
         row["record"] = w.total_spend(owner=principal)
         row["episodes"] = [
             {"goal_id": e.goal_id, "started_at": e.started_at,
@@ -4239,6 +4253,15 @@ def agent_detail(agent_id: str) -> dict:
                     agent_id, e)
         row["record"] = {}
         row["episodes"] = []
+    try:
+        live_runs = w._list_live_external_goals(agent_id)
+        row["live_runs"] = [
+            {"goal_id": goal_id, "state": "live" if expired_at is None else "expired",
+             "heartbeat_at": heartbeat_at, "expired_at": expired_at}
+            for goal_id, heartbeat_at, expired_at in live_runs
+        ]
+    except Exception as exc:
+        raise ExternalAgentsDependencyError("The agent's live run status could not be read.") from exc
     return row
 
 

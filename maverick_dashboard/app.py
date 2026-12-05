@@ -454,6 +454,49 @@ async def _expiry_reminder_loop() -> None:
         await asyncio.sleep(300)
 
 
+_LIVE_RUN_EXPIRY_MAX_DELAY = 15.0
+
+
+def _sweep_live_runs_once() -> float:
+    """Sweep only the deployment workspace and return the next check delay."""
+    from maverick import external_agents
+    from maverick.paths import current_tenant_id_strict, reset_tenant, set_tenant
+
+    # A process timer never borrows a browser's workspace selection.
+    inherited = set_tenant(None)
+    try:
+        if not external_agents.enabled():
+            return _LIVE_RUN_EXPIRY_MAX_DELAY
+        from maverick.live_run_expiry import live_run_window_seconds, sweep_live_external_runs
+
+        deployment = set_tenant(current_tenant_id_strict())
+        try:
+            window = live_run_window_seconds()
+            if window is None or window == 0:
+                return _LIVE_RUN_EXPIRY_MAX_DELAY
+            sweep_live_external_runs(window)
+        finally:
+            reset_tenant(deployment)
+        return min(_LIVE_RUN_EXPIRY_MAX_DELAY, max(1.0, window / 4.0))
+    finally:
+        reset_tenant(inherited)
+
+
+async def _live_run_expiry_loop() -> None:
+    """Give overdue outside work a bounded check under the existing timer lease."""
+    from maverick.control_plane_lease import finish_background_call
+
+    while True:
+        delay = _LIVE_RUN_EXPIRY_MAX_DELAY
+        try:
+            delay = await finish_background_call(_sweep_live_runs_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("scheduled live-run expiry check failed")
+        await asyncio.sleep(delay)
+
+
 async def _owner_note_loop() -> None:
     """Send each agent owner the weekly note of what needs them.
 
@@ -537,7 +580,10 @@ async def _lifespan(app: FastAPI):
             warn_if_alerts_cannot_reach_anyone()
         except Exception:  # pragma: no cover -- a warning must never block startup
             pass
-        factories = (_drift_check_loop, _platform_check_loop, _expiry_reminder_loop, _owner_note_loop, delivery_loop)
+        factories = (
+            _drift_check_loop, _platform_check_loop, _expiry_reminder_loop,
+            _live_run_expiry_loop, _owner_note_loop, delivery_loop,
+        )
         if root is None:
             async with timers(factories):
                 yield
