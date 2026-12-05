@@ -90,7 +90,7 @@
     view.check.disabled = state.busy;
     view.link.hidden = !!state.issuance || !state.id || !state.visible || state.status === "approved";
     if (!view.link.hidden) {
-      view.link.href = "/approvals#approval-" + state.id;
+      view.link.href = "/approvals?review=" + state.id + "#approval-" + state.id;
       view.link.textContent = "Open approval #" + state.id;
     } else {
       view.link.removeAttribute("href");
