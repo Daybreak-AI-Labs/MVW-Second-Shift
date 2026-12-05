@@ -811,6 +811,12 @@ def _chain_safe_payload(event: dict) -> dict:
     return payload
 
 
+def canonical_row_hash(row: dict) -> str:
+    """Compute the digest covered by an audit row's signature."""
+    body = {key: value for key, value in row.items() if key not in ("hash", "sig")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 class AuditSigner:
     """Sign + chain audit log lines.
 
@@ -1159,11 +1165,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                         f"row prev={row_prev[:12]}... expected {prev[:12] or '(empty)'}",
                     )
                 )
-            payload_for_hash = {k: v for k, v in data.items() if k not in ("hash", "sig")}
             try:
-                expected_hash = hashlib.sha256(
-                    json.dumps(payload_for_hash, sort_keys=True, default=str).encode("utf-8")
-                ).hexdigest()
+                expected_hash = canonical_row_hash(data)
             except (ValueError, RecursionError, UnicodeError) as e:
                 breaks.append(ChainBreak(n, "malformed", str(e)))
                 continue

@@ -33,6 +33,12 @@ and changes nothing, except that an export is itself recorded.
 - **Entries** show who acted, what happened, which agent was involved and when.
   Open **Rejection reason** on a rejected request to read the optional reason
   saved with the vote. **Raw fields** shows the entry as recorded.
+- **Exact entry** opens one signed, successful **Limit** change and shows its
+  recorded limits. Bookmark its address to reopen the same event in the
+  current workspace. **Check this entry** checks the signatures and chain
+  links in the saved day file. Exact links look within the newest 10,000
+  rows for that day. A complete check can read up to 10,000 rows and 16 MiB.
+  The page reports when the read or check could not finish.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page

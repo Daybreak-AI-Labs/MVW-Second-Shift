@@ -159,7 +159,8 @@ def test_the_only_thing_the_audit_routes_can_change_is_the_record_of_an_export(a
         path = getattr(route, "path", "")
         if path == "/audit" or path.startswith("/audit/"):
             methods[path] = set(route.methods) - {"HEAD"}
-    assert methods == {"/audit": {"GET"}, "/audit/integrity": {"GET"}, "/audit/export": {"POST"}}
+    assert methods == {"/audit": {"GET"}, "/audit/entry/{day}/{row_hash}": {"GET"},
+                       "/audit/integrity": {"GET"}, "/audit/export": {"POST"}}
 
 
 def test_a_person_who_is_not_signed_in_gets_nothing(app, trail):
@@ -530,6 +531,166 @@ def test_the_check_is_bounded_to_the_newest_days_asked_for(person, installation)
     assert client.get("/audit/integrity", params={"days": 2}).json()["days_total"] == 3
     assert client.get("/audit/integrity", params={"days": 0}).status_code == 400
     assert client.get("/audit/integrity", params={"days": 91}).status_code == 400
+
+
+@pytest.fixture
+def limit_entries(installation):
+    from maverick.audit import audit_event
+
+    for amount in (75.25, 40.75):
+        assert audit_event("control_plane_action", agent="control_plane", verb="attenuate",
+                           principal="agent:helpdesk", actor="user:operator", ok=True,
+                           ceiling={"max_dollars": amount, "max_risk": "low",
+                                    "deny_tools": ["send_email"], "max_wall_seconds": 900})
+    assert audit_event("control_plane_action", agent="control_plane", verb="attenuate",
+                       principal="agent:helpdesk", actor="user:operator", ok=False)
+    assert audit_event("control_plane_action", agent="control_plane", verb="resume",
+                       principal="agent:helpdesk", actor="user:operator", ok=True)
+    path = next((installation / "audit").glob("????-??-??.ndjson"))
+    return path, [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _entry_url(path, row):
+    return f"/audit/entry/{path.stem}/{row['hash']}"
+
+
+def test_two_same_agent_limits_open_exact_distinct_entries_without_verifying(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    path, rows = limit_entries
+    urls = [_entry_url(path, row) for row in rows[:2]]
+    client = person("auditor")
+    before = path.read_bytes()
+    listing = client.get("/audit", params={"agent": "helpdesk"})
+    assert listing.status_code == 200
+    assert all(f'href="{url}"' in listing.text for url in urls)
+    assert all(f'href="{_entry_url(path, row)}"' not in listing.text for row in rows[2:])
+    assert listing.text.count("Open exact entry") == 2
+
+    def verify_only_on_request(*_args, **_kwargs):
+        pytest.fail("Opening an entry verified a day without being asked.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signing, "verify_chain", verify_only_on_request)
+        first = client.get(urls[0])
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "private, no-store"
+    assert "$75.25" in first.text and "40.75" not in first.text
+    assert "Not checked yet" in first.text and f'href="{urls[0]}?verify=1"' in first.text
+
+    checked = client.get(urls[1], params={"verify": 1})
+    assert checked.status_code == 200
+    assert "$40.75" in checked.text and "75.25" not in checked.text
+    assert "Entry verified" in checked.text
+    assert path.read_bytes() == before
+    assert client.get(_entry_url(path, rows[2])).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["operator", "responder", "viewer"])
+def test_exact_audit_path_refuses_roles_without_audit(person, limit_entries, role):
+    path, rows = limit_entries
+    response = person(role).get(_entry_url(path, rows[0]), params={"verify": 1})
+    assert response.status_code == 403 and "75.25" not in response.text
+
+
+def test_exact_entry_inherits_disabled_audit_page(person, limit_entries, monkeypatch):
+    from maverick_dashboard import ui_visibility
+
+    path, rows = limit_entries
+    original = ui_visibility.is_visible
+    audit_page = ui_visibility.page_for("/audit")
+
+    def visible(page, role):
+        return False if page == audit_page else original(page, role)
+
+    monkeypatch.setattr(ui_visibility, "is_visible", visible)
+    response = person("auditor").get(_entry_url(path, rows[0]))
+    assert response.status_code == 403 and "75.25" not in response.text
+
+
+def test_unreadable_page_permissions_refuse_exact_entry(person, limit_entries):
+    from maverick_dashboard import ui_visibility
+
+    path, rows = limit_entries
+    policy = ui_visibility.store_path()
+    policy.write_text("incomplete policy", encoding="utf-8")
+    policy.chmod(0o600)
+    response = person("auditor").get(_entry_url(path, rows[0]))
+    assert response.status_code == 503 and "75.25" not in response.text
+
+
+def test_exact_entry_uses_the_retained_file_day_and_the_current_workspace(person, monkeypatch):
+    from maverick.audit import default_audit_log
+    from maverick.audit.events import AuditEvent
+
+    monkeypatch.setenv("MAVERICK_TENANT", "audit-workspace-first")
+    log = default_audit_log()
+    assert log.record(AuditEvent(ts=_ts("2001-02-03"), kind="control_plane_action", agent="control_plane",
+                                 payload={"verb": "attenuate", "principal": "agent:helpdesk", "ok": True,
+                                          "ceiling": {"max_dollars": 82.75}}))
+    path = next(log.audit_dir.glob("????-??-??.ndjson"))
+    assert path.stem != "2001-02-03"
+    url = _entry_url(path, json.loads(path.read_text(encoding="utf-8")))
+    client = person("auditor")
+    assert f'href="{url}"' in client.get("/audit").text
+    assert "$82.75" in client.get(url, params={"verify": 1}).text
+
+    monkeypatch.setenv("MAVERICK_TENANT", "audit-workspace-second")
+    unavailable = client.get(url, params={"verify": 1})
+    assert unavailable.status_code == 404 and "82.75" not in unavailable.text
+
+
+@pytest.mark.parametrize(("day", "row_hash"), [("2026-02-30", "a" * 64), ("2026-02-07", "x" * 64),
+                                                ("2026-02-07", "a" * 63)])
+def test_invalid_entry_locator_is_rejected_before_opening_audit(person, day, row_hash, monkeypatch):
+    from maverick_dashboard import audit_page
+
+    def refuse_read():
+        pytest.fail("An invalid locator tried to open the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", refuse_read)
+    assert person("auditor").get(f"/audit/entry/{day}/{row_hash}").status_code == 400
+
+
+def test_missing_and_incomplete_entry_reads_are_distinct(person, limit_entries):
+    path, rows = limit_entries
+    client = person("auditor")
+    missing = client.get(f"/audit/entry/{path.stem}/{'0' * 64}")
+    assert missing.status_code == 404 and "75.25" not in missing.text
+    with path.open("ab") as stream:
+        stream.write(b"incomplete final row")
+    unreadable = client.get(_entry_url(path, rows[0]))
+    assert unreadable.status_code == 503 and "75.25" not in unreadable.text
+    assert unreadable.headers["cache-control"] == "private, no-store"
+
+
+def test_a_changed_record_cannot_pass_or_reopen_under_the_original_link(person, limit_entries):
+    path, rows = limit_entries
+    url = _entry_url(path, rows[0])
+    rows[0]["ceiling"]["max_dollars"] = 999
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    response = person("auditor").get(url)
+    assert response.status_code == 409 and "999" not in response.text
+    assert "Integrity check failed" in response.text
+
+
+def test_failed_verification_reports_an_unchecked_entry_and_can_be_retried(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    path, rows = limit_entries
+    client = person("auditor")
+    url = _entry_url(path, rows[0])
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("private signing diagnostics")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signing, "verify_chain", unavailable)
+        failed = client.get(url, params={"verify": 1})
+    assert failed.status_code == 200 and "Could not check the entry" in failed.text
+    assert "Entry verified" not in failed.text and "private signing diagnostics" not in failed.text
+    assert "$75.25" in failed.text and f'href="{url}?verify=1"' in failed.text
+    assert "Entry verified" in client.get(url, params={"verify": 1}).text
 
 
 def test_the_page_offers_the_check_as_a_button_and_not_as_a_result(person, installation):

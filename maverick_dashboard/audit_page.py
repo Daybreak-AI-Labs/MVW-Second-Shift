@@ -2,7 +2,8 @@
 
 Lists entries newest first from the day-files the audit writer keeps, with
 filters (dates, kind of event, agent, person), paging, an export of the
-filtered entries, and an integrity check of the signed chain.
+filtered entries, and an integrity check of the signed chain. Exact links
+select one retained agent limit entry in the current workspace.
 
 Every read is bounded: a day contributes at most ``DAY_ROWS`` of its newest
 rows, a request examines at most ``SCAN_ROWS`` rows and a page is
@@ -48,6 +49,9 @@ VERIFY_DAYS_DEFAULT = 30
 VERIFY_DAYS_MAX = 90
 RAW_MAX = 8_000
 _TEXT_MAX = 200
+_HASH = re.compile(r"[0-9a-f]{64}")
+_SIGNATURE = re.compile(r"[0-9a-f]{128}")
+_PRIVATE = {"Cache-Control": "private, no-store"}
 
 #: The kinds of event a person can filter by, in the words shown to them.
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -277,7 +281,7 @@ def describe(row: dict, *, day: str = "") -> dict:
         when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (TypeError, ValueError, OverflowError, OSError):
         ts, when = 0.0, day
-    return {"ts": ts, "when": when, "kind": str(row.get("kind") or ""), "group": group,
+    return {"ts": ts, "when": when, "day": day, "kind": str(row.get("kind") or ""), "group": group,
             "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
             "what": _sentence(row, who, agent), "row": row}
 
@@ -286,6 +290,31 @@ def raw_text(row: dict) -> str:
     """The row as stored, for the "raw fields" view."""
     raw = json.dumps(row, sort_keys=True, default=str, indent=2)
     return raw if len(raw) <= RAW_MAX else raw[:RAW_MAX] + "\n… (shortened here; the log holds the whole entry)"
+
+
+def _limit_entry_href(row: dict, day: str) -> str | None:
+    """Use the physical UTC audit day and the stored row fingerprint."""
+    from maverick.audit.events import is_valid_day
+
+    row_hash, signature = row.get("hash"), row.get("sig")
+    if (row.get("kind") != "control_plane_action" or row.get("verb") != "attenuate"
+            or row.get("ok") is not True or not _text(row, "principal").startswith("agent:")
+            or not isinstance(row_hash, str) or not _HASH.fullmatch(row_hash)
+            or not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not is_valid_day(day)):
+        return None
+    return f"/audit/entry/{day}/{row_hash}"
+
+
+def _limit_values(row: dict) -> list[tuple[str, str]]:
+    ceiling = row.get("ceiling")
+    if not isinstance(ceiling, dict):
+        return []
+    risk, dollars, duration = (_text(ceiling, field) for field in ("max_risk", "max_dollars", "max_wall_seconds"))
+    denied = ceiling.get("deny_tools")
+    tools = ", ".join(tool for tool in denied if isinstance(tool, str)) if isinstance(denied, list) else ""
+    fields = [("Maximum risk", risk.title()), ("Spending limit", f"${dollars}" if dollars else ""),
+              ("Time limit", f"{duration} seconds" if duration else ""), ("Blocked tools", tools)]
+    return [(label, value) for label, value in fields if value]
 
 
 # --------------------------------------------------------------------- reading
@@ -361,6 +390,7 @@ def page_of(filters: Filters) -> Result:
     shown = result.entries[start:want]
     for entry in shown:
         entry["raw"] = raw_text(entry["row"])
+        entry["entry_href"] = _limit_entry_href(entry["row"], entry["day"])
     return Result(entries=shown, has_next=result.has_next, truncated=result.truncated,
                   unreadable_days=result.unreadable_days)
 
@@ -501,6 +531,16 @@ def _href(filters: Filters, page: int) -> str:
     return "/audit?" + query if query else "/audit"
 
 
+_ENTRY_MESSAGES = {
+    "not_checked": "Check the signatures and chain links for the saved entries in this day.",
+    "intact": "The selected entry was found and the saved entries in this day passed the signature and chain checks.",
+    "broken": "The entry or its day's signature chain did not pass the integrity checks.",
+    "unreadable": "The audit data could not be checked within the read limits or with the available signing keys. "
+                  "Try again or return to the audit trail.",
+    "missing": "This entry is no longer available in this workspace's audit trail.",
+}
+
+
 def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
     router = APIRouter(tags=["audit-trail-page"])
 
@@ -522,6 +562,39 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
              "next_href": _href(filters, filters.page + 1) if result.has_next and filters.page < MAX_PAGE else ""},
             status_code=503 if problem else 200,
             headers={"Cache-Control": "private, no-store"})
+
+    @router.get("/audit/entry/{day}/{row_hash}", response_class=HTMLResponse, include_in_schema=False)
+    def audit_entry(request: Request, day: str, row_hash: str) -> HTMLResponse:
+        from maverick.audit.events import is_valid_day
+        from maverick.audit.reader import read_exact_event
+
+        from .app import require_page_visible
+        from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+        require_permission(request, "audit")
+        try:
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/audit")
+        except VisibilityStoreError:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+        checks = request.query_params.getlist("verify")
+        if not is_valid_day(day) or not _HASH.fullmatch(row_hash) or checks not in ([], ["1"]):
+            raise HTTPException(400, "This audit entry link is invalid. Open the entry from the audit trail.",
+                                headers=_PRIVATE)
+        row, state = read_exact_event(audit_dir() / f"{day}.ndjson", row_hash, verify=bool(checks))
+        entry = None
+        entry_href = _limit_entry_href(row, day) if row is not None else None
+        if entry_href:
+            entry = describe(row, day=day)
+            entry["raw"] = raw_text(row)
+            entry["limits"] = _limit_values(row)
+        elif row is not None:
+            state = "missing"
+        code = 200 if entry else {"missing": 404, "broken": 409, "unreadable": 503}[state]
+        return templates.TemplateResponse(
+            request, "audit_entry.html",
+            {"entry": entry, "entry_href": entry_href, "state": state, "message": _ENTRY_MESSAGES[state]},
+            status_code=code, headers=_PRIVATE)
 
     @router.get("/audit/integrity", include_in_schema=False)
     async def audit_integrity(request: Request, days: int = VERIFY_DAYS_DEFAULT) -> JSONResponse:

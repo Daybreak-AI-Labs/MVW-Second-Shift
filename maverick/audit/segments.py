@@ -83,9 +83,11 @@ class _CountedSource:
 class SegmentSnapshot:
     """One private descriptor and fixed size; rewrites fail instead of mixing files."""
 
-    def __init__(self, path: Path, report: ReadReport, *, tenant: str | None = None):
+    def __init__(self, path: Path, report: ReadReport, *, tenant: str | None = None,
+                 legacy_max_bytes: int | None = None):
         self.path, self.report = Path(path), report
         self.tenant = tenant if tenant is not None else current_tenant_id()
+        self.tail_covers_segment = False
         self._digest = None
         self.source = os.fdopen(open_private_read(path), "rb")
         try:
@@ -101,7 +103,11 @@ class SegmentSnapshot:
             elif is_sealed(magic):
                 # Legacy monolithic AEAD must authenticate in full before any
                 # plaintext is returned. Its compatibility cost is explicit.
-                raw = self.source.read()
+                if legacy_max_bytes is not None and self.initial.st_size > legacy_max_bytes:
+                    raise SegmentReadError("legacy audit segment exceeds its read byte bound")
+                # Do not read beyond the admitted length if a writer grows the
+                # file after fstat. Snapshot validation detects the change.
+                raw = self.source.read(self.initial.st_size if legacy_max_bytes is not None else -1)
                 report.bytes_read += len(raw)
                 report.legacy_whole_blob = True
                 self.legacy = self._decrypt(raw)
@@ -186,8 +192,10 @@ class SegmentSnapshot:
     def tail_lines(self, n: int) -> list[str]:
         if not 0 <= n <= 10000:
             raise ValueError("audit tail size must be between 0 and 10000")
+        self.tail_covers_segment = False
         if n == 0 or self.size == 0:
             self.validate()
+            self.tail_covers_segment = self.size == 0
             return []
         suffix, end = b"", self.size
         while end and suffix.count(b"\n") <= n:
@@ -216,6 +224,7 @@ class SegmentSnapshot:
         lines = suffix.split(b"\n")[:-1]
         if end:
             lines = lines[1:]  # suffix starts within an older row
+        self.tail_covers_segment = not end and len(lines) <= n and not self.report.failures
         result = lines[-n:]
         if any(len(line) > MAX_LINE for line in result):
             raise SegmentReadError("audit row exceeds the read byte bound")
