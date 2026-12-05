@@ -270,7 +270,7 @@
     return payload;
   }
 
-  async function requestAt(url, options) {
+  async function requestAt(url, options, observeResponse) {
     var supplied = options || {};
     var settings = Object.assign({ credentials: "same-origin" }, supplied);
     settings.headers = Object.assign(
@@ -284,7 +284,9 @@
       timeout = setTimeout(function () { controller.abort(); }, requestTimeoutMs);
     }
     try {
-      return await readJson(await fetch(url, settings));
+      var response = await fetch(url, settings);
+      if (observeResponse) { observeResponse(response); }
+      return await readJson(response);
     } catch (error) {
       if (controller && controller.signal.aborted) {
         throw fail("Second Shift took too long to answer. Nothing is assumed to have changed; refresh to check.");
@@ -1850,7 +1852,7 @@
       var offset = desiredRosterOffset;
       var results = await Promise.allSettled([
         request("/snapshot?limit=" + rosterLimit + "&offset=" + offset),
-        requestAt("/api/v1/halt")
+        requestAt("/api/v1/halt", { cache: "no-store" })
       ]);
       if (ticket !== planeRequested) { continue; }
       var halt = results[1].status === "fulfilled" ? results[1].value : null;
@@ -1911,7 +1913,10 @@
     return planeRefreshPromise;
   }
 
-  function refreshStatus() {
+  async function refreshStatus() {
+    // Wait out any older snapshot before requesting a post-action read. An
+    // already-finishing refresh must not satisfy this result with old data.
+    if (planeRefreshPromise) { await planeRefreshPromise.catch(function () {}); }
     return refreshPlane(rosterOffset);
   }
 
@@ -1923,57 +1928,65 @@
     return refreshPlane(rosterOffset);
   }
 
-  function haltMatches(payload, expectedActive) {
-    if (!haltPayloadComplete(payload)) { return false; }
-    if (!expectedActive) {
-      return haltScope === "cluster"
-        ? payload.active === false && payload.cluster_halt === false
-        : payload.active === false;
+  function observedHaltState(payload) {
+    if (!haltPayloadComplete(payload)) { return "unknown"; }
+    if (haltScope === "cluster" && payload.active !== payload.cluster_halt) {
+      return "partial";
     }
-    if (haltScope === "cluster") {
-      return payload.active === true && payload.cluster_halt === true;
-    }
-    return payload.active === true;
+    return payload.active ? "armed" : "clear";
   }
 
   async function changeHalt(expectedActive, reason, ticket) {
     if (!haltAuthorityReady) {
       throw fail("Second Shift could not confirm the emergency stop's current state, so nothing was sent. Refresh and try again.");
     }
-    var mutationError = null;
+    var requestConfirmed = false;
+    var requestStatus = null;
+    var auditReceipt = "unknown";
     try {
       await requestAt("/api/v1/halt", expectedActive
         ? { method: "POST", body: JSON.stringify({ reason: reason }) }
-        : { method: "DELETE" });
-    } catch (error) {
-      mutationError = error;
+        : { method: "DELETE" }, function (response) {
+        requestStatus = response.status;
+        // An error can still carry the audit of a failed or partial attempt.
+        // Capture only this response's receipt, even if its body is unreadable.
+        var written = response.headers.get("X-Second-Shift-Audit-Written");
+        if (written === "true") { auditReceipt = "written"; }
+        else if (written === "false") { auditReceipt = "not_written"; }
+      });
+      requestConfirmed = true;
+    } catch (_error) {
+      // The request can change work even if its reply fails. Never resend it.
     }
 
-    var refreshed = await refreshStatus();
-    var verified = refreshed.halt;
-    if (!refreshed.haltComplete) {
-      var combined = mutationError
-        ? boundedError(mutationError) + " Second Shift also could not check whether the emergency stop is on. Refresh to check."
-        : "Second Shift could not check whether the emergency stop is on. Refresh to check.";
-      throw fail(combined);
+    var current = "unknown";
+    try {
+      current = observedHaltState((await refreshStatus()).halt);
+    } catch (_error) {
+      // A failed status check does not discard any receipt we received.
     }
-    if (mutationError) {
-      show("The emergency stop change did not go through. " + boundedError(mutationError), {
-        request_error: boundedError(mutationError),
-        verified_state: verified
-      }, ticket);
-      return false;
+    var stateText = {
+      armed: "The latest check shows the emergency stop is currently on.",
+      clear: "The latest check shows the emergency stop is currently off.",
+      partial: "The emergency stop is not confirmed everywhere.",
+      unknown: "Second Shift could not check the current emergency stop state."
+    }[current];
+    var receiptText = {
+      written: "Audit recorded the result of this request.",
+      not_written: "The audit record was not written for this request.",
+      unknown: "Second Shift could not confirm whether this request has an audit record."
+    }[auditReceipt];
+    var expectedState = expectedActive ? "armed" : "clear";
+    var message = stateText + " " + receiptText;
+    if (requestStatus === 401 || requestStatus === 403) {
+      message += " Sign in again or check your permission before reviewing another change.";
+    } else if (!requestConfirmed) {
+      message += " The requested change was not confirmed. Check the current state before reviewing another change.";
+    } else if (current !== expectedState || auditReceipt !== "written") {
+      message += " Check the current state before reviewing another change.";
     }
-    if (!haltMatches(verified, expectedActive)) {
-      show("The emergency stop change could not be confirmed everywhere. Refresh and check the state", verified, ticket);
-      return false;
-    }
-    show(
-      expectedActive ? "All agents are stopped. The emergency stop is confirmed" : "The emergency stop is off. Agents can work again",
-      verified,
-      ticket
-    );
-    return true;
+    show(message, {current_stop_state: current, audit_receipt: auditReceipt, request_status: requestStatus}, ticket);
+    return requestConfirmed && current === expectedState;
   }
 
   document.getElementById("acp-refresh").addEventListener("click", function (event) {
