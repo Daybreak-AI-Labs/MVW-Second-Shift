@@ -5059,6 +5059,60 @@ delivery stamp alone does not prove that an address was committed.
 Any future opt-in policy must be known before the first vote is
 delivered and must cover every vote that counts toward the quorum.
 
+## One hundred and seventh local verification pass
+
+For SS-06 and SS-10, the dormant `b4ae3b4` private adapter can deliver
+one exact Factory vote through the signed address writer and World
+acknowledgment. It reads the vote and its address together in the exact
+workspace before signing. A legacy acknowledgment without an address
+cannot be upgraded by retry. An addressed retry returns the recorded
+acknowledgment without calling the signer or writing again. That is not
+a fresh verification of the retained audit bytes.
+
+An uncertain commit is reconciled only by the same exact vote, locator
+and delivery timestamp. A known refusal or failed effect guard does not
+take the reconciliation path. A taskless Factory vote does not acquire
+an unrelated ambient task ID during delivery, so a retry from a new
+worker context still uses the same signed body. The ordinary delivery
+and undo paths remain unchanged. The private helper delivers one vote,
+does not drain a queue, and does not call Factory settlement.
+
+Before native opt-in, the chosen policy needs to be durable before the
+first vote is delivered and honored by every delivery caller. Releases
+still need a verified address for each qualifying approval and the
+separate exact Factory writer. No public feature or upgrade was enabled
+on the sample preview.
+
+The `codex/factory-private-signed-delivery` candidate, with tests-only
+child `2ae5c67`, passed 254 focused SQLite tests with 13 skips in each
+posture. Fifteen new cases exercised real signed native pending votes,
+explicit refusal, late guard rollback, lost commit return, no-commit
+retry across rollover and ambient worker changes, old delivery without
+an address, and no automatic queue drain. Ruff and whitespace checks
+passed.
+
+Three cases passed in each configuration on restricted PostgreSQL 16
+with forced RLS and a size-eight pool. The fixture lost the return after
+a real signed acknowledgment committed. The readback recovered that exact
+timestamp and address. After reopening, the same vote made no signer,
+effect-guard or acknowledgment call and left the row versions and audit
+bytes unchanged. Each private receipt read took one application SELECT
+and checkout, plus tenant binding. The uncertain-return case used two
+such reads. This does not count the parent, audit or write work, and is
+not an end-to-end latency measurement. The fixture was removed.
+
+The installed SQLite fixture recorded a signed native pending vote.
+The submitter could not self-approve and a Viewer could not read its
+queue entry. In a clean process, the private delivery path made one
+signed append and one committed acknowledgment. After a simulated
+lost return it confirmed the exact saved receipt with two private reads
+total. The next process retried using the original pending vote shape,
+used one private read and no signer or write, and kept the same
+timestamp, address and one independently verified signed row. Factory
+stayed waiting and unenrolled. No agent key, provider, public delivery
+change or real publishing was involved. The scratch service was removed
+and the shared preview is unchanged.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
