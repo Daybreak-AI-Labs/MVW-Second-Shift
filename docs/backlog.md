@@ -224,7 +224,9 @@ An access-gated item stays open until an authorized environment is available.
     Choose **Cancel** to leave the sample unchanged. When a disposable
     installation is already stopped, **Resume work** in the banner opens
     a separate confirmation. If the stop status changes during review,
-    check the current status and open a new review.
+    check the current status and open a new review. In **Agent controls**,
+    **Last action** reports the current stop state separately from whether
+    Audit recorded the request in the installation-wide trail.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -2947,12 +2949,14 @@ controller and passed both probes and the read-only stop status check.
 The sample's SQLite rows, settings, and eight Audit history files were
 preserved. No stop or resume was sent to the sample preview.
 
-**Open · P1 · Distinguish the stop state from its audit receipt.** A responder
+**P1 · Distinguish the stop state from its audit receipt.** A responder
 or administrator should be able to tell whether a requested change took
 effect and whether its receipt was written, even when one of those results
 is unavailable. A failed or lost response must not lead to a second write
 without a new review. Verify SQLite and PostgreSQL, an unavailable authority, a
-missing receipt and a strict audit refusal, including persisted state.
+missing receipt and a strict audit refusal, including persisted state. The
+[receipt verification pass](#sixty-fifth-local-verification-pass) carries
+this work forward.
 The header check only binds the review to the state the browser observes.
 Confirming a specific stop occurrence requires a separate authority check.
 Deployment-wide writes in Copilot remain open and must keep those same
@@ -3009,15 +3013,71 @@ platform options. Both health probes passed. The sample's SQLite rows,
 settings, and eight Audit history files were preserved. No group action
 was sent to the sample preview.
 
-The native emergency-stop receipt follow-up remains open. A separate draft
-passed 15 offline cases separating the verified current state from the
-receipt on a rejected, interrupted, or partially applied request. It still
-needs integration, signed browser and restart checks, and both full suites.
+The native emergency-stop receipt draft passed 15 offline cases separating
+the verified current state from the receipt on a rejected, interrupted, or
+partially applied request. The [following pass](#sixty-fifth-local-verification-pass)
+carries its integration and release checks forward.
 
 For SS-12, a second draft adapter checks that client connections are owned
 by the intended local workers before the mixed run. Five fake-fixture
 cases passed. Live connection capture, timing impact, and saved receipts
 still need verification. No benchmark ran in this pass.
+
+## Sixty-fifth local verification pass
+
+For SS-07, **Last action** in Agent controls reports the state seen on a
+fresh read separately from the receipt on the original stop or resume
+response. It can show the stop as on, off, not confirmed everywhere, or
+unavailable without attributing it to the request. Audit reports whether
+the request was recorded in the installation-wide trail, was not recorded,
+or could not be checked. This does not imply that a workspace copy is absent
+or present. A refused, unreadable, or lost reply is not retried. A second-factor
+refusal asks for a new sign-in before another review. The write endpoint,
+existing confirmation, permissions, and MFA enforcement are unchanged.
+[Outcome tests](../tests/new/test_native_halt_result.py).
+
+In signed Chromium on installed `cc768d6` with SQLite, normal stop and
+resume each returned a receipt and showed the verified state. A real
+stop returned 204 without an installation-wide audit write. Agent controls
+showed that the stop was on and that the record had not been written. A
+strict audit refusal returned 503 after an actual resume. The UI showed
+the stop was off and the receipt unconfirmed. There was no automatic
+resend. Both states survived separate cold restarts. Cancel wrote nothing,
+the viewer was denied, and a responder with stale second-factor proof was
+asked to sign in again. An auditor verified the healthy signed records.
+The fault was confined to the synthetic fixture's audit writer.
+
+Installed `cc768d6` also passed signed Chromium on encrypted PostgreSQL
+with row-level security enforced. A fail-soft resume showed the clear
+state without an installation-wide receipt. A strict audit refusal after
+an applied stop showed the active state with an unconfirmed receipt. A
+local-only stop returned a signed record of a partial attempt, and the UI
+reported that the stop was not confirmed everywhere. Those results did not
+lead to a second write. The saved states matched after successive cold
+restarts, and an auditor verified the recorded attempts. Lower roles and
+a signed administrator without fresh second-factor proof were denied.
+No provider was contacted.
+
+Both full PostgreSQL suites passed on `cc768d6` with 5,799 passed and
+63 skipped in each. All 16 focused result checks, Ruff, and script syntax
+checks passed. The restarted preview served the matching Agent controls
+script and retained the Fleet options. Both probes and the read-only stop
+status passed. The sample's rows, settings, and eight Audit history files
+were preserved. No stop or resume was sent to the sample preview.
+
+Copilot emergency-stop controls remain open. A navigation-only link to the
+native stop section is proposed. It should use confirmed halt authority
+and native page visibility without relying on defaults when reads fail
+or adding another read to ordinary dashboard loads. The native confirmed
+action would remain the only write path.
+
+For SS-12, a small local transport check proved that two warmed HTTP/1.1
+connections kept the same verified sockets through complete fixed-length
+and chunked responses. Explicit close freed each owned socket without
+closing the other. Five fake cases also passed for the adapter that assigns
+50 connections to each of four workers and rejects reconnects. This was
+not a speed measurement. The real 200-connection fixture, observation
+overhead, and saved-receipt checks remain open.
 
 ## Previous work carried forward
 
