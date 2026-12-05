@@ -300,7 +300,7 @@ async def test_read_only_page_shares_one_configuration_check_and_sees_the_next_p
 
 
 @pytest.mark.asyncio
-async def test_read_only_pages_queue_before_more_than_eight_start(monkeypatch):
+async def test_read_only_pages_queue_before_more_than_four_start(monkeypatch):
     import asyncio
 
     from maverick_dashboard import _request_memo
@@ -319,5 +319,5 @@ async def test_read_only_pages_queue_before_more_than_eight_start(monkeypatch):
     page = _request_memo.RequestMemoMiddleware(endpoint)
     calls = [page({"type": "http", "method": "GET", "path": "/"}, None, None) for _ in range(24)]
     await asyncio.gather(*calls)
-    assert peak == 8
+    assert peak == 4
     assert completed == 24

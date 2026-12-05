@@ -312,7 +312,6 @@ def validate_approval_card(card: Mapping[str, Any]) -> dict[str, Any]:
     ):
         if not isinstance(section, Mapping):
             raise ApprovalCardError("approval version section is invalid")
-        digest(section)
         _safe_mapping(section, section_name)
     value["binding_sha256"] = binding
     return value

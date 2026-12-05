@@ -254,14 +254,18 @@ def store_path() -> Path:
     return registry_path().with_name("external_agents_drift.json")
 
 
-def _load_store(path: Path | None = None) -> dict[str, dict]:
+def _load_store(
+    path: Path | None = None, *, read_text: Callable[[], str | None] | None = None,
+) -> dict[str, dict]:
     """Every agent's drift record. A missing file is an empty store. A file
     that cannot be read or understood raises, so no caller mistakes it for
     "nothing recorded" and nothing is written over it."""
-    path = path or store_path()
-    from .record_documents import at
+    if read_text is None:
+        from .record_documents import at
+
+        read_text = at(path or store_path()).read_text
     try:
-        text = at(path).read_text()
+        text = read_text()
         if text is None:
             return {}
         data = json.loads(text)
@@ -1451,18 +1455,20 @@ def _alert(agent_id: str, new: list[dict], *, contained: bool, failed: bool) -> 
 
 
 def roster_view(*, now: float | None = None, findings_only: bool = False,
-                enrollment_dates: dict[str, object] | None = None) -> list[dict]:
+                enrollment_dates: dict[str, object] | None = None,
+                read_store_text: Callable[[], str | None] | None = None) -> list[dict]:
     """One row per enrolled agent: ``{agent_id, state, findings_count,
     highest_severity, baseline_approved_at, baseline_approved_by,
     last_observed_at}``. Reads only. An unreadable record or enrollment
     sidecar raises instead of returning a reassuring empty list. The findings
     view includes the findings in each row and skips agents without a baseline.
-    Home can supply dates from its current strict roster snapshot.
+    Home can supply current enrollment dates and drift text from one read.
+    A supplied reader returning None means the drift record was absent.
     """
     cfg = settings()
     moment = _now(now)
     active = _active(cfg)
-    agents = _load_store()
+    agents = _load_store(read_text=read_store_text)
     rows = []
     enrolled = (_enrolled_ids() if enrollment_dates is None else
                 {agent_id: _amount(stamp) for agent_id, stamp in enrollment_dates.items()})

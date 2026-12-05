@@ -3861,12 +3861,14 @@ def _audit_execution(agent_id: str, connector: str, op: str, outcome: str,
                 **extra)
 
 
-def _read_postgres_roster() -> tuple[dict, dict[str, dict]]:
+def _read_postgres_roster(
+    records: tuple[str | None, str | None] | None = None,
+) -> tuple[dict, dict[str, dict]]:
     from .agent_trust import managed_path, registry_from_managed_record
     from .record_documents import read_texts
 
     try:
-        trust_text, sidecar_text = read_texts(managed_path(), registry_path())
+        trust_text, sidecar_text = read_texts(managed_path(), registry_path()) if records is None else records
         sidecar = _decode_sidecar(sidecar_text, strict=True)
     except (OSError, UnicodeError, ValueError) as exc:
         raise ExternalAgentsDependencyError("external-agent enrollment authority is unavailable") from exc
@@ -3895,12 +3897,14 @@ def roster(*, registry: dict[str, Any] | None = None,
     return _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=now)
 
 
-def roster_with_enrollment_dates() -> tuple[list[dict], dict[str, object]]:
-    """Read the PostgreSQL roster and drift's enrollment dates in one snapshot."""
+def roster_with_enrollment_dates(
+    *, records: tuple[str | None, str | None] | None = None,
+) -> tuple[list[dict], dict[str, object]]:
+    """Build the PostgreSQL roster and enrollment dates from one display snapshot."""
     from .config import get_external_agents
 
     legacy_allowed = get_external_agents()["allow_legacy_signatures"]
-    registry, sidecar = _read_postgres_roster()
+    registry, sidecar = _read_postgres_roster(records)
     rows = _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=None)
     return rows, {agent_id: entry.get("enrolled_at") for agent_id, entry in sidecar.items()}
 

@@ -599,7 +599,7 @@ checks and page render.
 
 All three runs completed the live workflows and the Teams decision with zero
 errors. Raising admission increased the time an admitted request needed to
-render. The dashboard keeps the eight-slot limit.
+render. That release kept the eight-slot limit.
 
 ### Text validation and worker sockets
 
@@ -821,3 +821,88 @@ Chromium body transfer finished within 14 ms at p95 on all three pages.
 The two Chromium blocks recorded 66 and 63 CPU throttle periods while
 the browser, app and database shared the Cloud quota. Interpret these
 numbers as a local browser diagnostic with live rendering and asset loading.
+
+### Home record reads and approval card validation
+
+Four signed requests per page on `035325a` profiled time inside the
+synchronous display handler. Median wall time was 40.28 ms for Home,
+22.81 ms for Outside agents and 37.75 ms for Approvals. On Home, the roster
+read took 4.43 ms at the median and the separate drift record read took
+1.92 ms. On Approvals, decoding 26 displayed cards took 9.45 ms at the
+median and involved 130 calls to the digest function.
+The concurrent profiling run returned workload errors. The serial
+profiles and the timed burst comparisons completed in separate runs.
+
+On PostgreSQL, Home now reads its managed trust, enrollment and drift
+records in one statement. The renderer validates the roster and drift
+independently and falls back to separate reads if the combined read fails.
+The resulting roster is shared only within that request. An absent drift
+record shows no findings, and a corrupt record reports the failure in its
+own section.
+
+Approval card decoding now computes one binding digest per card. The
+whole-card binding check, field validation and individual version and
+budget section scans still apply. This removes 104 discarded section
+hashes from a page with 26 cards.
+
+The mixed burst used 500 simultaneous page arrivals, 25 live agents, and
+one local Teams fixture decision. Four native workers shared a four-CPU
+quota with PostgreSQL and the driver. All four runs completed every
+workflow and returned every page.
+
+| Trial | Baseline slowest page p95 | Updated slowest page p95 | Baseline pages under 2 s | Updated pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline first | 7.36 s | 7.46 s | 76 / 500 | 56 / 500 |
+| Updated first, with named-record timing | 7.35 s | 7.47 s | 77 / 500 | 82 / 500 |
+
+All 13 sampled Home requests on each build returned 200. The roster and
+drift reads were separate on the baseline and combined on the updated
+build. The count of named-record leases per sampled Home request fell from
+four to three. Median admitted Home render time moved from 523 to 515 ms
+in the first pair and 520 to 510 ms in the reverse pair. Slowest page p95
+increased by 100 and 120 ms in the two comparisons.
+
+The isolated 26-card review used 2.70 and 2.95 ms of median process CPU on
+the baseline, and 2.57 and 2.66 ms on the updated build. The measured
+reduction was 0.13 and 0.29 ms per review. The 500-arrival latency item
+remains open.
+
+### Four display slots per worker
+
+The current launcher was tested with four and eight display slots per
+worker in each listener mode. Each trial used the same candidate
+application, 500 signed page arrivals, 25 live agents and one local
+Teams fixture decision. Four app workers shared the four-CPU quota
+with PostgreSQL and the driver.
+
+| Listener and trial order | Eight slots slowest page p95 | Four slots slowest page p95 | Eight slots pages under 2 s | Four slots pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| Per-worker, eight first | 7.04 s | 6.73 s | 72 / 500 | 75 / 500 |
+| Per-worker, four first | 7.08 s | 6.78 s | 79 / 500 | 73 / 500 |
+| Shared, eight first | 14.08 s | 9.82 s | 76 / 500 | 82 / 500 |
+| Shared, four first | 9.94 s | 8.83 s | 83 / 500 | 79 / 500 |
+
+With per-worker listeners, admitted render p95 fell from 697–700 ms
+to 404–415 ms. The busiest worker in those runs received 128–137 page
+requests. The shared listener assigned 239–306 pages to its busiest
+worker, so the shared results have more variation from distribution.
+Every run completed all pages, agent workflows and the Teams decision.
+
+The dashboard now admits four of the measured display requests per
+worker. This covers Home, Outside agents and Approvals and keeps the
+slot held through response delivery. The 5.19-second hosted burst
+comparison still needs the deployment resource limits.
+
+With the four-slot limit in the release source, both launch modes
+completed all 100 arrivals within two seconds. The slowest page p95
+was 1.00 seconds with per-worker listeners and 1.14 seconds with the
+shared listener.
+
+With 500 active people and 100 agents, the per-worker run completed
+all 2,000 pages within one second. The slowest page p95 was 84 ms. The
+same run completed 400 screens, 400 run reports, and ten local Teams
+fixture decisions without errors.
+
+All 72 serial calls took less than 200 ms. The longest was a 157 ms
+Teams fixture decision. These three timing checks used the shared host;
+the resource-capped release check remains open.

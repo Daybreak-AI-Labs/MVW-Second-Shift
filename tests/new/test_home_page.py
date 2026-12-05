@@ -236,33 +236,52 @@ def home_postgres_enrollments(monkeypatch):
     from maverick import agent_drift, agent_trust, external_agents, record_documents
 
     sidecar = {"payroll": {"enrolled_at": "100", "description": "Payroll assistant"}}
+    drift = {"version": agent_drift.SCHEMA_VERSION,
+             "agents": {"payroll": {"baseline": {}, "days": {}, "enrolled_at": 100}}}
+    state = {"batch_error": None, "drift": drift}
     reads = []
 
-    def read_pair(*paths):
-        assert paths == (agent_trust.managed_path(), external_agents.registry_path())
-        reads.append("roster")
-        return "trust", json.dumps(sidecar)
+    def read_batch(*paths):
+        pair = (agent_trust.managed_path(), external_agents.registry_path())
+        roster = ("trust", json.dumps(sidecar))
+        if paths == pair:
+            reads.append("roster")
+            return roster
+        assert paths == (*pair, agent_drift.store_path())
+        reads.append("roster and drift")
+        if state["batch_error"] is not None:
+            raise state["batch_error"]
+        return (*roster, drift_text())
+
+    def drift_text():
+        return json.dumps(state["drift"]) if state["drift"] is not None else None
 
     def read_one(document):
+        if document.path == agent_drift.store_path():
+            reads.append("drift")
+            return drift_text()
         assert document.path == external_agents.registry_path()
         reads.append("sidecar")
         return json.dumps(sidecar)
 
     monkeypatch.setattr(record_documents, "using_postgres", lambda: True)
-    monkeypatch.setattr(record_documents, "read_texts", read_pair)
+    monkeypatch.setattr(record_documents, "read_texts", read_batch)
     monkeypatch.setattr(record_documents.RecordDocument, "read_text", read_one)
     monkeypatch.setattr(agent_trust, "registry_from_managed_record", lambda _: {})
     monkeypatch.setattr(external_agents, "enabled", lambda: True)
     monkeypatch.setattr(agent_drift, "enabled", lambda: True)
-    monkeypatch.setattr(agent_drift, "_load_store", lambda: {"payroll": {"baseline": {}, "enrolled_at": 100}})
-    monkeypatch.setattr(agent_drift, "_evaluate_record", lambda *_args, **_kwargs: {
+    monkeypatch.setattr(agent_drift, "_evaluate_record", _one_payroll_finding)
+    return sidecar, state, reads
+
+
+def _one_payroll_finding(*_args, **_kwargs):
+    return {
         "findings_count": 1,
         "highest_severity": "high",
         "baseline": {},
         "state": "drifting",
         "findings": [{"summary": "Changed tools", "severity": "high"}],
-    })
-    return sidecar, reads
+    }
 
 
 @pytest.mark.asyncio
@@ -271,7 +290,7 @@ async def test_postgres_home_drift_reads_enrollment_once_and_sees_the_next_gener
 ):
     from maverick_dashboard import _request_memo, home_page
 
-    sidecar, reads = home_postgres_enrollments
+    sidecar, _, reads = home_postgres_enrollments
     rendered = []
 
     async def render(*_args):
@@ -286,46 +305,124 @@ async def test_postgres_home_drift_reads_enrollment_once_and_sees_the_next_gener
     first_findings, first_name = rendered[0]
     assert [row["text"] for row in first_findings] == ["Payroll assistant: Changed tools"]
     assert first_name == "Payroll assistant"
-    assert reads == ["roster"]
+    assert reads == ["roster and drift"]
 
     sidecar["payroll"].update(enrolled_at="120", description="New payroll assistant")
     await page({"type": "http", "method": "GET", "path": "/"}, None, None)
     assert rendered[1] == ([], "New payroll assistant")
-    assert reads == ["roster", "roster"]
+    assert reads == ["roster and drift", "roster and drift"]
 
 
 def test_postgres_home_drift_keeps_raw_enrollment_dates_for_rows_missing_trust(home_postgres_enrollments):
     from maverick_dashboard import home_page
 
-    sidecar, reads = home_postgres_enrollments
+    sidecar, _, reads = home_postgres_enrollments
     sidecar["payroll"]["reviewed_discovery"] = True
     section = {}
     home_page._drift(section)
     assert [row["text"] for row in section["lines"]] == ["payroll: Changed tools"]
-    assert reads == ["roster"]
+    assert reads == ["roster and drift"]
 
 
 def test_postgres_home_drift_falls_back_when_trust_cannot_be_read(home_postgres_enrollments, monkeypatch):
     from maverick import agent_trust
     from maverick_dashboard import home_page
 
-    _, reads = home_postgres_enrollments
+    _, _, reads = home_postgres_enrollments
     monkeypatch.setattr(agent_trust, "registry_from_managed_record", _boom)
     section = {}
     home_page._drift(section)
     assert [row["text"] for row in section["lines"]] == ["payroll: Changed tools"]
-    assert reads == ["roster", "sidecar"]
+    assert reads == ["roster and drift", "sidecar"]
 
 
 def test_postgres_home_drift_refuses_an_unreadable_sidecar(home_postgres_enrollments):
     from maverick import external_agents
     from maverick_dashboard import home_page
 
-    sidecar, reads = home_postgres_enrollments
+    sidecar, _, reads = home_postgres_enrollments
     sidecar["payroll"] = None
     with pytest.raises(external_agents.ExternalAgentsDependencyError):
         home_page._drift({})
-    assert reads == ["roster", "sidecar"]
+    assert reads == ["roster and drift", "sidecar"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_postgres_home_drift_preserves_healthy_roster_if_drift_is_missing_or_corrupt(
+    home_postgres_enrollments, monkeypatch, missing,
+):
+    from maverick_dashboard import _request_memo, home_page
+
+    _, saved, reads = home_postgres_enrollments
+    saved["drift"] = None if missing else {"version": "corrupt"}
+
+    async def render(*_args):
+        section = home_page._read(home_page._section("drift", "", "", ""), home_page._ERRORS["drift"], home_page._drift)
+        assert section["error"] == ("" if missing else home_page._ERRORS["drift"])
+        assert section["lines"] == []
+        assert home_page._roster()[0]["description"] == "Payroll assistant"
+
+    monkeypatch.setattr(_request_memo, "_prime_request_configuration", lambda: None)
+    await _request_memo.RequestMemoMiddleware(render)({"type": "http", "method": "GET", "path": "/"}, None, None)
+    assert reads == ["roster and drift"]
+
+
+def test_postgres_home_retries_independent_authorities_if_combined_read_fails(home_postgres_enrollments):
+    from maverick_dashboard import home_page
+
+    _, state, reads = home_postgres_enrollments
+    state["batch_error"] = OSError("cannot read documents together")
+    section = {}
+    home_page._drift(section)
+    assert [row["text"] for row in section["lines"]] == ["Payroll assistant: Changed tools"]
+    assert reads == ["roster and drift", "roster", "drift"]
+
+
+@pytest.mark.asyncio
+async def test_postgres_home_drift_reads_the_latest_committed_records_in_one_query(
+    records_in_postgres, monkeypatch,
+):
+    from maverick import agent_drift, agent_trust, external_agents, record_documents
+    from maverick_dashboard import _request_memo, home_page
+
+    trust_path, sidecar_path, drift_path = agent_trust.managed_path(), external_agents.registry_path(), agent_drift.store_path()
+    drift = {"payroll": {"baseline": {}, "days": {}, "enrolled_at": 100}}
+    record_documents.at(drift_path).write_text(agent_drift._dump(drift))
+    sidecar = {"payroll": {"enrolled_at": 100, "description": "Payroll assistant"}}
+    record_documents.at(sidecar_path).write_text(json.dumps(sidecar))
+
+    original = record_documents.read_texts
+    batches = []
+
+    def count_batch(*paths):
+        batches.append(paths)
+        return original(*paths)
+
+    monkeypatch.setattr(_request_memo, "_prime_request_configuration", lambda: None)
+    monkeypatch.setattr(record_documents, "read_texts", count_batch)
+    monkeypatch.setattr(external_agents, "enabled", lambda: True)
+    monkeypatch.setattr(agent_drift, "enabled", lambda: True)
+    monkeypatch.setattr(agent_drift, "_evaluate_record", _one_payroll_finding)
+    findings = []
+
+    async def render(*_args):
+        section = {}
+        home_page._drift(section)
+        findings.append([row["text"] for row in section["lines"]])
+
+    read_home = _request_memo.RequestMemoMiddleware(render)
+    scope = {"type": "http", "method": "GET", "path": "/"}
+    await read_home(scope, None, None)
+    sidecar["payroll"].update(enrolled_at=120, description="Replacement assistant")
+    record_documents.at(sidecar_path).write_text(json.dumps(sidecar))
+    await read_home(scope, None, None)
+    drift["payroll"]["enrolled_at"] = 120
+    record_documents.at(drift_path).write_text(agent_drift._dump(drift))
+    await read_home(scope, None, None)
+
+    assert findings == [["Payroll assistant: Changed tools"], [], ["Replacement assistant: Changed tools"]]
+    assert batches == [(trust_path, sidecar_path, drift_path)] * 3
 
 
 # ----------------------------------------------------------------- escaping

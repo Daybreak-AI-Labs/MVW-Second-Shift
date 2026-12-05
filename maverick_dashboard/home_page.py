@@ -5,11 +5,11 @@ on them, each item linking to the place where it is dealt with. It shows only
 what that person's permissions allow (``approve``, ``view``, ``admin``), newest
 and most serious first.
 
-Every source is read on its own. A source that cannot be read becomes one plain
-line in its own section and the rest of the page still renders, so no section
-can take the page down. Nothing is cached between requests, and the page only
-reads: it never runs a drift check, a platform check or sends an alert, and it
-changes no record.
+Each section handles its own read failures. A source that cannot be read
+becomes one plain line in its own section and the rest of the page still
+renders. Nothing is cached between requests, and the page only reads: it
+never runs a drift check, a platform check or sends an alert, and it changes
+no record.
 
 What this module does not do: decide anything, change a setting, or hold state.
 Acting on an item happens on the page the item links to.
@@ -123,14 +123,16 @@ def _agents_enabled() -> bool:
     return bool(external_agents.enabled())
 
 
-def _roster_snapshot() -> tuple[list[dict], dict[str, object] | None]:
+def _roster_snapshot(
+    records: tuple[str | None, str | None] | None = None,
+) -> tuple[list[dict], dict[str, object] | None]:
     from maverick import external_agents, record_documents
 
     from ._request_memo import memoized
 
     def read():
-        if record_documents.using_postgres():
-            return external_agents.roster_with_enrollment_dates()
+        if records is not None or record_documents.using_postgres():
+            return external_agents.roster_with_enrollment_dates(records=records)
         return external_agents.roster(), None
 
     return memoized("home.agent_roster", read)
@@ -141,17 +143,30 @@ def _roster() -> list[dict]:
 
 
 def _drift(section: dict) -> None:
-    from maverick import agent_drift
+    from maverick import agent_drift, agent_trust, external_agents, record_documents
 
     if not _agents_enabled() or not agent_drift.enabled():
         return
+    records = None
+    try:
+        if record_documents.using_postgres():
+            records = record_documents.read_texts(
+                agent_trust.managed_path(), external_agents.registry_path(), agent_drift.store_path(),
+            )
+    except Exception:  # noqa: BLE001 - retry sources independently if the combined read fails
+        pass
+
     enrollment_dates = None
     try:
-        roster, enrollment_dates = _roster_snapshot()
+        roster, enrollment_dates = _roster_snapshot(records[:2] if records is not None else None)
         names = {row["id"]: _agent_name(row) for row in roster}
     except Exception:  # noqa: BLE001 - names are a convenience; the findings do not depend on them
         names = {}
-    rows = agent_drift.roster_view(findings_only=True, enrollment_dates=enrollment_dates)
+    rows = agent_drift.roster_view(
+        findings_only=True,
+        enrollment_dates=enrollment_dates,
+        read_store_text=(lambda: records[2]) if records is not None else None,
+    )
     rows.sort(key=lambda row: (-_DRIFT_RANK.get(row["highest_severity"], 0), -float(row["last_observed_at"] or 0)))
     items: list[dict] = []
     total = 0

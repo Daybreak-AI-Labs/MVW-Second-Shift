@@ -23,7 +23,7 @@ from typing import Any, TypeVar
 T = TypeVar("T")
 
 _READ_ONLY_ROLE_PAGES = frozenset({"/", "/external-agents", "/approvals"})
-_DISPLAY_PAGE_SLOTS = 8
+_DISPLAY_PAGE_SLOTS = 4
 
 _SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "maverick_dashboard_request_memo", default=None,

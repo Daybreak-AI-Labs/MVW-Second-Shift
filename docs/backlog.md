@@ -191,8 +191,13 @@ The saved review reserves the agent ID and exact platform reference. The
 roster and Copilot offer the connection after enrollment completes. Until then
 the agent cannot connect or receive a key. Recovery uses the same review,
 even in a fresh tab after restart.
-Interrupted manual entry and older trust records without a saved review
-still require separate reconciliation. [Trust staging tests](../tests/new/test_discovery_trust_stage.py).
+Interrupted manual entry remains open. Verify first-time manual recovery
+after a save interruption and restart. Require the original administrator
+to resume the exact review. Keep connection and key issuance unavailable
+until completion, then verify one roster entry, one signed enrollment
+event and the exact Copilot guide. Older trust records without a saved
+review still require separate reconciliation.
+[Trust staging tests](../tests/new/test_discovery_trust_stage.py).
 
 ## Release, load and external verification
 
@@ -649,6 +654,56 @@ The slowest HTTP document p95 was 140 ms. Chromium load p95 reached 1.07
 seconds and first contentful paint reached 1.81 seconds at p95. The browser,
 database and app shared the Cloud CPU budget.
 [Signed Chromium navigation](mvw-performance.md#signed-chromium-navigation).
+
+## Seventeenth local verification pass
+
+Home combines the managed trust, enrollment and drift reads in one current
+PostgreSQL statement. The traced comparison used three named-record leases
+per Home request, down from four. Focused tests cover later committed
+changes, independent fallback and corrupt and missing records.
+[Home tests](../tests/new/test_home_page.py).
+
+Opening a pending approval still checks the full card binding and scans
+each version and budget section. Removing unused section hashes reduced
+median process CPU by 0.13–0.29 ms per 26-card review. In the mixed workload,
+median Home render fell by 8–10 ms and slowest page p95 was 100–120 ms
+higher in the two paired runs. The 500-arrival latency item remains open.
+[Render and load evidence](mvw-performance.md#home-record-reads-and-approval-card-validation) ·
+[Card validation tests](../tests/new/test_approval_card_text.py).
+
+The dashboard now uses four display slots per worker. In matched
+per-worker-listener tests, the 500-arrival slowest page p95 fell by about
+310 ms in both orders, to 6.73–6.78 seconds. Shared-listener runs also
+improved in both comparisons, with larger differences in worker
+distribution. All burst agent and Teams fixture actions completed.
+[Display admission evidence](mvw-performance.md#four-display-slots-per-worker).
+
+The next shared-listener check is worker distribution. One worker
+handled up to 306 of 500 arrivals with all four workers ready.
+
+The release source completed all 100 pages under two seconds in both
+listener modes and all 2,000 steady-load pages under one second. Every
+serial call finished under 200 ms. These checks shared the Cloud CPU
+quota. The deployment resource limits and the earlier 5.19-second
+hosted mark still need a comparable run.
+
+The installed wheel verified the four-slot limit and a single Home
+batch before and after a clean two-worker restart. PostgreSQL row
+security remained active. The exact approval binding, encrypted records,
+and two signed Teams receipts survived the restart and duplicate replay.
+
+Signed Chromium confirmed the latest Home enrollment on both workers.
+Home stopped showing the older finding after the enrollment changed.
+An unreadable drift record showed an error in that section while the
+agent roster, platform status and pending approvals rendered. The
+restored finding and a native approval with one signed audit vote
+survived replacement workers.
+
+The admission test confirms four active requests and completion of all 24
+queued requests. After updating its previous eight-slot expectation, both
+full PostgreSQL suites passed 4,975 tests and skipped 63. Ruff and the
+diff check passed.
+[Admission test](../tests/new/test_session_expiry.py).
 
 ## Previous work carried forward
 
