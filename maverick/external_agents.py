@@ -4187,7 +4187,7 @@ def _roster_rows(registry: dict, sidecar: dict[str, dict], *, legacy_allowed: bo
     return out
 
 
-def _execution_history(agent_id: str) -> dict:
+def _execution_history(agent_id: str, *, world: Any) -> dict:
     """Bounded read-only metadata; no approval repair or private request data."""
     entries = (_load_sidecar(strict=True).get(agent_id) or {}).get("executions") or {}
     if not isinstance(entries, dict) or any(not isinstance(e, dict) for e in entries.values()):
@@ -4215,8 +4215,7 @@ def _execution_history(agent_id: str) -> dict:
                     row[key] = stamp
             if row["status"] == "pending" and entry.get("approval_id"):
                 try:
-                    from .world_model import open_world
-                    approval = open_world().get_approval(int(entry["approval_id"]))
+                    approval = world.get_approval(int(entry["approval_id"]))
                     row["approval_status"] = approval.status if approval else "unknown"
                 except Exception:
                     row["approval_status"] = "unknown"
@@ -4227,42 +4226,44 @@ def _execution_history(agent_id: str) -> dict:
             "displayed_count": len(rows), "limit": 20, "retention_seconds": _EXECUTION_TTL_SECONDS}}
 
 
-def agent_detail(agent_id: str) -> dict:
+def agent_detail(agent_id: str, *, world_factory=None) -> dict:
     """One agent's roster row + its Operating Record footprint."""
     rows = [r for r in roster() if r["id"] == agent_id]
     if not rows:
         raise ExternalAgentsError(f"agent {agent_id!r} is not enrolled")
     row = rows[0]
-    row.update(_execution_history(agent_id))
     principal = f"agent:{agent_id}"
-    from .world_model import open_world
+    from .world_model import close_world_if_owned, open_world
 
     try:
-        w = open_world()
+        w = (world_factory or open_world)()
     except Exception as exc:
         raise ExternalAgentsDependencyError("The agent's Operating Record could not be read.") from exc
     try:
-        row["record"] = w.total_spend(owner=principal)
-        row["episodes"] = [
-            {"goal_id": e.goal_id, "started_at": e.started_at,
-             "ended_at": e.ended_at, "outcome": e.outcome,
-             "cost_dollars": e.cost_dollars}
-            for e in w.list_episodes(limit=10, owner=principal)]
-    except Exception as e:
-        log.warning("external_agents: world lookup failed for %r: %s",
-                    agent_id, e)
-        row["record"] = {}
-        row["episodes"] = []
-    try:
-        live_runs = w._list_live_external_goals(agent_id)
-        row["live_runs"] = [
-            {"goal_id": goal_id, "state": "live" if expired_at is None else "expired",
-             "heartbeat_at": heartbeat_at, "expired_at": expired_at}
-            for goal_id, heartbeat_at, expired_at in live_runs
-        ]
-    except Exception as exc:
-        raise ExternalAgentsDependencyError("The agent's live run status could not be read.") from exc
-    return row
+        row.update(_execution_history(agent_id, world=w))
+        try:
+            row["record"] = w.total_spend(owner=principal)
+            row["episodes"] = [
+                {"goal_id": e.goal_id, "started_at": e.started_at,
+                 "ended_at": e.ended_at, "outcome": e.outcome,
+                 "cost_dollars": e.cost_dollars}
+                for e in w.list_episodes(limit=10, owner=principal)]
+        except Exception as e:
+            log.warning("external_agents: world lookup failed for %r: %s", agent_id, e)
+            row["record"] = {}
+            row["episodes"] = []
+        try:
+            row["live_runs"] = [
+                {"goal_id": goal_id, "state": "live" if expired_at is None else "expired",
+                 "heartbeat_at": heartbeat_at, "expired_at": expired_at}
+                for goal_id, heartbeat_at, expired_at in w._list_live_external_goals(agent_id)
+            ]
+        except Exception as exc:
+            raise ExternalAgentsDependencyError("The agent's live run status could not be read.") from exc
+        return row
+    finally:
+        if world_factory is None:
+            close_world_if_owned(w)
 
 
 def status(*, rows: list[dict] | None = None) -> dict:

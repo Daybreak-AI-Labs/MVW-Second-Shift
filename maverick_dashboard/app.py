@@ -467,14 +467,16 @@ def _sweep_live_runs_once() -> float:
     try:
         if not external_agents.enabled():
             return _LIVE_RUN_EXPIRY_MAX_DELAY
-        from maverick.live_run_expiry import live_run_window_seconds, sweep_live_external_runs
+        from maverick.live_run_expiry import live_run_window_seconds
 
         deployment = set_tenant(current_tenant_id_strict())
         try:
             window = live_run_window_seconds()
             if window is None or window == 0:
                 return _LIVE_RUN_EXPIRY_MAX_DELAY
-            sweep_live_external_runs(window)
+            # Use the initialized dashboard store, so a routine tick does not
+            # reconnect and repeat its backend schema/readiness checks.
+            _world()._expire_live_external_goals(window=window, limit=50)
         finally:
             reset_tenant(deployment)
         return min(_LIVE_RUN_EXPIRY_MAX_DELAY, max(1.0, window / 4.0))

@@ -24,7 +24,7 @@ from maverick_dashboard import app as dashboard
 def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
     monkeypatch, enabled, setting, expected_window, delay,
 ):
-    from maverick import config, external_agents, live_run_expiry, paths
+    from maverick import config, external_agents, live_run_expiry, paths, world_model
 
     monkeypatch.setenv("MAVERICK_TENANT", "installation")
     monkeypatch.setattr(config, "load_config", dict)
@@ -34,18 +34,33 @@ def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
     else:
         monkeypatch.setenv("MAVERICK_ORPHAN_RECLAIM_SECONDS", setting)
     checked = []
+    worlds = []
     sweeps = []
 
     def feature():
         checked.append(paths.current_tenant_id_strict())
         return enabled
 
-    def sweep(window):
-        sweeps.append((paths.current_tenant_id_strict(), window))
-        return 0
+    class CachedWorld:
+        def _expire_live_external_goals(self, *, window, limit):
+            sweeps.append((paths.current_tenant_id_strict(), window, limit))
+            return 0
+
+        def close(self):
+            pytest.fail("The timer must not close the dashboard's cached world")
+
+    cached = CachedWorld()
+
+    def cached_world():
+        worlds.append(paths.current_tenant_id_strict())
+        return cached
+
+    def reopen_world():
+        pytest.fail("The timer must reuse the dashboard's cached world")
 
     monkeypatch.setattr(external_agents, "enabled", feature)
-    monkeypatch.setattr(live_run_expiry, "sweep_live_external_runs", sweep)
+    monkeypatch.setattr(dashboard, "_world", cached_world)
+    monkeypatch.setattr(world_model, "open_world", reopen_world)
     if not enabled:
         def unnecessary_check():
             pytest.fail("Expiry settings should not be read when the agent API is disabled")
@@ -60,7 +75,8 @@ def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
         paths.reset_tenant(request)
 
     assert checked == ["installation"]
-    assert sweeps == ([] if expected_window is None else [("installation", expected_window)])
+    assert worlds == ([] if expected_window is None else ["installation"])
+    assert sweeps == ([] if expected_window is None else [("installation", expected_window, 50)])
 
 
 @pytest.mark.asyncio

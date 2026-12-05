@@ -32,16 +32,3 @@ def live_run_window_seconds() -> float | None:
 def valid_heartbeat(stamp: object) -> bool:
     """Missing or corrupt liveness is not proof that a run can continue."""
     return type(stamp) in (int, float) and 0 < stamp < math.inf
-
-
-def sweep_live_external_runs(window: float) -> int:
-    """Persist a bounded batch of expirations in the configured workspace."""
-    if not 0 < window < math.inf:
-        return 0
-    from .world_model import close_world_if_owned, open_world
-
-    world = open_world()
-    try:
-        return world._expire_live_external_goals(window=window, limit=50)
-    finally:
-        close_world_if_owned(world)

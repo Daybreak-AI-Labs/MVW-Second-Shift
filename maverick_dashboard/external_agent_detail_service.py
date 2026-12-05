@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request
 
 from maverick import external_agents
 
+from ._shared import _world
 from .auth import require_page_permission
 
 _STATUS = {"executed": ("Request completed", "active"), "failed": ("Request failed", "failure"),
@@ -50,7 +51,7 @@ def _live_run_readback(runs: object) -> list[dict]:
 def detail_for(request: Request, agent_id: str):
     require_page_permission(request, "/external-agents")
     try:
-        detail = external_agents.agent_detail(agent_id)
+        detail = external_agents.agent_detail(agent_id, world_factory=_world)
         detail["live_runs"] = _live_run_readback(detail.get("live_runs", []))
     except external_agents.ExternalAgentsDependencyError as exc:
         raise HTTPException(503, "Saved agent status is unavailable. Reload before deciding what to do next.") from exc

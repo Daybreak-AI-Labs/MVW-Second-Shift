@@ -10,7 +10,7 @@ from copy import deepcopy
 import pytest
 
 from maverick import external_agents, record_documents, world_model
-from maverick_dashboard import ui_visibility
+from maverick_dashboard import _shared, ui_visibility
 from tests.new import test_workspace_copilot as copilot
 
 person = copilot.person
@@ -28,8 +28,8 @@ def live_listing(monkeypatch):
     saved = {"helpdesk": [_LIVE, _EXPIRED], "helpdesk-staging": []}
     original = external_agents.agent_detail
 
-    def detail(agent_id):
-        result = original(agent_id)
+    def detail(agent_id, **kwargs):
+        result = original(agent_id, **kwargs)
         if agent_id in saved:
             result["live_runs"] = deepcopy(saved[agent_id])
         return result
@@ -164,3 +164,38 @@ def test_unreadable_heartbeat_in_a_saved_live_run_is_not_hidden(person, path):
     assert "Saved agent status is unavailable. Reload before deciding what to do next." in response.text
     assert "Private synthetic scorecard run" not in response.text
     assert "No task reports yet" not in response.text
+
+
+def test_signed_scorecard_reuses_dashboard_world_without_reopening_or_closing_it(person, monkeypatch):
+    world = _shared._world()
+    goal_id = external_agents.start_run(
+        "helpdesk", {"title": "Synthetic scorecard task"},
+        world_factory=lambda: world, halt_world_factory=lambda: world,
+    )["goal_id"]
+    reads = []
+    lifecycle = []
+    read_live = world._list_live_external_goals
+
+    def observe(agent_id):
+        reads.append(agent_id)
+        return read_live(agent_id)
+
+    def reopen(*_args, **_kwargs):
+        lifecycle.append("open")
+        raise AssertionError("The scorecard must borrow the existing dashboard world.")
+
+    def close():
+        lifecycle.append("close")
+        raise AssertionError("The borrower must not close the dashboard world.")
+
+    monkeypatch.setattr(world_model, "open_world", reopen)
+    monkeypatch.setattr(world, "_list_live_external_goals", observe)
+    monkeypatch.setattr(world, "close", close)
+    viewer = person("viewer")
+    native = viewer.get(_PRIMARY)
+    api = viewer.get("/api/v1" + _PRIMARY)
+    assert lifecycle == []
+    assert reads == ["helpdesk", "helpdesk"]
+    assert native.status_code == api.status_code == 200
+    assert f"Task {goal_id}</th>" in native.text
+    assert [row["goal_id"] for row in api.json()["live_runs"]] == [goal_id]
