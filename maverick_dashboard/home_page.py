@@ -110,7 +110,7 @@ def _approvals(section: dict, request: Request) -> None:
         items.append({
             "text": redact(title)[0][:200],
             "detail": f"{who}{humanize(risk) or 'Unrated'} risk, asked {_day(float(row.requested_at))}.",
-            "href": f"/approvals#approval-{row.id}",
+            "href": f"/approvals?review={row.id}#approval-{row.id}",
             "severity": "high" if risk in ("high", "critical") else "medium",
             "at": float(row.requested_at or 0),
         })

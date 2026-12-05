@@ -139,7 +139,7 @@ def test_each_role_sees_exactly_the_sections_its_permissions_allow(person, insta
     assert ("Waiting for your decision" in html) == ("approvals" in EXPECTED[role])
     assert ("Access keys that are ending" in html) == ("keys" in EXPECTED[role])
     assert ("Alerts are switched off" in html) == ("alerts" in EXPECTED[role])
-    assert ("/approvals#approval-" in html) == ("approvals" in EXPECTED[role])
+    assert ("/approvals?review=" in html) == ("approvals" in EXPECTED[role])
 
 
 def test_the_sidebar_offers_home_to_everyone_and_approvals_only_to_those_who_may_decide(person):
@@ -178,11 +178,44 @@ def test_page_admission_and_navigation_share_one_current_visibility_read(person,
 def test_each_item_links_to_where_it_is_fixed(person, installation, monkeypatch):
     _everything_needing_attention(person, installation, monkeypatch)
     html = _home(person("admin"))
-    assert re.search(r'href="/approvals#approval-\d+"', html)
+    assert re.search(r'href="/approvals\?review=(\d+)#approval-\1"', html)
     assert 'href="/external-agents/payroll#agent-drift"' in html
     assert 'href="/external-agents/helpdesk"' in html and 'href="/external-agents/billing"' in html
     assert 'href="/external-agents/expiring"' in html
     assert 'href="/external-agents#platform-checks"' in html and 'href="/external-agents#alert-delivery"' in html
+
+
+def test_known_home_approval_link_opens_only_its_visible_request(person):
+    from maverick_dashboard._shared import _world
+
+    world = _world()
+    first = world.create_approval("external:helpdesk:review_invoice", scope="Synthetic invoice",
+                                  provenance="external_agents", requested_by="agent:helpdesk")
+    other = world.create_approval("external:helpdesk:review_contract", scope="Synthetic contract",
+                                  provenance="external_agents", requested_by="agent:helpdesk")
+    private = world.create_approval("Private employee fixture", requested_by="user:operator")
+    approver = person("approver")
+    home = _home(approver)
+    exact_href = f"/approvals?review={first}#approval-{first}"
+    assert f'href="{exact_href}"' in home
+    assert f'href="/approvals?review={other}#approval-{other}"' in home
+    assert f'href="/approvals?review={private}#approval-{private}"' not in home
+    assert "Private employee fixture" not in home
+    assert '<a class="btn btn--primary" href="/approvals">Approvals</a>' in home
+    assert 'href="/approvals">Open approvals</a>' in home
+
+    exact = approver.get(exact_href)
+    assert exact.status_code == 200
+    assert f'id="approval-{first}"' in exact.text
+    assert f'id="approval-{other}"' not in exact.text
+    whole = approver.get(f"/approvals#approval-{first}")
+    assert whole.status_code == 200
+    assert f'id="approval-{first}"' in whole.text and f'id="approval-{other}"' in whole.text
+    assert f'id="approval-{private}"' not in whole.text
+
+    viewer = person("viewer")
+    assert f'href="{exact_href}"' not in _home(viewer)
+    assert viewer.get(exact_href).status_code == 403
 
 
 def test_what_needs_attention_is_named_in_plain_words(person, installation, monkeypatch):
@@ -226,7 +259,9 @@ def test_home_formats_only_the_five_highest_priority_visible_approvals(monkeypat
     monkeypatch.setattr(secret_detector, "redact", track)
     section = {}
     home_page._approvals(section, None)
-    assert [item["href"] for item in section["lines"]] == [f"/approvals#approval-{index}" for index in (3, 2, 1, 9, 8)]
+    assert [item["href"] for item in section["lines"]] == [
+        f"/approvals?review={index}#approval-{index}" for index in (3, 2, 1, 9, 8)
+    ]
     assert section["count"] == 9
     assert formatted == [item["text"] for item in section["lines"]]
 
