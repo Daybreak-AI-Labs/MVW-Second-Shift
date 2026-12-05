@@ -2,7 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import socket
+import sys
+from contextlib import nullcontext
+from itertools import cycle
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import psycopg
@@ -10,7 +18,7 @@ import pytest
 import uvicorn
 from uvicorn import supervisors
 
-from tools import load_check
+from tools import load_check, mvw_benchmark
 from tools.load_check import OP_NAMES
 from tools.load_check import test_database as load_database
 from tools.mvw_benchmark import Workload, _TrafficClient, target_failures
@@ -122,6 +130,132 @@ def test_an_incomplete_run_cannot_pass_the_release_targets():
     report["burst"]["Home"]["count"] -= 1
 
     assert target_failures(report) == ["The burst workload did not record every scheduled request."]
+
+
+@pytest.mark.parametrize("listener", [None, "native-shared", "native-per-worker"])
+def test_worker_container_keeps_legacy_run_app_signature(monkeypatch, listener):
+    payload = ["local fixture", 500, 8, False, 4, 8 * 1024**3, 4, 20_000, 0]
+    if listener:
+        payload.append(listener)
+
+    launched = []
+
+    def legacy_run_app(pipe, directory, dsn, people, pool, workers, population, recorders):
+        launched.append((dsn, people, pool, workers, population, recorders))
+
+    def native_run_app(*args, listener_mode):
+        assert listener_mode == listener
+        legacy_run_app(*args)
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(
+        Path, "read_text",
+        lambda value: {"cpu.max": "400000 100000", "memory.max": str(8 * 1024**3)}[value.name],
+    )
+    monkeypatch.setattr(mvw_benchmark, "run_app", native_run_app if listener else legacy_run_app)
+    mvw_benchmark.inside()
+    assert launched == [("local fixture", 500, 8, 4, 20_000, 0)]
+
+
+@pytest.mark.parametrize("listener", [None, "native-shared", "native-per-worker"])
+def test_cli_sends_listener_only_for_native_mode(monkeypatch, tmp_path, listener):
+    native_output = "native access output\n"
+    stdout = io.StringIO(json.dumps(["http://127.0.0.1:7654", "", [], ""]) + "\n" + native_output)
+    stdin = Mock()
+
+    async def measure(payload, args, monitor, database):
+        assert payload[0] == "http://127.0.0.1:7654"
+        assert args.listener == (listener or "fixture")
+        return _report()
+
+    monkeypatch.setenv("SECOND_SHIFT_LOAD_DSN", "local fixture")
+    monkeypatch.setattr(mvw_benchmark, "test_database", lambda dsn: nullcontext((None, "fixture", "private fixture")))
+    monkeypatch.setattr(mvw_benchmark.subprocess, "Popen", lambda *args, **kwargs: nullcontext(
+        SimpleNamespace(stdin=stdin, stdout=stdout),
+    ))
+    monkeypatch.setattr(mvw_benchmark.subprocess, "run", Mock())
+    monkeypatch.setattr(mvw_benchmark, "measure_resources", measure)
+    arguments = ["mvw_benchmark", "--cpus", "4", "--memory-gib", "8", "--workers", "4",
+                 "--output", str(tmp_path / "result.json")]
+    if listener:
+        arguments.extend(["--listener", listener])
+    monkeypatch.setattr(sys, "argv", arguments)
+    assert mvw_benchmark.main() == 0
+    payload = ["private fixture", 500, 8, False, 4, 8 * 1024**3, 4, 0, 0]
+    assert json.loads(stdin.write.call_args.args[0]) == payload + ([listener] if listener else [])
+    assert stdout.read() == ("" if listener else native_output)
+
+
+def test_native_per_worker_cli_rejects_one_worker(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sys, "argv", ["mvw_benchmark", "--cpus", "4", "--memory-gib", "8",
+                                     "--output", str(tmp_path / "result.json"), "--listener", "native-per-worker"])
+    with pytest.raises(SystemExit, match="2"):
+        mvw_benchmark.main()
+    assert "at least two workers" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("headers", "expected"), [
+    (["101", "101", "102", "103"], {101, 102, 103}),
+    (["101"], "only 1 of 3"),
+    ([""], "valid worker PID"),
+    (["-10"], "valid worker PID"),
+    (["101", "102", "103", "104"], "more than 3"),
+])
+async def test_native_readiness_requires_distinct_healthy_workers(monkeypatch, headers, expected):
+    original_client = httpx.AsyncClient
+    statuses = cycle([503, 200, 200, 200, 200])
+    reported = cycle(headers)
+    probes = []
+
+    def respond(request):
+        assert request.url.path == "/readyz" and request.headers["Connection"] == "close"
+        probes.append(request)
+        return httpx.Response(next(statuses), headers={"X-Second-Shift-Benchmark-Worker": next(reported)})
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["limits"].max_keepalive_connections == 0
+        return original_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(mvw_benchmark, "_NATIVE_READY_WAVES", 2)
+    if isinstance(expected, set):
+        assert await mvw_benchmark.wait_for_native_workers("http://127.0.0.1:7654", 3) == expected
+    else:
+        with pytest.raises(RuntimeError, match=expected):
+            await mvw_benchmark.wait_for_native_workers("http://127.0.0.1:7654", 3)
+    assert len(probes) <= 32
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", ["fixture", "native-shared"])
+async def test_native_readiness_precedes_measured_requests_and_records_topology(monkeypatch, listener):
+    calls = []
+
+    async def ready(origin, workers):
+        assert (origin, workers) == ("http://127.0.0.1:7654", 4)
+        calls.append("ready")
+        return {101, 102, 103, 104}
+
+    async def measure(startup, args):
+        calls.append("measure")
+        await asyncio.sleep(0)  # let the monitor start its first sample
+        return _report()
+
+    monkeypatch.setattr(mvw_benchmark, "wait_for_native_workers", ready)
+    monkeypatch.setattr(mvw_benchmark, "measure", measure)
+    monitor = Mock()
+    monitor.execute.return_value.fetchone.return_value = (1, 0, 0)
+    report = await mvw_benchmark.measure_resources(
+        ["http://127.0.0.1:7654", "", [], ""], SimpleNamespace(listener=listener, workers=4), monitor, "fixture",
+    )
+    if listener == "fixture":
+        assert calls == ["measure"] and "benchmark" not in report
+    else:
+        assert calls == ["ready", "measure"]
+        assert report["benchmark"] == {"listener": listener, "configured_workers": 4, "ready_workers_observed": 4}
+    assert target_failures(report) == []
 
 
 @pytest.mark.asyncio

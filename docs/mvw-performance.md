@@ -1211,3 +1211,27 @@ tail increased in the first pair and moved by 19 ms in the second. The app
 keeps four display slots per worker. Comparing the current build with the
 hosted 5.19-second browser result still requires separate app and PostgreSQL
 resource limits.
+
+### Per-worker listeners with four display slots
+
+Two pairs compared the native launch modes on `23b307d` with Uvicorn 0.54.0.
+Both modes used four workers, four display slots per worker, 20,000 synthetic
+people, 500 signed page arrivals, 25 live-agent workflows and one Teams
+decision. The app, database and load driver shared the Cloud CPU quota.
+The socket checks found one serving socket shared by all workers in the
+shared mode and four distinct serving sockets in the per-worker mode.
+Accepted sockets had TCP_NODELAY in both modes.
+
+| Run order | Busiest worker | Home p95 | Outside agents p95 | Approvals p95 | Queue p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First pair, shared listener | 204 | 8.00 s | 7.89 s | 7.98 s | 7.59 s | 69 / 500 |
+| First pair, per-worker listeners | 134 | 6.98 s | 6.86 s | 6.83 s | 6.56 s | 76 / 500 |
+| Second pair, per-worker listeners | 135 | 6.36 s | 6.30 s | 6.44 s | 6.01 s | 92 / 500 |
+| Second pair, shared listener | 260 | 8.05 s | 8.09 s | 7.96 s | 7.63 s | 79 / 500 |
+
+All pages, agent workflows and Teams decisions succeeded in all four runs.
+The per-worker mode distributed fresh connections more evenly and shortened
+the 500-arrival queue tail by about one to one and a half seconds in the
+matched pairs. The Azure kit keeps the shared listener. Validate the opt-in
+with the target image, app and database limits, and ingress connection reuse
+before using it in Azure.

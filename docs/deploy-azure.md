@@ -622,6 +622,24 @@ The Azure kit uses the shared listener. Verify the speed gates under the
 deployment's resource limits before enabling the option there.
 [Round 4 speed gates](../handoff/codex-round-4.md).
 
+To measure the production launcher on a host with independent app and
+database CPU and memory limits, use a disposable loopback PostgreSQL service
+and set `SECOND_SHIFT_LOAD_DSN` for the benchmark. Run the same image once
+with `--listener native-shared` and once with `--listener native-per-worker`.
+The driver verifies readiness on each worker before recording timings. The
+per-worker run requires Uvicorn 0.54.x in the tested image.
+
+```bash
+python -m tools.mvw_benchmark --image second-shift:benchmark \
+  --listener native-per-worker --cpus 4 --memory-gib 8 --workers 4 \
+  --pool-size 8 --mvw --population 20000 --seconds 120 --require-targets \
+  --output ./benchmark-per-worker.json
+```
+
+For the 500-arrival browser tail with live agent traffic, replace the workload
+options `--mvw --population 20000 --seconds 120 --require-targets` with
+`--mixed-live --population 20000 --burst 500 --agents 25` in both runs.
+
 ## Local verification
 
 ```bash

@@ -17,6 +17,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 import httpx
 
@@ -26,6 +27,10 @@ PAGES = tuple(zip(OP_NAMES[:3], ("/", "/external-agents", "/approvals"), strict=
 _PAGE_TITLES = {name: f"<title>{name} · Second Shift</title>".encode() for name, _ in PAGES}
 # Retire idle sockets before Uvicorn's five-second keepalive expires.
 _CLIENT_IDLE_SECONDS = 3
+# This driver is also copied on its own into older benchmark checkouts.
+_LISTENER_MODES = ("fixture", "native-shared", "native-per-worker")
+_NATIVE_READY_HEADER = "X-Second-Shift-Benchmark-Worker"
+_NATIVE_READY_WAVES = 60
 
 
 class _StartupPipe:
@@ -39,7 +44,10 @@ class _StartupPipe:
 def inside():
     """Run only inside the local benchmark container. Credentials travel over pipes."""
     (dsn, people, pool_size, profile, expected_cpu, expected_memory, workers,
-     population, recorders) = json.loads(sys.stdin.readline())
+     population, recorders, *listener_option) = json.loads(sys.stdin.readline())
+    if len(listener_option) > 1 or (listener_option and listener_option[0] not in _LISTENER_MODES):
+        raise RuntimeError("The benchmark received an invalid listener mode.")
+    listener = listener_option[0] if listener_option else "fixture"
     quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
     memory = Path("/sys/fs/cgroup/memory.max").read_text().strip()
     if quota == "max" or int(quota) / int(period) != expected_cpu or memory != str(expected_memory):
@@ -49,7 +57,11 @@ def inside():
         with TemporaryDirectory(prefix="second-shift-mvw-") as directory:
             if profile:
                 recorder.enable()
-            run_app(_StartupPipe(), directory, dsn, people, pool_size, workers, population, recorders)
+            launch = (_StartupPipe(), directory, dsn, people, pool_size, workers, population, recorders)
+            if listener == "fixture":
+                run_app(*launch)
+            else:
+                run_app(*launch, listener_mode=listener)
     finally:
         if profile:
             recorder.disable()
@@ -200,6 +212,48 @@ async def wait_for_ready(client):
             pass
         await asyncio.sleep(0.2)
     raise RuntimeError("The local benchmark app did not become ready.")
+
+
+async def wait_for_native_workers(origin, workers):
+    """Check each native worker over fresh loopback connections before the workload."""
+    try:
+        address = httpx.URL(origin)
+    except (TypeError, httpx.InvalidURL):
+        raise RuntimeError("Native readiness requires the benchmark's loopback address.") from None
+    if (address.scheme != "http" or address.host != "127.0.0.1" or not address.port
+            or address.userinfo or address.path != "/" or address.query or address.fragment):
+        raise RuntimeError("Native readiness requires the benchmark's loopback address.")
+
+    async def probe(client):
+        try:
+            return await client.get("/readyz")
+        except httpx.TransportError:
+            return None
+
+    ready = set()
+    width = min(32, 4 * workers)
+    try:
+        async with asyncio.timeout(30), httpx.AsyncClient(
+            base_url=address, trust_env=False, timeout=2, headers={"Connection": "close"},
+            limits=httpx.Limits(max_connections=width, max_keepalive_connections=0),
+        ) as client:
+            for _ in range(_NATIVE_READY_WAVES):
+                replies = await asyncio.gather(*(probe(client) for _ in range(width)))
+                for response in replies:
+                    if response is None or response.status_code != 200:
+                        continue
+                    pid = response.headers.get(_NATIVE_READY_HEADER, "")
+                    if not (1 <= len(pid) <= 10 and pid.isascii() and pid.isdecimal() and pid[0] != "0"):
+                        raise RuntimeError("Native benchmark readiness did not report a valid worker PID.")
+                    ready.add(int(pid))
+                if len(ready) > workers:
+                    raise RuntimeError(f"Native readiness reported more than {workers} configured workers.")
+                if len(ready) == workers:
+                    return ready
+                await asyncio.sleep(.5)
+    except TimeoutError:
+        pass
+    raise RuntimeError(f"Native readiness confirmed only {len(ready)} of {workers} configured workers.")
 
 
 async def serial(client, token, person, key, cards):
@@ -410,6 +464,8 @@ async def measure(payload, args):
 
 async def measure_resources(payload, args, monitor_connection, database_name):
     """Sample database contention alongside the measured workload."""
+    listener = getattr(args, "listener", "fixture")
+    ready_workers = None if listener == "fixture" else await wait_for_native_workers(payload[0], args.workers)
     complete = asyncio.Event()
     samples = []
 
@@ -436,6 +492,9 @@ async def measure_resources(payload, args, monitor_connection, database_name):
         await task
     totals = tuple(map(max, zip(*samples, strict=True)))
     result["database"] = dict(zip(("peak_connections", "peak_active", "peak_lock_waits"), totals, strict=True))
+    if ready_workers is not None:
+        result["benchmark"] = {"listener": listener, "configured_workers": args.workers,
+                               "ready_workers_observed": len(ready_workers)}
     return result
 
 
@@ -473,6 +532,12 @@ def target_failures(report, *, seconds=120):
     return failures
 
 
+def _discard_worker_output(stream):
+    # Native access logging must not fill the startup pipe during the timed run.
+    while stream.read(8192):
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="second-shift:benchmark")
@@ -480,6 +545,8 @@ def main():
     parser.add_argument("--memory-gib", type=int, required=True)
     parser.add_argument("--pool-size", type=int, default=8)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--listener", choices=_LISTENER_MODES, default="fixture",
+                        help="start the application through the fixture or its native listener")
     parser.add_argument("--people", type=int, default=500)
     parser.add_argument("--agents", type=int, default=100)
     parser.add_argument("--burst", type=int, default=100)
@@ -495,6 +562,10 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.burst <= args.people or min(args.agents, args.pool_size, args.seconds, args.workers) < 1:
         parser.error("Choose positive workload counts and a burst no larger than the number of people.")
+    if args.listener == "native-per-worker" and args.workers < 2:
+        parser.error("The native per-worker listener requires at least two workers.")
+    if args.listener != "fixture" and args.workers > 8:
+        parser.error("The native listener supports at most eight workers.")
     if (not 0 <= args.population <= 50_000 or not 0 <= args.recorders <= 2_500 or args.seconds > 3600
             or (args.mvw and (args.people < 500 or args.agents < 25))
             or (args.profile and (args.mvw or args.recorders))
@@ -521,20 +592,30 @@ def main():
             "-c", "from tools.mvw_benchmark import inside; inside()",
         ]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+            output_reader = None
             try:
-                process.stdin.write(json.dumps([
+                startup_options = [
                     isolated_dsn, 1 if args.profile else args.people, args.pool_size, args.profile,
                     args.cpus, args.memory_gib * 1024 ** 3, args.workers, args.population, args.recorders,
-                ]) + "\n")
+                ]
+                if args.listener != "fixture":
+                    startup_options.append(args.listener)
+                process.stdin.write(json.dumps(startup_options) + "\n")
                 process.stdin.close()
                 startup = process.stdout.readline()
                 if not startup:
                     raise RuntimeError("The local benchmark app could not start. Read the container error.")
-                report = asyncio.run(measure_resources(json.loads(startup), args, monitor_connection, database_name))
+                startup_payload = json.loads(startup)
+                if args.listener != "fixture":
+                    output_reader = Thread(target=_discard_worker_output, args=(process.stdout,), daemon=True)
+                    output_reader.start()
+                report = asyncio.run(measure_resources(startup_payload, args, monitor_connection, database_name))
                 output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
                 print(output)
             finally:
                 subprocess.run(["docker", "stop", "--time", "10", name], check=False, stdout=subprocess.DEVNULL)
+                if output_reader is not None:
+                    output_reader.join(timeout=2)
     failures = target_failures(report, seconds=args.seconds) if args.require_targets else []
     for message in failures:
         print(message, file=sys.stderr)
