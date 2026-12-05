@@ -5113,6 +5113,53 @@ stayed waiting and unenrolled. No agent key, provider, public delivery
 change or real publishing was involved. The scratch service was removed
 and the shared preview is unchanged.
 
+## One hundred and eighth local verification pass
+
+For SS-06 and SS-10, dormant runtime `116d0b6` reads the locator for
+each vote in the same workspace-scoped database snapshot as the Factory
+approval. After the database transaction ends, it validates the exact
+version and quorum and checks the retained signed audit rows. The check
+matches the approval ID, decision identity, status and saved vote time.
+The validated decision identity binds the workspace and voter without
+comparing the signed display name to a current privacy setting.
+
+It opens only the addressed days, once per day, with the existing
+day-reader bounds of 10,000 rows and 16 MiB and an aggregate limit of
+eight days. It refuses an incomplete, mismatched or over-limit quorum.
+No missing locator is backfilled, and it does not search other days.
+This checks retained signed rows, not historical approver roles, the
+whole audit archive, or permission to publish. No public Audit read,
+approval delivery, schema, release or rollback behavior changed.
+
+The `codex/factory-verified-audit-quorum` candidate, with tests-only
+child `663aec4`, passed 306 focused SQLite tests and 13 skips in each
+posture. Nineteen new cases covered real distinct votes, same-day and
+cross-day grouping, anonymized evidence, mismatches, missing or damaged
+segments, restored reads, and vote, row, byte and total-day bounds.
+Ruff and whitespace checks passed.
+
+Two cases passed in each configuration on restricted PostgreSQL 16
+with forced RLS and a size-eight pool. Two real same-day signed votes
+used one file open and one full day scan after the World checkout was
+returned. The snapshot used one application SELECT plus tenant binding
+and retained the separate raw workspace and encoded vote scope. An
+unaddressed legacy delivery still passed the database-only checker but
+failed signed verification before file access. Foreign or unbound scope
+also refused before file access. Stored rows, revisions, signed bytes
+and the waiting Factory version were unchanged. The disposable database
+was removed. This measured query and file operations, not latency.
+
+An installed SQLite fixture used native signed submission and two
+distinct native reviewers. The pending votes were delivered through
+the private adapter to the same Audit day. In a clean process the
+verified loader closed its World read and made one two-hash proof call.
+It refused while the owned day was unavailable, then returned the
+original receipt after the file was restored byte-for-byte. The
+independent signature check passed, verification did not write, and the
+Factory record remained waiting and unenrolled. No public proof route,
+provider, access key or publishing was enabled. The fixture was removed
+and the sample preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
