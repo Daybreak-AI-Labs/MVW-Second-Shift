@@ -3127,6 +3127,30 @@ class PostgresWorldModel:
         approvers, audit_pending = row[-2:]
         return _approval_state_view(approval, _single_approver(approval, approvers), int(audit_pending))
 
+    def approval_decision_summary(self, approval_id: int) -> dict | None:
+        """Describe a saved vote, without reading approval content or receipts."""
+        from ..world_model import _with_single_decider
+
+        scope, params = _approval_outbox_scope("a.tenant_id")
+        # The vote is already recorded in this exact workspace. No sealed
+        # columns are selected, so this read does not need the migration marker.
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "SELECT a.status, a.approvals_required, a.decided_by, "
+                "ARRAY(SELECT s.approver FROM approval_signoffs s "
+                "WHERE s.approval_id = a.id AND s.decision = 'approved' "
+                "ORDER BY s.decided_at, s.approver) "
+                f"FROM approvals a WHERE a.id = %s AND {scope}",
+                (approval_id, *params),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        status, required, decided_by, approved = row
+        required = max(1, int(required or 1))
+        return {"status": status, "approvals_required": required,
+                "approved_count": distinct_people(_with_single_decider(status, required, decided_by, approved))}
+
     def pending_approval_signoffs(self, approval_ids: list[int]) -> dict[int, list[str]]:
         """Approved votes on the requested rows that are pending in this tenant."""
         if not approval_ids:

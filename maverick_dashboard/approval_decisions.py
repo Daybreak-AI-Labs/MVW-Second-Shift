@@ -418,7 +418,7 @@ def decide_from_channel(*, approval_id: int, status: str, principal: str, bindin
     except HTTPException as exc:  # the queue's own guard answers in HTTP terms
         raise ApprovalDecisionRefused(str(exc.detail), status_code=exc.status_code) from exc
     try:
-        state = world.approval_state(approval_id) or {}
+        state = world.approval_decision_summary(approval_id) or {}
     except Exception:  # noqa: BLE001 -- the vote is durable; the read is diagnostic
         state = {}
     final = str(state.get("status") or "pending")

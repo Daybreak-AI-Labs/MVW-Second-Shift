@@ -1235,3 +1235,58 @@ the 500-arrival queue tail by about one to one and a half seconds in the
 matched pairs. The Azure kit keeps the shared listener. Validate the opt-in
 with the target image, app and database limits, and ingress connection reuse
 before using it in Azure.
+
+### Teams vote progress and current card
+
+After a Teams vote has been recorded, the channel Activity audit needs the
+saved approval status and quorum count. PostgreSQL now reads that metadata
+from the exact workspace without fetching or decrypting the approval text.
+The permissions, locked review, signed vote, Activity audit, and fresh card
+read remain in place. The fresh row supplies the status, reviewer and time on
+a finished Teams card, including when a different reviewer finishes the
+request after the first vote.
+
+This local diagnostic uses native shared listeners with four workers,
+20,000 synthetic people, 500 signed sessions and 100 enrolled agents. Each
+arm sends 24 signed decisions for separate requests in the same six-operation
+serial workload. It checks the current card, both audit entries and saved
+delivery for each vote. The delayed comparison adds 1.5 ms per direction
+per relayed PostgreSQL chunk after warm-up. These runs share four Cloud CPUs
+between the app, PostgreSQL and the driver and do not establish the Round 4
+release gates.
+
+| Local PostgreSQL transport and run order | Status read p95, base → updated | Teams response p95, base → updated | Teams response max, base → updated |
+| --- | ---: | ---: | ---: |
+| No added delay, base first | 8.64 → 3.25 ms | 190.93 → 101.92 ms | 193.14 → 116.41 ms |
+| No added delay, updated first | 8.98 → 4.59 ms | 156.82 → 146.46 ms | 178.14 → 164.27 ms |
+| Added delay, base first | 30.92 → 19.49 ms | 538.44 → 531.35 ms | 592.34 → 537.67 ms |
+| Added delay, updated first | 29.30 → 21.64 ms | 542.40 → 493.77 ms | 555.34 → 547.63 ms |
+
+The base was `17ad43d` and the updated build was `9a4ff21`. All 1,152 calls
+succeeded. All 576 calls with no added delay were under 200 ms in both
+builds. The targeted read still used one transaction and no longer decoded
+any approval fields. The fresh card read still used one transaction and one
+decode. All 192 timed votes had a signed decision, a separate signed Activity
+and a delivered receipt. Unchanged operations also varied between runs, so
+the full response difference cannot be credited to the narrower query. The
+added-delay cases are for diagnosis, not the 200 ms gate.
+
+The maximum without added delay, across 48 calls per operation and build,
+shows the headroom in these runs.
+
+| Serial operation | Base max | Updated max |
+| --- | ---: | ---: |
+| Home | 77.07 ms | 85.18 ms |
+| Outside agents | 99.16 ms | 110.77 ms |
+| Approvals | 71.65 ms | 79.94 ms |
+| Screen | 160.39 ms | 84.77 ms |
+| Report run | 178.95 ms | 112.01 ms |
+| Teams decision | 193.14 ms | 164.27 ms |
+
+A separate check alternated the two reads in both orders over one connection
+with forced row security and encrypted approval fields. The migration marker
+was absent throughout. Both reads returned identical status and quorum for
+all 128 pairs. The narrower read was faster in 63 of 64 pairs on each
+transport. Median paired savings were 1.96 ms without added delay and
+6.06 ms with it. The old read decoded approval fields once per pair, and
+the new read decoded none.

@@ -1165,14 +1165,13 @@ def _approvals_from_rows(rows: list) -> list[Approval]:
 
 
 def _single_approver(approval, approvers: list[str]) -> list[str]:
+    return _with_single_decider(approval.status, approval.approvals_required, approval.decided_by, approvers)
+
+
+def _with_single_decider(status: str, required: int | None, decided_by: str | None, approvers: list[str]) -> list[str]:
     """A one-approver request keeps no sign-off rows: its approver is the decider."""
-    if (
-        not approvers
-        and approval.status == "approved"
-        and max(1, int(approval.approvals_required or 1)) <= 1
-        and approval.decided_by
-    ):
-        return [approval.decided_by]
+    if not approvers and status == "approved" and max(1, int(required or 1)) <= 1 and decided_by:
+        return [decided_by]
     return approvers
 
 
@@ -2742,6 +2741,13 @@ class WorldModel:
             )[0]
         )
         return _approval_state_view(appr, approvers, audit_pending)
+
+    def approval_decision_summary(self, approval_id: int) -> dict | None:
+        """Read existing vote progress for a post-decision channel response."""
+        state = self.approval_state(approval_id)
+        if state is None:
+            return None
+        return {key: state[key] for key in ("status", "approvals_required", "approved_count")}
 
     def pending_approval_signoffs(self, approval_ids: list[int]) -> dict[int, list[str]]:
         """Approved votes for the requested rows that are still pending."""

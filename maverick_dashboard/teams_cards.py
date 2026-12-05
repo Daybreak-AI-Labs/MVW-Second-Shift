@@ -118,8 +118,9 @@ def approval_card(view: dict, *, show_request_detail: bool = False, decided: dic
 
     ``view`` is :func:`approval_decisions.approval_view`. A request that is no
     longer pending shows how it was decided and offers no buttons, whether the
-    decision was made in Teams or on the Approvals page (``decided`` carries
-    the result of a decision just made here). With ``show_request_detail`` the
+    decision was made in Teams or on the Approvals page. ``decided`` is the
+    receipt for this click, used only while the request is still pending.
+    With ``show_request_detail`` the
     agent's own description of the action is shown; without it the card says
     only what Second Shift itself recorded."""
     approval = view["approval"]
@@ -167,22 +168,22 @@ def approval_card(view: dict, *, show_request_detail: bool = False, decided: dic
     open_page = ([{"type": "Action.OpenUrl", "title": "Open in Second Shift",
                    "url": f"{dashboard_url.rstrip('/')}/approvals#approval-{approval_id}"}]
                  if dashboard_url else [])
-    if status != "pending" or decided:
-        outcome = str((decided or {}).get("status") or status)
-        if outcome == "pending":
-            label = (f"Approval recorded ({int(decided.get('approved_count') or 0)} of "
-                     f"{int(decided.get('approvals_required') or 1)}); more approvers are needed.")
-            body.append(_block(label, weight="bolder", spacing="medium"))
-        else:
-            word = {"approved": "Approved", "denied": "Rejected"}.get(outcome, humanize(outcome))
-            who = (decided or {}).get("decided_by") or approval.get("decided_by")
-            at = (decided or {}).get("decided_at") or approval.get("decided_at")
-            line = f"{word} by {_who(who)}" if who else word
-            if at:
-                line += f" on {when(at)}"
-            body.append(_block(_text(line, limit=300), weight="bolder", spacing="medium",
-                               color="good" if outcome == "approved" else "attention"))
-        if (decided or {}).get("audit") == "pending":
+    if status != "pending":
+        # A later decision may commit after this click's receipt was read.
+        # Keep terminal status, actor, and time together from the fresh row.
+        word = {"approved": "Approved", "denied": "Rejected"}.get(status, humanize(status))
+        who, at = approval.get("decided_by"), approval.get("decided_at")
+        line = f"{word} by {_who(who)}" if who else word
+        if at:
+            line += f" on {when(at)}"
+        body.append(_block(_text(line, limit=300), weight="bolder", spacing="medium",
+                           color="good" if status == "approved" else "attention"))
+        return _card(body, open_page)
+    if decided and (decided.get("status") or "pending") == "pending":
+        label = (f"Approval recorded ({int(decided.get('approved_count') or 0)} of "
+                 f"{int(decided.get('approvals_required') or 1)}); more approvers are needed.")
+        body.append(_block(label, weight="bolder", spacing="medium"))
+        if decided.get("audit") == "pending":
             body.append(_block("Saved, but not in effect yet while Second Shift finishes the "
                                "signed record.", color="warning"))
         return _card(body, open_page)

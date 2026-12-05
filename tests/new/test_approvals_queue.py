@@ -320,6 +320,62 @@ def test_postgres_approval_state_reads_one_scoped_snapshot(request, monkeypatch)
             paths.reset_tenant(root)
 
 
+@pytest.mark.parametrize("rls", [False, True], ids=["scoped-query", "row-security"])
+def test_postgres_channel_decision_summary_is_exact_and_does_not_open_content(records_in_postgres, monkeypatch, rls):
+    from maverick import paths
+    from maverick.world_model_backends import postgres
+    from tools.load_check import test_database as limited_database
+
+    monkeypatch.setenv("MAVERICK_PG_RLS", "1" if rls else "0")
+    monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "0")
+    tenant = paths.set_tenant("summary-workspace")
+    try:
+        with limited_database(records_in_postgres) as (_, _, dsn), postgres.PostgresWorldModel(dsn=dsn) as world:
+            with world._tx() as cur:
+                cur.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+                assert cur.fetchone() == (False, False)
+            assert world._rls is rls
+            single = world.create_approval("One reviewer", detail="Details are not part of the receipt")
+            vote = world.decide_approval_audited(single, "approved", decided_by="user:reviewer")
+            quorum = world.create_approval("Two reviewers", approvals_required=2)
+            with world._tx() as cur:
+                cur.executemany(
+                    "INSERT INTO approval_signoffs (approval_id, approver, decision, decided_at) VALUES (%s, %s, %s, %s)",
+                    [(quorum, "user:reviewer", "approved", 10), (quorum, "USER:REVIEWER", "approved", 11),
+                     (quorum, "user:denier", "denied", 12)],
+                )
+
+            def summary(approval_id):
+                with monkeypatch.context() as no_content:
+                    no_content.setattr(world, "_decode_approval_rows", lambda *_: pytest.fail("opened full approval"))
+                    no_content.setattr(postgres, "_unseal", lambda *_, **__: pytest.fail("opened sealed fields"))
+                    no_content.setattr(world, "_note_encryption_posture", lambda *_: pytest.fail("read encryption marker"))
+                    return world.approval_decision_summary(approval_id)
+
+            assert summary(single) == {"status": "pending", "approvals_required": 1, "approved_count": 0}
+            assert world.mark_approval_audit_delivered(vote.event_id)
+            assert summary(single) == {"status": "approved", "approvals_required": 1, "approved_count": 1}
+            assert summary(quorum) == {"status": "pending", "approvals_required": 2, "approved_count": 1}
+            assert summary(max(single, quorum) + 1) is None
+
+            other = paths.set_tenant("unrelated-summary-workspace")
+            try:
+                assert summary(single) is None
+            finally:
+                paths.reset_tenant(other)
+            if not rls:
+                unbound = paths.set_tenant(None)
+                try:
+                    legacy = world.create_approval("Unbound approval")
+                    assert summary(legacy) == {"status": "pending", "approvals_required": 1, "approved_count": 0}
+                finally:
+                    paths.reset_tenant(unbound)
+                assert world.approval_state(legacy) is not None
+                assert summary(legacy) is None
+    finally:
+        paths.reset_tenant(tenant)
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_screening_backlog_reads_pending_approvals_together(backend, request, monkeypatch, tmp_path):
     from maverick import external_agents, paths

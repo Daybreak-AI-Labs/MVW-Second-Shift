@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 
 import pytest
@@ -161,7 +162,7 @@ def inline_background(monkeypatch):
 
 
 def _park(world, *, risk="medium", requested_by="agent:helpdesk", agent_says="Please send the contract",
-          provenance="external_agents", expires_in=900):
+          provenance="external_agents", expires_in=900, approvals_required=1):
     """Park an outside agent's action the way screening does; returns (id, binding)."""
     from maverick.approval_cards import (
         build_approval_card,
@@ -186,7 +187,7 @@ def _park(world, *, risk="medium", requested_by="agent:helpdesk", agent_says="Pl
         irreversible=False)
     detail = encode_approval_detail(card)
     approval_id = world.create_approval(action, risk=risk, scope="finance", detail=detail,
-                                        provenance=provenance, approvals_required=1,
+                                        provenance=provenance, approvals_required=approvals_required,
                                         requested_by=requested_by)
     return approval_id, decode_approval_detail(detail)["binding_sha256"]
 
@@ -435,6 +436,180 @@ def test_teams_renders_only_the_current_card_after_recording_the_vote(env, world
     assert "Rejected by" in _message_text(_click(bot, "reject", approval_id, binding))
     assert states == ["denied"]
     assert envelope_scans == []
+
+
+@pytest.fixture
+def signed_teams_sqlite(env, monkeypatch, request):
+    # The fixture opens the ordinary Teams route only after explicitly selecting
+    # SQLite and a signed audit chain in its isolated data directory.
+    monkeypatch.setenv("MAVERICK_WORLD_BACKEND", "sqlite")
+    monkeypatch.setenv("MAVERICK_AUDIT_SIGN", "1")
+    return request.getfixturevalue("client"), request.getfixturevalue("world"), env.path / "audit"
+
+
+def _signed_teams_vote_rows(audit_dir, approval_id):
+    from maverick.audit.sealing import segment_text
+    from maverick.audit.signing import verify_chain
+
+    rows = []
+    for path in sorted(audit_dir.glob("*.ndjson")):
+        segment = segment_text(path, fail_soft=False)
+        assert verify_chain(path, segment=segment) == []
+        rows.extend(json.loads(line) for line in segment.splitlines())
+    return [row for row in rows if row.get("approval_id") == approval_id and (
+        row.get("kind") == "approval_decision" or row.get("action") == "approval_decided_via_channel"
+    )]
+
+
+@pytest.mark.parametrize(("terminal", "word"), [("denied", "Rejected"), ("approved", "Approved")])
+def test_signed_teams_reply_reports_the_decision_committed_after_its_activity_note(
+        signed_teams_sqlite, rsa_key, monkeypatch, terminal, word):
+    from maverick import audit
+    from maverick.world_model import WorldModel
+    from maverick_dashboard import approval_decisions, teams_cards
+
+    client, world, audit_dir = signed_teams_sqlite
+    _link("alice")
+    approval_id, binding = _park(world, approvals_required=2)
+    alice_id = world.approval_audit_event_id(approval_id, "approved", "user:alice")
+    bob_id = world.approval_audit_event_id(approval_id, terminal, "user:bob")
+    write = audit.audit_event
+    when = teams_cards.when
+    actor_dates = []
+
+    def track_timestamp(timestamp):
+        actor_dates.append(timestamp)
+        return when(timestamp)
+
+    def commit_after_channel_note(kind, **fields):
+        written = write(kind, **fields)
+        if fields.get("action") == "approval_decided_via_channel" and fields.get("decision_id") == alice_id:
+            # Split the HTTP click at its durable Activity note. The outer vote
+            # has committed and its status read saw 1/2. A different SQLite
+            # connection then commits a second, fully authorized vote before
+            # the first reply reads/builds the card. No sleeps or canned rows.
+            assert written is True and fields["effective"] is False
+            later = WorldModel(world.path)
+            try:
+                assert later.approval_state(approval_id)["approved_count"] == 1
+                approval_decisions.decide_from_channel(
+                    approval_id=approval_id, status=terminal, principal="user:bob", binding=binding,
+                    channel="teams", channel_user=AAD["bob"], world=later,
+                )
+            finally:
+                later.close()
+        return written
+
+    monkeypatch.setattr(audit, "audit_event", commit_after_channel_note)
+    monkeypatch.setattr(teams_cards, "when", track_timestamp)
+    reply = client.post("/webhook/teams", json=_invoke("approve", approval_id, binding),
+                        headers={"Authorization": "Bearer " + _token(rsa_key)})
+
+    current = world.get_approval(approval_id)
+    assert (current.status, current.decided_by) == (terminal, "user:bob")
+    alice = world.get_approval_audit_event(alice_id)
+    bob = world.get_approval_audit_event(bob_id)
+    assert alice.delivered_at and alice.final_status is None
+    assert bob.delivered_at and bob.final_status == terminal
+    rows = _signed_teams_vote_rows(audit_dir, approval_id)
+    assert [(row["kind"], row.get("approval_event_id") or row["decision_id"], row["decided_by"]) for row in rows] == [
+        ("approval_decision", alice_id, "user:alice"),
+        ("consent_result", alice_id, "user:alice"),
+        ("approval_decision", bob_id, "user:bob"),
+        ("consent_result", bob_id, "user:bob"),
+    ]
+    assert rows[1]["effective"] is False and rows[3]["effective"] is True
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["type"] == "application/vnd.microsoft.card.adaptive"
+    assert f"{word} by bob" in reply.text
+    assert "Approval recorded" not in reply.text and "Action.Execute" not in reply.text
+    assert actor_dates[-1] == current.decided_at
+
+
+def test_signed_teams_card_read_failure_can_retry_without_duplicate_vote_or_note(
+        signed_teams_sqlite, rsa_key, monkeypatch):
+    from maverick import audit
+
+    client, world, audit_dir = signed_teams_sqlite
+    _link("alice")
+    approval_id, binding = _park(world)
+    activity = _invoke("approve", approval_id, binding, activity_id="retry-card-read")
+    auth = {"Authorization": "Bearer " + _token(rsa_key)}
+    event_id = world.approval_audit_event_id(approval_id, "approved", "user:alice")
+    write = audit.audit_event
+    armed = []
+
+    def refuse_approval_read(action, table, _column, _database, _context):
+        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "approvals" else sqlite3.SQLITE_OK
+
+    def fail_once_after_note(kind, **fields):
+        written = write(kind, **fields)
+        if fields.get("action") == "approval_decided_via_channel" and fields.get("decision_id") == event_id and not armed:
+            # Break reads on this request's SQLite connection only, after both
+            # audit entries and the decision have committed. This remains valid
+            # whether the fresh card reads a row or uses a narrower projection.
+            reader = world._reader()
+            reader.set_authorizer(refuse_approval_read)
+            armed.append(reader)
+        return written
+
+    monkeypatch.setattr(audit, "audit_event", fail_once_after_note)
+    try:
+        failed = client.post("/webhook/teams", json=activity, headers=auth)
+    finally:
+        for reader in armed:
+            reader.set_authorizer(None)
+
+    assert len(armed) == 1
+    assert failed.json()["statusCode"] == 500
+    assert "approvals." not in failed.text and "Action.Execute" not in failed.text
+    assert _status(world, approval_id) == "approved"
+    once = _signed_teams_vote_rows(audit_dir, approval_id)
+    assert [(row["kind"], row.get("approval_event_id") or row["decision_id"]) for row in once] == [
+        ("approval_decision", event_id), ("consent_result", event_id),
+    ]
+    for _ in range(2):
+        reply = client.post("/webhook/teams", json=activity, headers=auth)
+        assert reply.status_code == 200, reply.text
+        assert "Approved by alice" in reply.text and "Action.Execute" not in reply.text
+    assert world.get_approval_audit_event(event_id).delivered_at
+    assert _signed_teams_vote_rows(audit_dir, approval_id) == once
+
+
+@pytest.mark.parametrize("audit_unavailable", [False, True], ids=["partial", "deferred"])
+def test_signed_teams_retains_its_receipt_while_the_approval_still_waits(
+        signed_teams_sqlite, rsa_key, monkeypatch, audit_unavailable):
+    from maverick import audit
+
+    client, world, audit_dir = signed_teams_sqlite
+    _link("alice")
+    approval_id, binding = _park(world, approvals_required=1 if audit_unavailable else 2)
+    event_id = world.approval_audit_event_id(approval_id, "approved", "user:alice")
+    write = audit.audit_event
+
+    def append(kind, **fields):
+        if audit_unavailable and fields.get("approval_event_id") == event_id:
+            raise audit.AuditRefused("synthetic signing outage")
+        return write(kind, **fields)
+
+    monkeypatch.setattr(audit, "audit_event", append)
+    reply = client.post("/webhook/teams", json=_invoke("approve", approval_id, binding),
+                        headers={"Authorization": "Bearer " + _token(rsa_key)})
+    assert reply.status_code == 200, reply.text
+    assert _status(world, approval_id) == "pending"
+    assert "Action.Execute" not in reply.text
+    assert ("Saved, but not in effect yet" in reply.text) is audit_unavailable
+    event = world.get_approval_audit_event(event_id)
+    if audit_unavailable:
+        assert event.delivered_at is None and event.final_status == "approved"
+    else:
+        assert "Approval recorded (1 of 2)" in reply.text
+        assert event.delivered_at and event.final_status is None
+    rows = _signed_teams_vote_rows(audit_dir, approval_id)
+    assert [row["kind"] for row in rows] == (
+        ["consent_result"] if audit_unavailable else ["approval_decision", "consent_result"]
+    )
+    assert rows[-1]["decision_id"] == event_id and rows[-1]["effective"] is False
 
 
 def test_a_card_for_a_changed_request_is_refused_on_the_card_and_stays_open(env, world, bot):
