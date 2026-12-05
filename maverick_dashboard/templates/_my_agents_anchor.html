@@ -1,0 +1,25 @@
+<script id="my-agents-anchor" nonce="{{ csp_script_nonce }}">
+(function () {
+  "use strict";
+
+  // A fresh load can restore the previous scroll position after the browser
+  // resolves a fragment. Use the next frame, and never run on BFCache restore.
+  window.addEventListener("load", function () {
+    var hash = window.location.hash;
+    var match = /^#agent-([a-z0-9][a-z0-9._-]{0,63})$/.exec(hash);
+    if (!match || match[0] !== hash) return;
+    window.requestAnimationFrame(function () {
+      if (window.location.hash !== hash) return;
+      var id = hash.slice(1);
+      var title = id + "-title";
+      var card = document.getElementById(id);
+      if (!card || !card.matches("section[data-agent]") || card.dataset.agent !== match[1] ||
+          card.getAttribute("aria-labelledby") !== title) return;
+      var heading = document.getElementById(title);
+      if (!heading || !heading.matches('h2[tabindex="-1"]') || !card.contains(heading)) return;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: "center"});
+    });
+  }, {once: true});
+})();
+</script>

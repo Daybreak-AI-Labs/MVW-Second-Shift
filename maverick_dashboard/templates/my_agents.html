@@ -41,7 +41,7 @@
 
   {% for a in agents %}
   <section class="panel" id="agent-{{ a.id }}" aria-labelledby="agent-{{ a.id }}-title" data-agent="{{ a.id }}">
-    <h2 id="agent-{{ a.id }}-title" style="margin-top: 0;"><a href="/external-agents/{{ a.id | urlencode }}">{{ a.name }}</a></h2>
+    <h2 id="agent-{{ a.id }}-title" style="margin-top: 0;" tabindex="-1"><a href="/external-agents/{{ a.id | urlencode }}">{{ a.name }}</a></h2>
     <p style="margin: 0 0 var(--space-3);">
       <span class="badge {{ 'active' if a.level == 'connected' else '' }}">{{ a.level_label }}</span>
       {% if a.platform_label %}<span class="badge">{{ a.platform_label }}</span>{% endif %}
@@ -74,4 +74,7 @@
   </section>
   {% endfor %}
   {% endif %}
+{% endblock %}
+{% block scripts_extra %}
+  {% if agents %}{% include "_my_agents_anchor.html" %}{% endif %}
 {% endblock %}

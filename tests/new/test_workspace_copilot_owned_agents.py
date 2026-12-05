@@ -70,6 +70,11 @@ def test_signed_owner_finds_each_exact_same_name_card_without_building_the_owner
     assert native.text.count(f">{NAME}</a>") == 2
     assert native.text.count('data-fact="agent-id"') == 2
     assert all(f'<code>{agent_id}</code>' in native.text for agent_id in (TARGET, NEIGHBOR))
+    shell = Shell(native.text)
+    assert shell.elements[f"agent-{TARGET}-title"]["tabindex"] == "-1"
+    anchor = shell.elements["my-agents-anchor"]
+    assert "src" not in anchor
+    assert anchor["nonce"] and f"'nonce-{anchor['nonce']}'" in native.headers["Content-Security-Policy"]
 
 
 def test_shell_offers_a_lazy_owned_agent_choice_only_for_an_admitted_person(person, monkeypatch):
@@ -130,6 +135,7 @@ def test_current_owner_matches_verified_identity_and_hides_other_same_name_card(
 
     unverified = person("viewer", email=OWNER_EMAIL, email_verified=False, name=NAME)
     refusal(lookup(unverified), 404)
+    assert "my-agents-anchor" not in Shell(unverified.get("/my-agents").text).elements
 
 
 def test_owned_agent_label_redacts_saved_secret_shaped_text(person):
