@@ -181,6 +181,10 @@ An access-gated item stays open until an authorized environment is available.
     pauses the app can verify. Cancel to leave them unchanged, or confirm to
     resume the listed pauses. The separate roster Pause, Resume and Undo
     buttons still apply to the selected records individually.
+11. To try Fleet **Pause**, choose a sample group and enter a reason before
+    selecting **Review group**. Confirm the displayed IDs and reason, or
+    cancel without changing the group. Editing the reason requires a new
+    review. The result shows each target separately.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -191,7 +195,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
-| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, Fleet **End isolation** and **Resume**, and exact signed Audit navigation. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. Fleet **Pause**, **Isolate** and an automatic release runner remain open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed entry lookup and native navigation verified after restart. Bulk control and emergency-stop Copilot coverage are still open. | [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
+| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, Fleet **End isolation**, **Resume** and **Pause**, and exact signed Audit navigation. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. Fleet **Isolate** and an automatic release runner remain open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed entry lookup and native navigation verified after restart. Bulk control and emergency-stop Copilot coverage are still open. | [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
@@ -1392,12 +1396,50 @@ The sample preview restarted without changing its SQLite rows, settings or
 eight audit history files. The Fleet Resume review found no eligible targets
 in the saved sample and did not modify the roster.
 
-Next guard Fleet **Pause** under the existing responder role. Bind the exact
-targets and reason and recheck each record before it can be paused. A newer
-administrator block or protected isolation must not be changed or made
-eligible for Fleet Resume. Continue unchanged targets and report any partial
-or uncertain outcome. Group **Isolate** remains separate, including a check
-before writing any scheduled release for a target.
+Fleet **Pause** is tracked in the [next pass](#thirty-fifth-local-verification-pass).
+
+## Thirty-fifth local verification pass
+
+For SS-07, Fleet **Pause** shows the exact active targets and the reason before
+the responder confirms. The reviewed reason, actor and workspace are bound to
+the proposal. A changed reason or selection before apply requires a new
+review. At the write, a changed enrollment, ordinary pause, administrator
+block or protected isolation is left in place without preventing other
+verified targets from being paused. A new, verified pause can be reviewed by
+Fleet **Resume**. A previously blocked agent is not made eligible for Resume.
+
+Each known result is reported separately. A missing audit or uncertain save
+stops the batch and prompts a check of Agent controls and the Audit trail.
+No release schedule is created. Individual roster Pause, Resume and Undo
+still use their existing controls.
+
+[Fleet Pause authority tests](../tests/new/test_fleet_pause_binding.py) ·
+[Fleet Pause API tests](../tests/new/test_fleet_pause_api.py).
+
+The wheel built from `6d5258a` started on clean SQLite. Signed Chromium
+verified the exact IDs and reason, cancellation without applying, rejection
+of a changed reason, and rejection of a stale group before any pause. An
+administrator independently blocked one target mid-batch. The other two
+were paused and became eligible for Fleet Resume, while the administrator's
+block stayed in place. No release schedule was created. Signed outcomes
+survived restart, and a failed post-write audit did not replay the action.
+The roster's independent Pause, Resume and Undo still worked. SQLite and
+PostgreSQL fault checks also confirmed that a failed revocation save leaves
+the first agent blocked and ineligible for Fleet Resume, and stops before
+touching the next target.
+
+Both full PostgreSQL suites passed 5,316 tests with 63 skips. Ruff, Node
+syntax validation, the frontend regressions and the diff checks passed.
+
+The sample preview restarted with its SQLite rows, settings and eight audit
+history files intact. The Pause review found five eligible sample targets
+without changing their states.
+
+Next bind group **Isolate** to the exact administrator, group, targets and
+reason. Immediate isolation should create no release schedules. A timed
+review must also bind the duration and retry identity, and check each target
+before saving a schedule and again before isolation is applied. Preserve
+existing schedules, due-release checks and individual isolation controls.
 
 ## Previous work carried forward
 

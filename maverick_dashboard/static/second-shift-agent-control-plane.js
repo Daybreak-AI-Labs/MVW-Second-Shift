@@ -65,6 +65,7 @@
   var fleetFormVersion = 0;
   var fleetContextChanged = false;
   var reviewedFleetDialog = null;
+  var fleetPauseStale = "The group or its agents changed. Review the group again.";
   var fleetReleaseStale = "The group or its isolations changed. Review the group again.";
   var fleetResumeStale = "The group or its pauses changed. Review the group again.";
 
@@ -297,7 +298,7 @@
   }
 
   function isReviewedFleetVerb(verb) {
-    return verb === "release" || verb === "resume";
+    return verb === "release" || verb === "resume" || verb === "suspend";
   }
 
   function summaryLines(payload) {
@@ -323,6 +324,10 @@
         }
         if (payload.verb === "resume") {
           lines.push(item.principal + " · " + (item.ok ? "Resumed" : "Not resumed"));
+          return;
+        }
+        if (payload.verb === "suspend") {
+          lines.push(item.principal + " · " + (item.ok ? "Paused" : "Not paused"));
           return;
         }
         lines.push(nameOf(item.principal) + ": " + (item.ok ? "done" :
@@ -608,6 +613,9 @@
     if ((payload.verb ?? null) !== expectedVerb) {
       throw failServer("The group review reply was for a different action. Review the group again.");
     }
+    if (requestedVerb === "suspend" && Object.prototype.hasOwnProperty.call(payload, "reason")) {
+      throw failServer("The group review reply included unexpected details. Review the group again.");
+    }
     if (payload.platform !== null && payload.platform !== undefined &&
         (typeof payload.platform !== "string" || !payload.platform ||
          payload.platform !== payload.platform.trim() || payload.platform.length > 160)) {
@@ -646,6 +654,12 @@
     updateFleetControls();
   }
 
+  function fleetPauseReason(form) {
+    var value = String((form || new FormData(fleetForm)).get("reason") || "");
+    // Match the server's str.strip() before reviewing or comparing a draft.
+    return value.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
+  }
+
   function fleetActionFromForm() {
     if (!fleetForm || !fleetVerb) { throw fail("Group actions are unavailable. Refresh the page and try again."); }
     var form = new FormData(fleetForm);
@@ -654,11 +668,17 @@
     if (!allowed || !["suspend", "resume", "contain", "release"].includes(verb)) {
       throw fail("Your role cannot use this group action.");
     }
-    var reason = String(form.get("reason") || "").trim();
+    var pause = verb === "suspend";
+    var reason = pause ? fleetPauseReason(form) : String(form.get("reason") || "").trim();
     if ((verb === "suspend" || verb === "contain") && !reason) {
       throw fail("Give a reason to " + VERB_LABELS[verb].toLowerCase() + " this group.");
     }
-    if (reason.length > 500) { throw fail("Reason must be at most 500 characters."); }
+    if ((pause ? Array.from(reason).length : reason.length) > 500) {
+      throw fail("Reason must be at most 500 characters.");
+    }
+    if (pause && /(?! )[\p{C}\p{Z}]/u.test(reason)) {
+      throw fail("Enter a printable reason to pause this group.");
+    }
     if ((verb === "resume" || verb === "release") && reason) {
       throw fail("Leave the reason empty to " + VERB_LABELS[verb].toLowerCase() + " a group.");
     }
@@ -693,18 +713,29 @@
     }
     var requestedVerb = fleetVerb ? String(fleetVerb.value || "") : "";
     var reviewed = isReviewedFleetVerb(requestedVerb);
+    var pause = requestedVerb === "suspend";
     if (reviewed && (fleetContextChanged || !(requestedVerb === "release" ? canAdmin : canOperate))) {
       throw fail(requestedVerb === "release"
         ? "Reopen Agent controls with administrator access to review a group release."
-        : "Reopen Agent controls with responder access to review a group resume.");
+        : "Reopen Agent controls with responder access to review a group " + (pause ? "pause." : "resume."));
     }
     var requestedScope = fleetScopeFromForm();
     var version = fleetFormVersion;
     invalidateFleetSelection("Checking the exact group…");
+    var requestedReason = null;
+    if (pause) {
+      try {
+        requestedReason = fleetActionFromForm().reason;
+      } catch (error) {
+        invalidateFleetSelection("Check the pause details and press Review group again.");
+        throw error;
+      }
+    }
     var payload = {};
     if (requestedScope.tenant !== null) { payload.tenant = requestedScope.tenant; }
     if (requestedScope.platform) { payload.platform = requestedScope.platform; }
     if (reviewed) { payload.verb = requestedVerb; }
+    if (pause) { payload.reason = requestedReason; }
     var returned;
     try {
       returned = await request("/bulk/select", {method: "POST", body: JSON.stringify(payload)});
@@ -714,9 +745,12 @@
         return null;
       }
       var emptyMessage = requestedVerb === "release" ? "No protected isolations match this group." :
-        "No paused agents or people match this group.";
+        pause ? "No active agents or people match this group." : "No paused agents or people match this group.";
       var empty = reviewed && error.status === 404 && error.payload && error.payload.detail === emptyMessage;
       invalidateFleetSelection(empty ? error.payload.detail : "The group could not be reviewed. Check the selection and review again.");
+      if (pause && error.status === 422) {
+        throw fail("Check the group and enter a pause reason without private values or control characters, then review again.");
+      }
       if (!empty) throw error;
       show(error.payload.detail, null, ticket);
       return null;
@@ -726,12 +760,13 @@
       return null;
     }
     if (version !== fleetFormVersion || !fleetVerb || fleetVerb.value !== requestedVerb ||
-        !sameFleetScope(requestedScope, fleetScopeFromForm())) {
+        !sameFleetScope(requestedScope, fleetScopeFromForm()) || (pause && requestedReason !== fleetPauseReason())) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       return null;
     }
     try {
       fleetSelection = validateFleetSelection(returned, requestedScope, requestedVerb);
+      if (pause) fleetSelection.requested_reason = requestedReason;
     } catch (error) {
       invalidateFleetSelection("The group review could not be confirmed. Press Review group again.");
       throw error;
@@ -740,7 +775,7 @@
       (fleetSelection.principals.length === 1 ? " agent or person." : " agents and people.") +
       " You can now apply the action.";
     updateFleetControls();
-    show("Group reviewed. These are the agents and people it includes", returned, ticket);
+    show("Group reviewed. These are the agents and people it includes", reviewed ? fleetSelectionBody(fleetSelection) : returned, ticket);
     return returned;
   }
 
@@ -766,13 +801,22 @@
     if (dialog.open) return false;
     var region = document.createElement("div");
     var resume = selection.verb === "resume";
-    region.id = resume ? "acp-fleet-resume-targets" : "acp-fleet-release-targets";
+    var pause = selection.verb === "suspend";
+    region.id = resume ? "acp-fleet-resume-targets" : pause ? "acp-fleet-pause-targets" : "acp-fleet-release-targets";
     region.tabIndex = 0;
     region.setAttribute("role", "region");
-    region.setAttribute("aria-label", "Reviewed targets");
+    region.setAttribute("aria-label", pause ? "Reviewed reason and targets" : "Reviewed targets");
     region.style.maxHeight = "min(16rem, 35vh)";
     region.style.overflow = "auto";
     region.style.overflowWrap = "anywhere";
+    var description = dialog.getAttribute("aria-describedby");
+    if (pause) {
+      var reason = document.createElement("p");
+      reason.id = "acp-fleet-pause-reason";
+      reason.textContent = "Reason: " + selection.requested_reason;
+      region.appendChild(reason);
+      dialog.setAttribute("aria-describedby", description ? description + " " + reason.id : reason.id);
+    }
     var targets = document.createElement("ul");
     selection.principals.forEach(function (principal) {
       var item = document.createElement("li");
@@ -785,6 +829,9 @@
     var count = selection.principals.length;
     var group = count + (count === 1 ? " reviewed agent or person" : " reviewed agents or people");
     try {
+      if (pause) {
+        return await confirmAction("Pause " + group + "? Each target is checked again. Some can stay active even when others are paused.", "Pause group");
+      }
       if (resume) {
         return await confirmAction("Resume " + group + "? This removes the reviewed pauses. Other restrictions still apply, and some targets can remain paused even when others resume.", "Resume group");
       }
@@ -793,12 +840,17 @@
     } finally {
       reviewedFleetDialog = null;
       region.remove();
+      if (pause) {
+        if (description === null) dialog.removeAttribute("aria-describedby");
+        else dialog.setAttribute("aria-describedby", description);
+      }
     }
   }
 
   function validateReviewedFleetReceipt(receipt, selection, partial) {
     if (!receipt || receipt.verb !== selection.verb || receipt.audit_written !== true || receipt.ok !== !partial ||
-        !Array.isArray(receipt.results) || receipt.results.length !== selection.principals.length) {
+        !Array.isArray(receipt.results) || receipt.results.length !== selection.principals.length ||
+        (selection.verb === "suspend" && Object.prototype.hasOwnProperty.call(receipt, "reason"))) {
       throw failServer("The group outcome could not be confirmed.");
     }
     var returned = validateFleetSelection(receipt.selection, selection.requested_scope, selection.verb);
@@ -826,14 +878,15 @@
     var partial = requestError && requestError.status === 409;
     var receipt = partial ? requestError.payload : result;
     var resume = selection.verb === "resume";
-    var staleMessage = resume ? fleetResumeStale : fleetReleaseStale;
+    var pause = selection.verb === "suspend";
+    var staleMessage = resume ? fleetResumeStale : pause ? fleetPauseStale : fleetReleaseStale;
     var rosterNote = refreshed.planeOk ? "" : " Reload the agent list to check current state.";
     if (partial && receipt && receipt.detail === staleMessage && !Object.prototype.hasOwnProperty.call(receipt, "results")) {
       show(staleMessage + rosterNote, null, ticket);
       return null;
     }
     if (requestError && (requestError.status === 401 || requestError.status === 403)) {
-      show("Second Shift refused the group " + (resume ? "resume" : "release") +
+      show("Second Shift refused the group " + (resume ? "resume" : pause ? "pause" : "release") +
         " because access could not be confirmed. Reopen Agent controls before reviewing again", null, ticket);
       return null;
     }
@@ -841,7 +894,11 @@
       var outcomes = validateReviewedFleetReceipt(receipt, selection, Boolean(partial));
       var changed = outcomes.filter(function (item) { return item.ok; }).length;
       var summary;
-      if (resume) {
+      if (pause) {
+        summary = partial
+          ? "Paused " + changed + " of " + outcomes.length + " reviewed targets. Review the group again before pausing others."
+          : "Paused all " + outcomes.length + " reviewed targets.";
+      } else if (resume) {
         summary = partial
           ? "Resumed " + changed + " of " + outcomes.length + " reviewed targets. Review the group again before resuming others."
           : "Resumed all " + outcomes.length + " reviewed targets.";
@@ -853,7 +910,8 @@
       show(summary + rosterNote, {verb: selection.verb, selection: fleetSelectionBody(selection), results: outcomes, audit_written: true}, ticket);
       return receipt;
     } catch (_) {
-      show((resume ? "Some agents or people may have resumed." : "Some isolations may have changed.") +
+      show((resume ? "Some agents or people may have resumed." : pause ? "Some agents or people may have paused." :
+        "Some isolations may have changed.") +
         " Check Agent controls and the Audit trail before reviewing again." + rosterNote, null, ticket);
       return null;
     }
@@ -871,8 +929,10 @@
     var requestedScope = fleetScopeFromForm();
     var action = fleetActionFromForm();
     var reviewed = isReviewedFleetVerb(action.verb);
+    var pause = action.verb === "suspend";
     if (!sameFleetScope(requestedScope, selection.requested_scope) || selection.requested_verb !== action.verb ||
-        (reviewed && (selection.verb !== action.verb || fleetContextChanged))) {
+        (reviewed && (selection.verb !== action.verb || fleetContextChanged)) ||
+        (pause && action.reason !== selection.requested_reason)) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       throw fail("The group or action changed. Press Review group again.");
     }
@@ -887,12 +947,14 @@
     );
     if (confirmed !== true) return null;
     if (reviewed && (fleetContextChanged || !controlPlaneReady || selection !== fleetSelection || version !== fleetFormVersion ||
-        fleetVerb.value !== action.verb || !sameFleetScope(requestedScope, fleetScopeFromForm()))) {
+        fleetVerb.value !== action.verb || !sameFleetScope(requestedScope, fleetScopeFromForm()) ||
+        (pause && selection.requested_reason !== fleetPauseReason()))) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       return null;
     }
     var body = {selection: fleetSelectionBody(selection), verb: action.verb};
-    if (action.reason !== null) { body.reason = action.reason; }
+    if (pause) { body.reason = selection.requested_reason; }
+    else if (action.reason !== null) { body.reason = action.reason; }
     if (action.release_after_seconds !== null) {
       body.release_after_seconds = action.release_after_seconds;
       body.idempotency_key = action.idempotency_key;

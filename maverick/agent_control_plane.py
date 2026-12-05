@@ -80,6 +80,7 @@ _TIMEBOX_LEASE_SECONDS = 60.0
 _TIMEBOX_SCHEMA = "second-shift.agent-control-plane-timeboxes.v1"
 _SELECTION_SCHEMA = "second-shift.agent-control-plane-selection.v1"
 _FLEET_WIDEN_VERBS = frozenset({"release", "resume"})
+_FLEET_REVIEW_VERBS = _FLEET_WIDEN_VERBS | {"suspend"}
 
 
 class ControlPlaneError(RuntimeError):
@@ -214,6 +215,14 @@ class _FleetWidenTarget:
 
     revocation: Revocation
     external_identity: str | None = None
+
+
+@dataclass(frozen=True)
+class _FleetPauseTarget:
+    """Private, freshly rechecked evidence of activity before a new Pause."""
+
+    external_identity: str | None = None
+    active_goal_id: int | None = None
 
 
 @dataclass
@@ -649,7 +658,7 @@ def _read_fleet_widen_authorities(*, verb: str) -> tuple[dict, dict, frozenset[s
                 str(entry.get("id") or entry.get("origin") or "").strip()
                 for entry in ((cfg or {}).get("agent_trust") or {}).get("agents", [])
                 if isinstance(entry, dict) and entry.get("revoked") is True
-            ) if verb == "resume" else frozenset()
+            ) if verb != "release" else frozenset()
     except Exception:
         raise ControlPlaneDependencyError("fleet agent identity") from None
     return trust, sidecar, pending, pinned
@@ -677,6 +686,10 @@ def _fleet_widen_identity(
     if verb == "resume":
         if (agent_id in pinned or agent is None or enrollment is None
                 or enrollment.get("contained", False) is not False or not _owned_enrolled_pause(pause, enrollment)):
+            return None
+    if verb == "suspend":
+        if (agent_id in pinned or agent is None or enrollment is None
+                or enrollment.get("contained", False) is not False or not agent.is_active()[0]):
             return None
     if agent is None:
         # A leftover enrollment with no trust (including a split enrollment)
@@ -751,6 +764,65 @@ def _select_fleet_widen(
     return selection, targets
 
 
+def _native_pause_goal_principal(goal: Any) -> str:
+    return getattr(goal, "execution_principal", "") or getattr(goal, "owner", "") or "user:local"
+
+
+def _native_pause_goal_ids() -> dict[str, int]:
+    from .world_model import open_world
+
+    try:
+        goals = open_world().list_goals(status="active", limit=_MAX_NATIVE_GOALS + 1, order="desc", strict_tenant=True)
+        if len(goals) > _MAX_NATIVE_GOALS:
+            raise ControlPlaneDependencyError("bounded native-goal roster")
+        witnesses: dict[str, int] = {}
+        for goal in goals:
+            principal = _native_pause_goal_principal(goal)
+            if valid_principal(principal) and not is_external(principal) and type(goal.id) is int and goal.id > 0:
+                witnesses.setdefault(principal, goal.id)
+        return witnesses
+    except ControlPlaneDependencyError:
+        raise
+    except Exception:
+        raise ControlPlaneDependencyError("native Fleet Pause work") from None
+
+
+def _select_fleet_pause(
+    tenant: str, platform: str | None, actor: str, *, reason: str,
+) -> tuple[BulkSelection, dict[str, _FleetPauseTarget]]:
+    from .external_agents import PLATFORMS
+
+    revoked = _revocations()
+    authorities = _read_fleet_widen_authorities(verb="suspend")
+    sidecar = authorities[1]
+    targets = {
+        principal: _FleetPauseTarget(active_goal_id=goal_id)
+        for principal, goal_id in (_native_pause_goal_ids().items() if platform is None else ())
+        if principal not in revoked
+    }
+    needle = platform.casefold() if platform is not None else None
+    for agent_id, enrollment in sidecar.items():
+        principal = EXTERNAL_PREFIX + agent_id
+        if principal in revoked:
+            continue
+        identity = _fleet_widen_identity(agent_id, *authorities, verb="suspend")
+        if identity is None:
+            continue
+        slug = enrollment.get("platform", "custom")
+        if needle is None or needle in (slug.casefold(), PLATFORMS[slug].casefold()):
+            targets[principal] = _FleetPauseTarget(external_identity=identity)
+    principals = tuple(sorted(targets))
+    _require_bulk_target_count(principals)
+    selection = BulkSelection(
+        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb="suspend",
+        snapshot_sha256=_sha256_payload([
+            "second-shift.fleet-suspend.v1", tenant, platform, actor, reason,
+            [(key, targets[key].active_goal_id, targets[key].external_identity) for key in principals],
+        ]),
+    )
+    return selection, targets
+
+
 def _require_bulk_target_count(principals: tuple[str, ...]) -> None:
     if not principals:
         raise LookupError("selection matched no governed principals")
@@ -767,6 +839,7 @@ def select_bulk(
     source: ControlPlaneSnapshot | None = None,
     verb: str | None = None,
     actor: str = "",
+    reason: str | None = None,
 ) -> BulkSelection:
     """Select an exact active-tenant fleet subset from one roster snapshot.
 
@@ -787,9 +860,13 @@ def select_bulk(
     selected_platform = (
         _check_platform_selector(platform) if platform is not None else None
     )
+    if verb == "suspend" and source is None:
+        return _select_fleet_pause(selected_tenant, selected_platform, _check_actor(actor), reason=_check_reason(reason))[0]
+    if reason is not None:
+        raise ValueError("only a Pause review accepts a reason")
     if verb is not None:
         if verb not in _FLEET_WIDEN_VERBS or source is not None:
-            raise ValueError("only release and resume accept an exact review")
+            raise ValueError("this action does not accept a reviewed source")
         return _select_fleet_widen(selected_tenant, selected_platform, _check_actor(actor), verb=verb)[0]
     view = source if source is not None else snapshot()
     rows = list(view.rows)
@@ -817,11 +894,11 @@ def select_bulk(
 
 
 def _refresh_bulk_selection(
-    selection: BulkSelection, *, verb: str, actor: str,
-) -> dict[str, _FleetWidenTarget]:
+    selection: BulkSelection, *, verb: str, actor: str, reason: str | None,
+) -> dict[str, _FleetWidenTarget] | dict[str, _FleetPauseTarget]:
     if not isinstance(selection, BulkSelection):
         raise TypeError("selection must be a BulkSelection")
-    if selection.verb != (verb if verb in _FLEET_WIDEN_VERBS else None):
+    if selection.verb != (verb if verb in _FLEET_REVIEW_VERBS else None):
         raise ControlPlaneStaleSelection("Select the exact group for this action again.")
     active_tenant = _active_tenant_scope()
     if selection.tenant != active_tenant:
@@ -829,9 +906,12 @@ def _refresh_bulk_selection(
             "selection tenant is not the active tenant; re-select in that tenant"
         )
     try:
-        if selection.verb in _FLEET_WIDEN_VERBS:
+        if selection.verb in _FLEET_REVIEW_VERBS:
             platform = _check_platform_selector(selection.platform) if selection.platform is not None else None
-            fresh, targets = _select_fleet_widen(selection.tenant, platform, actor, verb=verb)
+            if verb == "suspend":
+                fresh, targets = _select_fleet_pause(selection.tenant, platform, actor, reason=_check_reason(reason))
+            else:
+                fresh, targets = _select_fleet_widen(selection.tenant, platform, actor, verb=verb)
         else:
             fresh = select_bulk(tenant=selection.tenant, platform=selection.platform, source=snapshot())
             targets = {}
@@ -2133,6 +2213,63 @@ def _resume_fleet_member(principal: str, target: _FleetWidenTarget, *, actor: st
     return _audit_result(result, actor, result.detail)
 
 
+def _native_pause_goal_still_active(principal: str, goal_id: int | None) -> bool:
+    from .world_model import open_world
+
+    if goal_id is None:
+        return False
+    try:
+        # This immutable goal ID was selected with strict workspace filtering.
+        goal = open_world().get_goal(goal_id)
+        return goal is not None and goal.status == "active" and _native_pause_goal_principal(goal) == principal
+    except Exception:
+        raise ControlPlaneDependencyError("native Fleet Pause work") from None
+
+
+def _write_fleet_pause(principal: str, target: _FleetPauseTarget, result: ControlResult, reason: str) -> None:
+    from .authority_effects import authority_effect_fence
+    from .external_agents import advance_control_generation
+    from .revocation import shared
+
+    registry = shared()
+    with registry.containment_authority(principal), ExitStack() as guards:
+        def prepare_pause() -> str | None:
+            # Registry first proves absence under its shared strict writer. A
+            # stale row never enters the external-authority mutation below.
+            if target.external_identity is None:
+                if not _native_pause_goal_still_active(principal, target.active_goal_id):
+                    raise RevocationSelectionMismatch("the reviewed native work changed")
+                return None
+
+            guards.enter_context(authority_effect_fence())
+            if not _matches_fleet_widen_identity(principal, target.external_identity, verb="suspend"):
+                raise RevocationSelectionMismatch("the reviewed active enrollment changed")
+            agent_id = _external_id(principal)
+            revision = advance_control_generation(agent_id)
+            if revision is None or not _set_trust_revoked(agent_id, True, result.notes):
+                raise RuntimeError("dependent trust pause could not be confirmed")
+            # The strict writer publishes this same nonce as ordinary pause
+            # provenance, while the effect fence still excludes trust changes.
+            return revision
+
+        registry.revoke(principal, reason=reason, expected_revocation=None, before_write=prepare_pause)
+
+
+def _suspend_fleet_member(principal: str, target: _FleetPauseTarget, *, actor: str, reason: str) -> ControlResult:
+    _require_enabled("suspend")
+    result = ControlResult("suspend", principal, ok=False)
+    try:
+        _write_fleet_pause(principal, target, result, f"{actor}: {reason}")
+        result.ok = True
+        result.detail = "the reviewed target was paused"
+    except RevocationSelectionMismatch:
+        result.code = "stale_selection"
+        result.detail = "the reviewed work or identity changed; no pause was applied"
+    except Exception as exc:
+        _dependency_failure(result, authority="revocation authority", exc=exc)
+    return _audit_result(result, actor, reason if result.ok else result.detail)
+
+
 def bulk_action(
     selection: BulkSelection,
     *,
@@ -2176,7 +2313,7 @@ def bulk_action(
     # Never use the supplied object as a live wildcard. This fresh scan checks
     # both the complete state digest and the exact membership before any row
     # reaches the existing containment/revocation authority.
-    guarded_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor)
+    guarded_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor, reason=selected_reason)
     results: list[ControlResult] = []
     with _trace_control_operation(
         "agent_control_plane.bulk_action",
@@ -2192,10 +2329,8 @@ def bulk_action(
         for principal in selection.principals:
             try:
                 if verb == "suspend":
-                    result = suspend(
-                        principal,
-                        reason=selected_reason or "",
-                        actor=actor,
+                    result = _suspend_fleet_member(
+                        principal, guarded_targets[principal], reason=selected_reason or "", actor=actor,
                     )
                 elif verb == "resume":
                     result = _resume_fleet_member(principal, guarded_targets[principal], actor=actor)
@@ -2239,14 +2374,14 @@ def bulk_action(
                     code="action_error",
                 )
             results.append(result)
-            if verb in _FLEET_WIDEN_VERBS and result.audit_written is not True:
+            if verb in _FLEET_REVIEW_VERBS and result.audit_written is not True:
                 from .audit import AuditRefused
 
-                # A previous row may have changed. Stop before another widening
+                # A previous row may have changed. Stop before another
                 # action rather than claim a completed batch without evidence.
                 raise AuditRefused(f"a fleet {verb} audit could not be confirmed")
-            if verb == "resume" and not result.ok and result.code != "stale_selection":
-                # Only a known, audited no-op permits continuing a Resume
+            if verb in {"resume", "suspend"} and not result.ok and result.code != "stale_selection":
+                # Only a known, audited no-op permits continuing a Pause/Resume
                 # batch. A partial receipt lets the caller reconcile safely.
                 break
     summary = BulkControlResult(

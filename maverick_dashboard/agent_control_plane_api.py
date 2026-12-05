@@ -43,10 +43,12 @@ _ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and
 _FLEET_STALE = {
     "release": "The group or its isolations changed. Review the group again.",
     "resume": "The group or its pauses changed. Review the group again.",
+    "suspend": "The group or its agents changed. Review the group again.",
 }
 _FLEET_EMPTY = {
     "release": "No protected isolations match this group.",
     "resume": "No paused agents or people match this group.",
+    "suspend": "No active agents or people match this group.",
 }
 
 
@@ -155,7 +157,7 @@ SnapshotDigest = Annotated[
     str,
     StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$"),
 ]
-FleetReviewVerb = Literal["release", "resume"]
+FleetReviewVerb = Literal["release", "resume", "suspend"]
 IdempotencyKey = Annotated[
     str,
     StringConstraints(
@@ -173,6 +175,7 @@ class BulkSelectIn(_StrictModel):
     tenant: SelectionText | None = None
     platform: SelectionText | None = None
     verb: FleetReviewVerb | None = None
+    reason: Reason | None = None
 
     @model_validator(mode="after")
     def require_tenant_or_platform(self):
@@ -183,6 +186,10 @@ class BulkSelectIn(_StrictModel):
                 raise ValueError(f"{field_name} selection must be exact printable text")
         if self.platform == "":
             raise ValueError("platform selection must be non-empty printable text")
+        if self.verb == "suspend" and self.reason is None:
+            raise ValueError("a Fleet Pause review requires a reason")
+        if self.verb != "suspend" and self.reason is not None:
+            raise ValueError("only Fleet Pause reviews accept a reason")
         return self
 
 
@@ -524,19 +531,32 @@ def _fleet_permission(verb: FleetReviewVerb) -> str:
     return "admin" if verb == "release" else "respond"
 
 
+def _reviewed_pause_reason(reason: str | None, verb: FleetReviewVerb) -> str | None:
+    if verb != "suspend":
+        return None
+    reason = (reason or "").strip()
+    if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+        raise HTTPException(422, "Enter a pause reason without private values or control characters.", headers=_PRIVATE)
+    return reason
+
+
 def _review_fleet_action(request: Request, body: BulkSelectIn, verb: FleetReviewVerb) -> acp.BulkSelection:
     with single_read(fresh=True):
         _require_control_page_access(request, _fleet_permission(verb), write=True)
         if not acp.enabled(strict=True):
             raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
         try:
-            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb=verb, actor=_actor(request))
+            reason = _reviewed_pause_reason(body.reason, verb)
+            kwargs = {"reason": reason} if verb == "suspend" else {}
+            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb=verb, actor=_actor(request), **kwargs)
         except LookupError:
             raise HTTPException(404, _FLEET_EMPTY[verb], headers=_PRIVATE) from None
 
 
-def _run_fleet_action(request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb) -> acp.BulkControlResult:
-    # A queued apply must recheck the operator before it can restore any work.
+def _run_fleet_action(
+    request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb, reason: str | None,
+) -> acp.BulkControlResult:
+    # A queued apply must recheck the operator before it can change any target.
     with reviewed_control_admission():
         with single_read(fresh=True):
             _require_control_page_access(request, _fleet_permission(verb), write=True)
@@ -545,7 +565,7 @@ def _run_fleet_action(request: Request, selection: acp.BulkSelection, verb: Flee
             actor = _actor(request)
         # Don't pin configuration across effects. A later target must see a
         # deployment pin added after an earlier target was processed.
-        return acp.bulk_action(selection, verb=verb, actor=actor)
+        return acp.bulk_action(selection, verb=verb, actor=actor, reason=_reviewed_pause_reason(reason, verb))
 
 
 def _fleet_action_uncertain(selection: acp.BulkSelection, verb: FleetReviewVerb) -> HTTPException:
@@ -564,7 +584,8 @@ def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSele
     if (result.verb != verb or result.selection != selection or result.audit_written is not True
             or tuple(item.principal for item in result.results) != selection.principals):
         raise _fleet_action_uncertain(selection, verb)
-    ended = "Isolation ended." if verb == "release" else "Pause ended."
+    changed = {"release": "Isolation ended.", "resume": "Pause ended.", "suspend": "Paused."}[verb]
+    action = "pause" if verb == "suspend" else verb
     items = []
     for item in result.results:
         if (item.verb != verb or item.audit_written is not True
@@ -574,7 +595,7 @@ def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSele
             "verb": verb, "principal": item.principal, "ok": item.ok,
             "code": None if item.ok else "stale_selection",
             "audit_written": True, "notes": [],
-            "detail": ended if item.ok else f"This target changed. No {verb} was applied to it.",
+            "detail": changed if item.ok else f"This target changed. No {action} was applied to it.",
         })
     ok = all(item["ok"] for item in items)
     if result.ok is not ok:
@@ -585,12 +606,14 @@ def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSele
     }, headers=_PRIVATE)
 
 
-async def _apply_fleet_action(request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb) -> JSONResponse:
+async def _apply_fleet_action(
+    request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb, reason: str | None,
+) -> JSONResponse:
     await run_in_threadpool(_require_control_page_access, request, _fleet_permission(verb), write=True)
     if selection.verb != verb:
         raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE)
     try:
-        result = await run_in_threadpool(_run_fleet_action, request, selection, verb)
+        result = await run_in_threadpool(_run_fleet_action, request, selection, verb, reason)
     except acp.ControlPlaneStaleSelection:
         raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
     except HTTPException as exc:
@@ -879,8 +902,8 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         """Apply one verb only to an exact, still-current reviewed selection."""
 
         selection = body.selection.to_core()
-        if body.verb in {"release", "resume"}:
-            return await _apply_fleet_action(request, selection, body.verb)
+        if body.verb in {"release", "resume", "suspend"}:
+            return await _apply_fleet_action(request, selection, body.verb, body.reason)
         if selection.verb is not None:
             raise HTTPException(409, _FLEET_STALE[selection.verb], headers=_PRIVATE)
         scheduled = body.release_after_seconds is not None

@@ -404,13 +404,18 @@ class RevocationRegistry:
         protected: bool = False,
         durable_apply: Callable[[], None] | None = None,
         pause_revision: str | None = None,
+        expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
+        before_write: Callable[[], str | None] | None = None,
     ) -> Revocation:
+        """Write a revocation. A reviewed new pause checks absence before its callback."""
         if not _valid_principal(principal):
             raise ValueError("invalid revocation principal")
         if not _valid_reason(reason):
             raise ValueError("revocation reason is too long or not a string")
         if pause_revision is not None and (protected or not pause_revision or not _valid_pause_revision(pause_revision)):
             raise ValueError("ordinary pause revision is invalid")
+        if before_write is not None and (protected or expected_revocation is not None or pause_revision is not None):
+            raise ValueError("pause preparation requires a reviewed new ordinary pause")
         ts = float(now if now is not None else time.time())
         if not math.isfinite(ts) or ts <= 0:
             raise ValueError("revocation timestamp must be finite and positive")
@@ -426,6 +431,8 @@ class RevocationRegistry:
                     self._load_if_changed()
                     data = dict(self._cache)
                     previous = data.get(principal)
+                    if expected_revocation is not _RevocationDefault.UNCHECKED and previous != expected_revocation:
+                        raise RevocationSelectionMismatch("the reviewed revocation changed")
                     if previous is not None and previous.protected and not protected:
                         # A lower-authority suspension must not repaint containment
                         # with a new timestamp/reason. Preserve the exact incident
@@ -436,6 +443,10 @@ class RevocationRegistry:
                     keep_protected = bool(protected or (
                         previous is not None and previous.protected
                     ))
+                    if before_write is not None:
+                        pause_revision = before_write()
+                        if pause_revision is not None and (not pause_revision or not _valid_pause_revision(pause_revision)):
+                            raise ValueError("ordinary pause revision is invalid")
                     rev = Revocation(
                         principal, ts, reason, protected=keep_protected,
                         generation=_new_generation() if protected else "",
