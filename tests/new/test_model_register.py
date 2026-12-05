@@ -3,6 +3,7 @@ checks, findings, and that no sample is ever kept."""
 from __future__ import annotations
 
 import random
+import re
 
 import pytest
 
@@ -413,12 +414,32 @@ def test_findings_reach_the_agents_that_use_the_model_and_the_home_page(monkeypa
 
 # --------------------------------------------------------------- no samples kept
 
+_NUMERIC_SAMPLE, _CATEGORY_SAMPLE = 98765.4321, "zz-marker-category"
+_ROUNDED_SAMPLE = str(int(_NUMERIC_SAMPLE))
+_ROUNDED_TOKEN = re.compile(rb"(?<![\w.])" + _ROUNDED_SAMPLE.encode("ascii") + rb"(?:\.\d+)?(?![\w.])")
+
+
+def _retained_sample_markers(blob: bytes) -> list[str]:
+    exact = [marker for marker in (str(_NUMERIC_SAMPLE), _CATEGORY_SAMPLE) if marker.encode() in blob]
+    # Detect integer and rounded samples without mistaking digits inside an
+    # unrelated timestamp, signature or hash for the rounded sample itself.
+    return exact + ([_ROUNDED_SAMPLE] if _ROUNDED_TOKEN.search(blob) else [])
+
+
+def test_retained_sample_detection_distinguishes_metadata_from_samples():
+    assert _retained_sample_markers(b'{"ts":1796461535.9698765,"sig":"abcd98765ef01"}') == []
+    assert _retained_sample_markers(b'{"ts":1796461535.98765}') == []
+    assert _retained_sample_markers(b'{"sample":98765.4321}') == ["98765.4321", "98765"]
+    assert _retained_sample_markers(b'{"sample":98765.43}') == ["98765"]
+    assert _retained_sample_markers(b'{"sample":98765}') == ["98765"]
+    assert _retained_sample_markers(b'{"sample":"zz-marker-category"}') == ["zz-marker-category"]
+
+
 def test_samples_are_never_written_anywhere(tmp_path):
     model = _ready()
-    numeric_marker, category_marker = 98765.4321, "zz-marker-category"
     sample = _values(3)
-    sample[17] = numeric_marker
-    labels = ["red"] * 200 + ["blue"] * 199 + [category_marker]
+    sample[17] = _NUMERIC_SAMPLE
+    labels = ["red"] * 200 + ["blue"] * 199 + [_CATEGORY_SAMPLE]
     batch = {"numeric": {"age": sample}, "categorical": {"colour": labels},
              "predictions": ["yes"] * 200 + ["no"] * 200}
     model_register.receive_samples(model, batch, purpose="check", by="op")
@@ -432,9 +453,7 @@ def test_samples_are_never_written_anywhere(tmp_path):
         blob = path.read_bytes()
         if path.suffix in (".db", ".sqlite"):
             blob += b"".join(str(row).encode() for row in _dump(path))
-        for marker in (str(numeric_marker), category_marker, "98765"):
-            if marker.encode() in blob:
-                found.append((path.name, marker))
+        found.extend((path.name, marker) for marker in _retained_sample_markers(blob))
     assert found == []
     # and the register holds only the aggregates
     record = model_register.get(made["id"])
