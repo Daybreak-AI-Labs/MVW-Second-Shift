@@ -51,9 +51,10 @@
       <tbody>
         {% for e in result.entries %}
         <tr>
-          <td>{{ e.ts | datetime }}</td>
+          <td>{% if e.is_expiry %}<span class="muted">Recorded</span> {% endif %}{{ e.ts | datetime }}</td>
           <td><span class="badge">{{ e.group_label }}</span></td>
           <td>{{ e.what }}
+            {% if e.expiry %}<div class="muted">Task #{{ e.expiry.task }} · Expired {{ e.expiry.when }}</div>{% endif %}
             {% if e.entry_href %}
             <div><a href="{{ e.entry_href }}">Open exact entry</a></div>
             {% endif %}
@@ -62,7 +63,7 @@
               <p dir="auto" style="overflow-wrap: anywhere; margin: var(--space-2) 0 0;">{{ e.row.reason }}</p>
             </details>
             {% endif %}
-            <details><summary class="muted" style="font-size: var(--text-sm);">Raw fields</summary><pre style="white-space: pre-wrap; word-break: break-all; margin: var(--space-2) 0 0;">{{ e.raw }}</pre></details>
+            {% if not e.is_expiry %}<details><summary class="muted" style="font-size: var(--text-sm);">Raw fields</summary><pre style="white-space: pre-wrap; word-break: break-all; margin: var(--space-2) 0 0;">{{ e.raw }}</pre></details>{% endif %}
           </td>
           <td>{{ e.who }}</td>
           <td>{{ e.agent or '—' }}</td>

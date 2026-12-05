@@ -11,10 +11,10 @@ rows, a request examines at most ``SCAN_ROWS`` rows and a page is
 list is never mistaken for a complete one.
 
 The log is content-free by design and this module adds nothing to it: every
-sentence is built from fields the row already holds, and the raw row is shown
-as it is stored. Nothing here changes a record except the export, which writes
-one row (``audit_exported``) before any data is sent; if that row cannot be
-written, nothing is exported. The integrity check is expensive, so it runs only
+sentence is built from fields the row already holds. Presentation does not
+change the raw audit export. The export writes one row (``audit_exported``)
+before any data is sent; if that row cannot be written, nothing is exported.
+The integrity check is expensive, so it runs only
 when asked for (``GET /audit/integrity``), never when the page loads.
 """
 
@@ -52,6 +52,7 @@ _TEXT_MAX = 200
 _HASH = re.compile(r"[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
 _PRIVATE = {"Cache-Control": "private, no-store"}
+_RUN_EXPIRY_RECORDED = "external_run_expiry_recorded"
 
 #: The kinds of event a person can filter by, in the words shown to them.
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -273,15 +274,41 @@ def _sentence(row: dict, who: str, agent: str) -> str:  # noqa: C901 - one flat 
     return (humanize(kind) or "An event") + (f" by {who}." if who != "Second Shift" else ".")
 
 
+def _expiry_view(row: dict) -> tuple[str, dict | None]:
+    """Show only the exact outside agent, task and committed expiry time."""
+    from maverick.agent_trust import valid_agent_id
+    from maverick.safety.secret_detector import redact
+
+    from .plain_labels import datetime_text
+
+    agent = row.get("external_agent")
+    if row.get("agent") != "external_agents" or not valid_agent_id(agent) or redact(agent)[0] != agent:
+        return "", None
+    task, occurred_at = row.get("goal_id"), row.get("occurred_at")
+    if type(task) is not int or task <= 0 or type(occurred_at) not in (int, float) or occurred_at <= 0:
+        return agent, None
+    when = datetime_text(occurred_at, seconds=True)
+    return agent, {"task": task, "when": when} if when else None
+
+
 def describe(row: dict, *, day: str = "") -> dict:
-    """One row in plain words, with its raw fields kept for the page to offer."""
-    who, who_raw = _who(row)
-    agent = _agent(row)
+    """One row in plain words, with the original evidence kept for export."""
+    kind = str(row.get("kind") or "")
+    is_expiry = kind == _RUN_EXPIRY_RECORDED
+    expiry = None
+    if is_expiry:
+        who, who_raw = "Second Shift", ""
+        agent, expiry = _expiry_view(row)
+        what = "Run expired after it stopped checking in." if expiry else "Run expiry details could not be read."
+    else:
+        who, who_raw = _who(row)
+        agent = _agent(row)
+        what = _sentence(row, who, agent)
     group = group_of(row)
     ts, when = entry_time(row, day=day)
-    return {"ts": ts, "when": when, "day": day, "kind": str(row.get("kind") or ""), "group": group,
+    return {"ts": ts, "when": when, "day": day, "kind": kind, "group": group,
             "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
-            "what": _sentence(row, who, agent), "row": row}
+            "what": what, "is_expiry": is_expiry, "expiry": expiry, "row": row}
 
 
 def entry_time(row: dict, *, day: str = "") -> tuple[float, str]:
@@ -396,7 +423,8 @@ def page_of(filters: Filters) -> Result:
     start = (filters.page - 1) * PAGE_SIZE
     shown = result.entries[start:want]
     for entry in shown:
-        entry["raw"] = raw_text(entry["row"])
+        if not entry["is_expiry"]:
+            entry["raw"] = raw_text(entry["row"])
         entry["entry_href"] = _limit_entry_href(entry["row"], entry["day"])
     return Result(entries=shown, has_next=result.has_next, truncated=result.truncated,
                   unreadable_days=result.unreadable_days)
