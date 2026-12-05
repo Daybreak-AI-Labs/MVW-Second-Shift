@@ -3435,6 +3435,49 @@ expected records. Cleanup closed both test ports and removed the databases
 and private fixture material. No app code changed. The sample preview stayed
 running with both health checks passing.
 
+## Seventy-fourth local verification pass
+
+For SS-12, the header-start probe ran once on a fresh frozen `65f7def`
+fixture with prebuilt page requests. It added one clock sample to the
+existing HTTP/1.1 header-start trace and kept the same 211 originals and
+200 ms gate. The fake tests passed, and the live run paired all 211 starts
+with their actual completions. All original tasks were offered by about
+170 ms. The first header start was about 177 ms after release, and the
+actual write completions were about 202–220 ms. None met the gate.
+
+| Client interval | Signed page routes, median range | Ten live starts, median | Local Teams decision |
+| --- | ---: | ---: | ---: |
+| Task offer to HTTP/1.1 header start | 100–110 ms | 137 ms | 130 ms |
+| Header start to completion | about 19 ms | under 1 ms | under 1 ms |
+
+The larger observed interval was before header writing started. The
+write-completion callback can also include client scheduling after the
+transport accepts the bytes. These are matched client trace intervals,
+not network delivery, server arrival, response, or paint. Different
+fresh runs showed different gate counts, so this does not identify an
+observer effect or a product speed gain. Keep the gate unchanged. Next,
+use the existing connection start and completion events to distinguish
+waiting on the client from establishing the initial workflow connections.
+That scratch probe passed 19 fake checks. It observes only the 11 original
+workflow requests and does not classify warmed pages, actual packet transit,
+or server work. No live fixture has used it yet.
+
+All 200 signed pages matched the expected content and original socket
+and worker. The ten live workflows, one local Teams rejection, original
+receipts and signed Audit reconciled on a fresh restricted PostgreSQL
+connection after app shutdown. Restart preserved the exact queue and
+decision without retries or replay. No app code changed. The disposable
+fixture and ports were cleared and the sample preview stayed ready.
+
+For SS-09, a separate backend draft (`36d60e3`) returns only the ID, safe
+label and native link for the current verified owner. Its ten initial
+lookup tests failed before the route existed. The final focused SQLite
+suite passed 67 tests in each posture, including same-name records,
+workspace separation, unreadable records and denials before roster reads.
+The draft is not in the preview. The Copilot option, a fresh native read
+when opening from My agents, query redaction in access logs, and signed
+browser, PostgreSQL and full release checks are still open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
