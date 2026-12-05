@@ -732,8 +732,8 @@ def is_exact_entry_locator(day: str, row_hash: str) -> bool:
 
 
 def read_entry(day: str, row_hash: str, *, verify: bool = False,
-               native_isolation: bool = False) -> tuple[dict | None, str, str | None]:
-    """Read one supported entry. Isolation is only exposed in the native trail."""
+               include_isolation: bool = False) -> tuple[dict | None, str, str | None]:
+    """Read one supported entry, authenticating any opted-in ordinary isolation."""
     from maverick.audit.reader import read_exact_event
 
     try:
@@ -742,7 +742,7 @@ def read_entry(day: str, row_hash: str, *, verify: bool = False,
         return None, "unreadable", None
     if row is None:
         return None, state, None
-    signed_entry = row.get("kind") == _RUN_EXPIRY_RECORDED or (native_isolation and _ordinary_isolation_row(row))
+    signed_entry = row.get("kind") == _RUN_EXPIRY_RECORDED or (include_isolation and _ordinary_isolation_row(row))
     if signed_entry:
         maker = _expiry_entry_href if row.get("kind") == _RUN_EXPIRY_RECORDED else _isolated_entry_href
         href = maker(row, day)
@@ -785,7 +785,7 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
         if not is_exact_entry_locator(day, row_hash) or checks not in ([], ["1"]):
             raise HTTPException(400, "This audit entry link is invalid. Open the entry from the audit trail.",
                                 headers=_PRIVATE)
-        row, state, entry_href = read_entry(day, row_hash, verify=bool(checks), native_isolation=True)
+        row, state, entry_href = read_entry(day, row_hash, verify=bool(checks), include_isolation=True)
         entry = None
         if row is not None:
             if _ordinary_isolation_row(row):

@@ -117,9 +117,10 @@
     }
     element("name").textContent = item.label;
     var identity = audit ? item.agent : approval ? "Request #" + item.id : item.id;
+    var auditTime = item.label === "Run expired" ? "Expired " : item.label === "Agent isolated" ? "Recorded " : "";
     var detail = approval
       ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
-      : (audit ? (item.label === "Run expired" ? "Expired " : "") + item.when : item.platform);
+      : (audit ? auditTime + item.when : item.platform);
     element("identity").textContent = identity + (detail ? " · " + detail : "");
     element("identity").hidden = settings;
     var description = discovery || audit || settings || model ? "" : approval ? item.target : item.description;
@@ -228,7 +229,7 @@
       cache: "no-store", timeout: 8000, onAccess: invalidate,
       messages: {404: "No available audit entry matches that link. Check Audit trail and try again."}
     }, "find this audit entry");
-    if (!data || data.href !== locator.href || (data.label !== "Limit change" && data.label !== "Run expired") ||
+    if (!data || data.href !== locator.href || !["Limit change", "Run expired", "Agent isolated"].includes(data.label) ||
         typeof data.agent !== "string" || data.agent !== data.agent.trim() || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(data.agent) ||
         typeof data.when !== "string" || data.when !== data.when.trim() ||
         !/^[0-9]{1,4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$/.test(data.when)) {

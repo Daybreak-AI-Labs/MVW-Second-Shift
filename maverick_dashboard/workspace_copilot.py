@@ -230,7 +230,7 @@ def exact_audit_entry(request: Request, response: Response) -> dict[str, str]:
         if (len(params.multi_items()) != 2 or set(params) != {"day", "row_hash"}
                 or not audit_page.is_exact_entry_locator(day, row_hash)):
             raise HTTPException(422, "Enter one exact audit entry link.", headers=_PRIVATE)
-        row, state, href = audit_page.read_entry(day, row_hash)
+        row, state, href = audit_page.read_entry(day, row_hash, include_isolation=True)
     if row is None or href is None:
         raise HTTPException(audit_page._ENTRY_FAILURE_STATUS[state], audit_page._ENTRY_MESSAGES[state], headers=_PRIVATE)
 
@@ -239,6 +239,15 @@ def exact_audit_entry(request: Request, response: Response) -> dict[str, str]:
         response.headers.update(_PRIVATE)
         return {"label": "Run expired", "agent": row["external_agent"], "when": expired, "href": href}
 
+    if audit_page._ordinary_isolation_row(row):
+        entry = audit_page._isolation_summary(row)
+        if entry is None:
+            raise HTTPException(404, audit_page._ENTRY_MESSAGES["missing"], headers=_PRIVATE)
+        response.headers.update(_PRIVATE)
+        return {"label": "Agent isolated", "agent": entry["agent"], "when": entry["when"], "href": href}
+
+    if row.get("kind") != "control_plane_action" or row.get("verb") != "attenuate":
+        raise HTTPException(404, audit_page._ENTRY_MESSAGES["missing"], headers=_PRIVATE)
     principal = row.get("principal")
     agent_id = (principal.removeprefix(control_plane.EXTERNAL_PREFIX)
                 if isinstance(principal, str) and control_plane.is_external(principal) else "")
