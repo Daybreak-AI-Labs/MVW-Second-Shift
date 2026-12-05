@@ -4745,6 +4745,52 @@ then hash and return those same bytes. Preserve archive parity, failure
 ordering and credential issuance. This pass made no ZIP performance
 claim. Factory writing, live completion and rollback remain open.
 
+## One hundred and first local verification pass
+
+For SS-10 and SS-12, the dormant `codex/factory-export-compress-once`
+candidate uses one deterministic ZIP for the download, its size and
+SHA-256, and the completion audit. The earlier path compressed the
+same package again to create the response. The export-request audit
+still precedes compression, and a failure there or in compression
+still prevents optional minting and the completion audit. The public
+package description interface is unchanged. No change was made to
+the Factory release, roster or permission checks.
+
+The runtime revision is `7b166b4`. Its tests-only child `f615cfc` adds
+eight cases for exact archive bytes and metadata for Azure, AWS and
+Foundry, the legacy description, role refusal, audit and ZIP failures,
+and healthy retries with a fake mint to check effect ordering. The
+changed code and tests passed Ruff and whitespace checks.
+
+The selected SQLite suite passed 170 tests in each posture, with nine
+skips and five deselections. Two clean starts of the installed runtime
+passed health checks. A signed administrator downloaded all three
+formats in Chromium on both starts. Each download invoked one package
+compression and one ZIP writer. The exact definition, ZIP files and
+digest matched across restart, and all twelve signed export audit
+entries verified. A signed viewer could not download. An unfinished
+release was refused before opening a ZIP writer or adding any export
+events. No access key was issued and no package was run. There is no
+Copilot download action. The isolated runtime was removed.
+
+An exact before-and-after CPU comparison of the archive-assembly step
+completed 120 pairs across the three real package templates and both
+orders. It used the same built packages, equal warm-up, Python 3.12.14,
+and zlib 1.3.2. Each of the six groups met the predeclared 0.50 ms and
+10% savings thresholds, with matching output bytes, archives and
+digests. Paired median savings were 3.81–4.84 ms for Azure,
+3.97–3.99 ms for AWS and 5.02–5.17 ms for Foundry, or 44–52% of
+the old assembly CPU time. This did not measure storage, signing,
+credential issuance, HTTP download or page latency. The shared sample
+preview did not change.
+
+The next Factory writer precondition remains the exact durable approval,
+not the aggregate queue status. A valid vote accepted before expiry can
+finish after delayed Audit delivery. Source review identified the need
+to preserve the attached pending vote while delivery is outstanding and
+validate the exact approved receipt before publishing. No settlement,
+live completion or rollback change was made in this pass.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
