@@ -18,6 +18,7 @@
   var status = element("status");
   var record = element("record");
   var open = element("open");
+  var warningDays = element("warning-days");
   var connect = element("connect");
   var limit = element("limit");
   var isolation = element("isolation");
@@ -29,12 +30,14 @@
   var reject = element("reject");
   var checkDecision = element("check-decision");
   var selected = null;
+  var warningDaysTarget = null;
   var approvalRecord = null;
   var pendingDecision = null;
   var busy = false;
   var invalidated = false;
   var applyingLimits = false;
   var applyingIsolation = false;
+  var applyingWarningDays = false;
   var reviewDialog = null;
   var confirmation = document.getElementById("mv-confirm");
   var approvalForm = document.getElementById("mv-form");
@@ -51,6 +54,7 @@
     if (setting) setting.disabled = value || invalidated || recordField() !== setting;
     findButton.disabled = value || invalidated;
     if (kind) kind.disabled = value || invalidated;
+    if (warningDays) warningDays.disabled = value || invalidated;
     limit.disabled = value || invalidated;
     if (isolation) isolation.disabled = value || invalidated;
     pause.disabled = value || invalidated;
@@ -82,6 +86,8 @@
     var settings = recordKind === "settings";
     var model = recordKind === "model";
     selected = approval || discovery || audit || settings || model ? null : item;
+    warningDaysTarget = warningDays && settings && item && item.id === "keys" ? item : null;
+    if (warningDays) warningDays.hidden = !warningDaysTarget;
     approvalRecord = approval ? item : null;
     pendingDecision = null;
     approve.hidden = !approvalRecord || !approvalRecord.approval;
@@ -144,6 +150,7 @@
     var changed = "Your access or workspace changed. ";
     if (applyingIsolation) changed += "Reopen the page and check Agent controls and Audit trail before reviewing again.";
     else if (applyingLimits) changed += "Reopen the page and check the current limits and the Audit trail before reviewing again.";
+    else if (applyingWarningDays) changed += "Reopen Settings and check Access keys and the Audit trail before reviewing again.";
     else changed += "Reopen the page to use Copilot.";
     message(changed, true);
   }
@@ -379,6 +386,51 @@
       if (!invalidated) message(error.message || "The record could not be read. Try again.", true);
     } finally {
       setBusy(false);
+    }
+  });
+
+  if (warningDays) warningDays.addEventListener("click", async function () {
+    if (busy || invalidated || !warningDaysTarget) return;
+    var target = warningDaysTarget;
+    function stillCurrent() {
+      return !invalidated && warningDaysTarget === target && recordKind() === "settings" &&
+        setting.value === target.id && (applyingWarningDays || !panel.hidden);
+    }
+    busy = true;
+    try {
+      var warning = await import(warningDays.dataset.warningDaysSrc);
+      if (!stillCurrent()) return;
+      if (!approvalForm || typeof approvalForm.showModal !== "function" || approvalForm.open ||
+          typeof window.mvForm !== "function") {
+        throw new Error("The warning-days review could not be opened.");
+      }
+      reviewDialog = approvalForm;
+      var fields = await window.mvForm("Review warning days", [
+        {key: "warning_days", label: "Days before a key expires", type: "number", required: true,
+          help: "Enter 0 to 365 days. Use 0 to send no warning."}
+      ], {okText: "Review change"});
+      reviewDialog = null;
+      if (!fields || !stillCurrent()) return;
+      setBusy(true);
+      var value = typeof fields.warning_days === "string" && /^[0-9]{1,3}$/.test(fields.warning_days)
+        ? Number(fields.warning_days) : NaN;
+      var result = await warning.reviewWarningDays(value, {
+        active: stillCurrent,
+        status: function (line) { message(line); },
+        accessChanged: invalidate,
+        dialog: function (dialog) { reviewDialog = dialog; },
+        onApply: function () { applyingWarningDays = true; }
+      });
+      if (!invalidated && result) message(result.message, result.error);
+    } catch (_) {
+      if (stillCurrent()) message("Second Shift could not open the warning-days review. Try again.", true);
+    } finally {
+      applyingWarningDays = false;
+      reviewDialog = null;
+      setBusy(false);
+      if (!invalidated && !panel.hidden && document.activeElement === document.body) {
+        (warningDays.hidden ? recordField() : warningDays).focus();
+      }
     }
   });
 

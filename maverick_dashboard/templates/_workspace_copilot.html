@@ -62,6 +62,10 @@
     <p id="workspace-copilot-agent-state" hidden></p>
     <div class="workspace-copilot__links">
       <a class="btn" id="workspace-copilot-open">Open agent</a>
+      {% if _copilot_settings and viewer_global_admin %}
+      <button type="button" class="btn" id="workspace-copilot-warning-days"
+              data-warning-days-src="{{ asset('second-shift-warning-days.js') }}" hidden>Review warning days</button>
+      {% endif %}
       <a class="btn" id="workspace-copilot-connect" hidden>Open connection guide</a>
       <button type="button" class="btn" id="workspace-copilot-limit" hidden>Review limits</button>
       <button type="button" class="btn" id="workspace-copilot-isolation" hidden>Isolate</button>

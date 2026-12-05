@@ -1668,6 +1668,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     }:
         return JSONResponse({"detail": "Check the access key request fields."}, status_code=422,
                             headers={"Cache-Control": "private, no-store"})
+    if path in {"/api/v1/settings/agent_keys.expiry_warning_days/review", "/api/v1/settings/agent_keys.expiry_warning_days/apply"}:
+        return JSONResponse({"detail": "Check the warning-days value and confirmation."}, status_code=422,
+                            headers={"Cache-Control": "private, no-store"})
     private_control_request = path in {
         "/api/v1/agent-control-plane/principals/isolation-review",
         "/api/v1/agent-control-plane/principals/isolation-apply",
