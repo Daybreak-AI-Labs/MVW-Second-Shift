@@ -692,31 +692,56 @@ class AuditLog:
                     "audit: strict signed writer refused an unsigned fallback"
                 )
 
-            try:
-                with _governed_identity_lock(self.audit_dir, identity):
-                    live_finish = _is_live_finish_identity(identity)
-                    if identity is not None and _strict_signed_identity_exists(
-                        self.audit_dir,
-                        payload,
-                        identity,
-                    ):
-                        return True
-                    if self._strict_append(path, signer, payload, live_finish=live_finish):
-                        return True
-                    # The day ended under this write: the signer refuses a day
-                    # the tip ledger has anchored, so use today's file.
+            if not _is_live_finish_identity(identity):
+                return self._write_strict_signed(path, signer, payload, identity, live_finish=False)
+
+        # The chosen path, signer and redacted payload belong to this attempt.
+        # Do not make an unrelated start wait on this finish's identity proof.
+        return self._write_strict_signed(path, signer, payload, identity, live_finish=True)
+
+    def _strict_append_or_replay(
+        self, path: Path, signer: Any, payload: dict[str, Any], identity: tuple[str, str] | None,
+        *, live_finish: bool,
+    ) -> bool:
+        """Confirm exact retained evidence, or append, under the identity guard."""
+        if identity is not None and _strict_signed_identity_exists(self.audit_dir, payload, identity):
+            return True
+        return self._strict_append(path, signer, payload, live_finish=live_finish)
+
+    def _write_strict_signed(
+        self, path: Path, signer: Any, payload: dict[str, Any], identity: tuple[str, str] | None,
+        *, live_finish: bool,
+    ) -> bool:
+        try:
+            with _governed_identity_lock(self.audit_dir, identity):
+                if self._strict_append_or_replay(path, signer, payload, identity, live_finish=live_finish):
+                    return True
+                if not live_finish:
+                    # Other strict writes keep their existing sink/identity
+                    # lock scope through the anchored-day retry.
                     rolled = self._rotate_if_needed()
                     if rolled is None or rolled == path:
                         return False
                     signer = self._signer_for(rolled)
-                    return signer is not None and self._strict_append(
-                        rolled, signer, payload, live_finish=live_finish,
-                    )
-            except AuditRefused:
-                raise
-            except (OSError, TypeError, ValueError) as error:
-                log.warning("audit: strict signed write failed: %s", error)
-                return False
+                    return signer is not None and self._strict_append(rolled, signer, payload, live_finish=False)
+
+            # Release the identity guard before taking the sink lock again.
+            # Other writers acquire the sink lock first. The fresh guard below
+            # must repeat exact replay proof because a retry could win the gap.
+            with self._lock:
+                rolled = self._rotate_if_needed()
+                if rolled is None or rolled == path:
+                    return False
+                signer = self._signer_for(rolled)
+                if signer is None:
+                    return False
+            with _governed_identity_lock(self.audit_dir, identity):
+                return self._strict_append_or_replay(rolled, signer, payload, identity, live_finish=True)
+        except AuditRefused:
+            raise
+        except (OSError, TypeError, ValueError) as error:
+            log.warning("audit: strict signed write failed: %s", error)
+            return False
 
     def _append_payload(
         self,
