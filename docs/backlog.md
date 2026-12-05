@@ -251,15 +251,15 @@ submit agent-protocol requests. The current completion path checks the
 goal, writes the episode and final status, and then updates spend and audit
 separately. The report-only idempotency tests do not verify recovery of a
 live completion. Both connection kits advise retrying live completion with
-the same goal ID and result. A confirmed finish now returns its saved
-response on an exact retry from the same authorized enrollment. The live
-goal, steps, episode and pending receipt commit together. The receipt is
-confirmed only after spend and audit acknowledge the result. When either
-acknowledgment is uncertain, the API says it cannot confirm the finish and
-does not repeat the writes. The remaining work is to resume these pending
-receipts after an interruption without adding a second charge or audit row.
-No new approval or required client key is needed.
-[Finish receipt verification](#forty-fourth-local-verification-pass) ·
+the same goal ID and result. A confirmed finish returns its saved response.
+For newly started delivery, the same authorized enrollment can also resume
+a pending receipt without adding a second charge or audit row. The live
+goal, steps, episode and prepared receipt commit together. Spend is saved
+alongside its acknowledgment. The audit writer checks the saved event ID
+before acknowledging it, and only then is the reply confirmed. Old pending
+receipts without delivery evidence, and receipts whose goal was replaced
+or edited, still require review. No new approval or client key is needed.
+[Pending delivery verification](#forty-fifth-local-verification-pass) ·
 [TypeScript retry guidance](../kits/typescript/README.md) ·
 [.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
@@ -1857,10 +1857,83 @@ The loopback sample preview restarted from the updated checkout and kept
 the original settings, SQLite rows, and eight audit history files. Both
 health probes passed. The six sample agents and four approvals remain.
 
-Next, make each pending delivery phase safe to repeat with its own durable
-acknowledgment. Do not automatically replay older pending receipts whose
-spend and audit effects are unknown. Keep confirmed receipt reads working
-and verify interruption and restart at every new delivery boundary.
+The [next pass](#forty-fifth-local-verification-pass) makes each new pending
+delivery phase safe to repeat with its own durable acknowledgment.
+
+## Forty-fifth local verification pass
+
+For SS-05 and SS-07, a new finish can resume when a charge or audit write
+was interrupted. The prepared receipt stores cost, limits, outcome and
+signing policy. Spend and its acknowledgment are saved together. A retry
+checks the exact stored phase before treating a missing spend acknowledgment
+as permission to charge. The audit event has a stable identity and time.
+The writer verifies a retained signed event before acknowledging an exact
+retry, including across a day boundary. Only after both writes are confirmed
+does the API return the saved result.
+
+Failures before and after spend and audit writes recover across a database
+reopen without duplicate episodes, charges or audit events. A replaced
+enrollment cannot resume an old receipt. Confirmed earlier receipts still
+replay their response, and older pending receipts are never guessed at or
+re-run. The focused tests also cover a cap change between attempts and a
+spend reset after charging.
+[Interrupted-delivery regressions](../tests/new/test_live_finish_delivery.py) ·
+[Spend acknowledgment tests](../tests/new/test_live_finish_spend.py) ·
+[Audit identity and rollover tests](../tests/new/test_live_finish_audit_writer.py).
+
+The secure-default suite also found a false positive in the model-register
+privacy check. An unrelated timestamp ended in the short sample marker.
+The check still scans all files and database dumps for full samples. It now
+requires a numeric token for a rounded sample, with cases for timestamps,
+signatures, and exact and rounded samples.
+[Model-register privacy check](../tests/new/test_model_register.py).
+The full suites on frozen `e55be9e` passed against separate disposable
+PostgreSQL instances in both the default and secure-default postures.
+Each reported 5,464 passed and 63 skipped. This revision changed only the
+privacy test relative to the measured and browser-tested `beb8966` runtime.
+
+For SS-12, the initial restart-safe implementation pushed mixed finish p95
+to 5.6 seconds in both run orders. Audit verification now reuses only exact
+cryptographic evidence, and spend-marker cleanup shares a later charge's
+write. The final build cut finish p95 to 3.465 seconds in its local pair,
+still above the 2.041-second matched baseline. Signed document p95 did not
+establish a hosted speed improvement. The mixed finish tail remains open.
+[Recovery timing and regressions](mvw-performance.md#restart-safe-live-finish-delivery).
+
+The installed `beb8966` wheel started on clean SQLite and encrypted
+PostgreSQL. The SQLite test lost the acknowledgment after the spend write.
+The PostgreSQL test lost it after the signed audit append. Each first
+request returned HTTP 503. After restart, the exact authorized retry
+returned HTTP 200. Modified requests and the other agent were refused. A
+second restart preserved one episode, one charge, and one signed finish
+entry. PostgreSQL retained the original audit hash, enforced row-level
+security, and stored goal text as ciphertext. The sample neighbor's balance
+did not change. In the local browser, the signed operator saw a single
+succeeded episode on the exact scorecard after each restart. The approver
+and auditor retained their respective approval and audit access and the
+viewer could not open approval state. On the same installed SQLite build,
+the signed viewer found the exact agent by ID in Copilot after the second
+restart. Copilot opened its native scorecard with one succeeded task and
+the same $0.37 charge seen by the operator. The same-description agent's
+task did not appear. Management controls were hidden and the browser made
+no write requests.
+
+The refreshed loopback sample passed both health probes. Its original
+SQLite rows, settings and eight audit history files stayed intact. Six
+sample agents and four pending approvals remain available for testing.
+In the Cloud desktop, open `http://127.0.0.1:3000/external-agents`, select
+an agent, and inspect its run history and spend on the scorecard. To try
+Copilot navigation, use the exact enrolled ID shown on the scorecard.
+These are read-only checks. The interruption tests use disposable local
+accounts and stores, not the sample agents.
+
+Next, stop overdue heartbeats from extending work. Use an explicit live-run
+marker so a sweep cannot block unrelated work that happens to have an
+agent owner. Keep old unknown receipts out of automatic replay. For
+performance, reduce waits under the spend fence and audit identity lock
+without weakening replay proof or authorization. Test repeated finishes by
+the same agents so the sustained workload includes marker cleanup. Recheck
+the hosted page gates on the target resources.
 
 ## Previous work carried forward
 

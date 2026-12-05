@@ -1583,3 +1583,52 @@ increased by 105–107 ms. Finish p95 was lower in both arms, by 238 ms in one
 order and 17 ms in the other. Slowest document p95 changed by less than
 28 ms. These shared-CPU trials do not show a durable tail improvement or a
 new hosted speed-gate result.
+
+### Restart-safe live-finish delivery
+
+The new receipt saves prepared facts with the terminal goal. The charge and
+its acknowledgment commit together in the enrollment record. The world
+receipt records the confirmed charge before audit, then confirms the reply
+after the audit row is durable. A retry can resume the exact pending phase.
+The first finish now does more database and audit work to make this
+possible. The measured workload is for new finishes, not receipt replays.
+
+The first recovery candidate (`3e84b87`) failed the local performance
+comparison. In two matched orders, finish p95 went from 1.529 to 5.566
+seconds and from 1.603 to 5.665 seconds. Each arm ran 500 signed document
+requests, 25 live agent workflows, and one signed Teams decision without
+errors. The timed finish used 37 driver statements and nine commits, up
+from 24 statements and five commits. Strict audit p95 was 3.300–3.760
+seconds, including time waiting for locks. It was not valid to infer that
+any single database statement took that long.
+
+The follow-up retains full signed-chain validation. It can reuse a
+successful signature check only for the same trusted public key,
+signature, and signed hash. It reuses proof of a file prefix's hashes and
+chain links only after rereading the log and matching the exact prefix
+bytes and current trusted keys. Verification starts at the saved chain tip
+for rows appended to that exact prefix. It also removes a proven prior
+spend marker in the next charge's existing sidecar write instead of taking
+a second write lock at the end of the finish. Unknown markers are not
+evicted.
+
+| Fresh matched arm | Finish median | Finish p95 | Slowest signed document p95 |
+| --- | ---: | ---: | ---: |
+| Confirmed-only receipts `28824d4` | 1.438 s | 2.041 s | 7.758 s |
+| Restart-safe delivery `beb8966` | 3.080 s | 3.465 s | 7.549 s |
+
+All 1,000 documents, 50 live workflows, and two Teams decisions completed
+in this pair. The final path used 27 driver statements and seven commits
+per finish. An intermediate candidate with signature reuse but without
+prefix reuse had a 4.220-second finish p95 in a separate matched test.
+Shared CPU scheduling and lock wait varied between windows. The final
+comparison therefore supports a smaller regression, not a finish latency
+or hosted browser speed pass. Waiting to acquire the spend fence and the
+audit identity lock remained material. Their spans overlap and should not
+be added to one another. This burst finishes only one run per agent. A
+steady test must also exercise cleanup of prior markers for the same agent.
+For a matched diagnostic, prime each enrollment with an untimed live
+finish before the measured burst and keep the same agent keys. For the
+sustained variant, run successive start, heartbeat and finish cycles per
+enrollment. The one-call report loop does not exercise marker cleanup and
+should not stand in for this test.
