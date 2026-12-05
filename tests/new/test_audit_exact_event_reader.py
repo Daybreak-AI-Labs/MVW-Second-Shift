@@ -73,6 +73,49 @@ def test_verified_lookup_uses_one_snapshot_and_the_ordinary_chain_verifier(signe
     opened.assert_called_once()
 
 
+@pytest.mark.parametrize("verify", [False, True], ids=["lookup", "verification"])
+def test_each_exact_read_reuses_one_strict_decoder_for_every_nonblank_row(signed_day, monkeypatch, verify):
+    path, rows = signed_day
+    physical = path.read_bytes().decode("utf-8").splitlines(keepends=True)
+    physical.insert(1, " \t\n")
+    atomic_write_bytes(path, "".join(physical).encode("utf-8"))
+    decoders = []
+    verified_lines = []
+    original_verify = signing.verify_chain
+
+    class TrackedDecoder(json.JSONDecoder):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.rows = None
+            if self.object_pairs_hook is reader._unique_row_object:
+                self.rows = []
+                decoders.append(self.rows)
+
+        def decode(self, line):
+            if self.rows is not None:
+                self.rows.append(line)
+            return super().decode(line)
+
+    def track_verify(selected_path, *, lines, max_breaks):
+        def track_lines():
+            for line in lines:
+                verified_lines.append(line)
+                yield line
+
+        return original_verify(selected_path, lines=track_lines(), max_breaks=max_breaks)
+
+    monkeypatch.setattr(reader.json, "JSONDecoder", TrackedDecoder)
+    monkeypatch.setattr(signing, "verify_chain", track_verify)
+    for row in rows[:2]:
+        answer = reader.read_exact_event(path, row["hash"], verify=verify)
+        assert answer == (row, "intact" if verify else "not_checked")
+
+    expected = [line if verify else line.removesuffix("\n") for line in physical if line.strip()]
+    assert [len(parsed) for parsed in decoders] == [len(expected)] * 2
+    assert decoders == [expected, expected]
+    assert verified_lines == (physical * 2 if verify else [])
+
+
 @pytest.mark.parametrize(("break_kind", "verdict"), [
     ("damaged_signature", "broken"),
     ("key_unavailable", "unreadable"),
@@ -92,12 +135,25 @@ def test_a_readable_row_is_never_certified_after_an_earlier_unproved_row(signed_
 
 
 @pytest.mark.parametrize("verify", [False, True])
-@pytest.mark.parametrize("tail", [b'{"broken":', b"[]\n", b'"not a row"\n'])
+@pytest.mark.parametrize("tail", [
+    b'{"broken":', b"[]\n", b'"not a row"\n', b'\xef\xbb\xbf{"kind":"fixture"}\n',
+    b'{"kind":"fixture","summary":"\xff"}\n', b'{"kind":"fixture","details":{"state":1,"state":2}}\n',
+], ids=["incomplete", "array", "scalar", "bom", "utf8", "nested_duplicate"])
 def test_a_partial_or_malformed_snapshot_never_returns_a_row_or_a_definite_miss(signed_day, verify, tail):
     path, rows = signed_day
     atomic_write_bytes(path, path.read_bytes() + tail)
     assert reader.read_exact_event(path, rows[0]["hash"], verify=verify) == (None, "unreadable")
     assert reader.read_exact_event(path, "f" * 64, verify=verify) == (None, "unreadable")
+
+
+def test_blank_rows_still_count_towards_the_physical_row_bound(signed_day, monkeypatch):
+    path, rows = signed_day
+    atomic_write_bytes(path, path.read_bytes() + b" \t\n")
+    monkeypatch.setattr(reader, "_EXACT_EVENT_MAX_ROWS", 3)
+
+    assert reader.read_exact_event(path, rows[-1]["hash"]) == (rows[-1], "not_checked")
+    assert reader.read_exact_event(path, rows[0]["hash"]) == (None, "unreadable")
+    assert reader.read_exact_event(path, rows[-1]["hash"], verify=True) == (None, "unreadable")
 
 
 def test_large_day_can_open_the_visible_tail_and_distinguishes_an_unscanned_miss(signed_day, monkeypatch):

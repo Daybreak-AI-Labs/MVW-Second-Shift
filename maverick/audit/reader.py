@@ -122,11 +122,14 @@ def read_exact_event(path: Path, row_hash: str, *, verify: bool = False) -> tupl
 
     def observed_lines(lines: Iterable[str]) -> Iterator[str]:
         nonlocal event, matches, scan_finished
+        # The snapshot supplies UTF-8 strings. Keep the duplicate-field check
+        # on every object, sharing only the decoder for this exact read.
+        decode = json.JSONDecoder(object_pairs_hook=_unique_row_object).decode
         for number, line in enumerate(lines, 1):
             if number > _EXACT_EVENT_MAX_ROWS:
                 raise SegmentReadError("audit day exceeds its read row bound")
             if line.strip():
-                row = json.loads(line, object_pairs_hook=_unique_row_object)
+                row = decode(line)
                 if not isinstance(row, dict):
                     raise SegmentReadError("audit row is not a JSON object")
                 if row.get("hash") == row_hash:
