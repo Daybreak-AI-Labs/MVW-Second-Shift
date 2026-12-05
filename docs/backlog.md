@@ -240,7 +240,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run-expiry, and new ordinary isolation records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run-expiry, and ordinary isolation lookups open the same native record. Bulk control and emergency-stop coverage in Copilot remain open. | [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. Per-platform setup and test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
-| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer exact Models register and detail navigation verified. My agents, Owner notes, spend and drift are implemented. | Exact read-only Model lookup and native navigation verified. Ownership, spend and drift paths and applicable confirmed actions remain open. | [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
+| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including current ownership after reassignment and restart. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified. Ownership edits, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, exact review and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
@@ -406,7 +406,8 @@ the page must filter again if ownership changed. Verify same-name records,
 nonowners, unreadable trust, and a saved record after restart. This is separate
 from the general agent scorecard, spend and drift navigation.
 [Native page](../maverick_dashboard/templates/my_agents.html) ·
-[Owner checks](../tests/new/test_my_agents_page.py).
+[Owner checks](../tests/new/test_my_agents_page.py) ·
+[Verified local release](#seventy-fifth-local-verification-pass).
 
 ## Release, load and external verification
 
@@ -3477,6 +3478,65 @@ workspace separation, unreadable records and denials before roster reads.
 The draft is not in the preview. The Copilot option, a fresh native read
 when opening from My agents, query redaction in access logs, and signed
 browser, PostgreSQL and full release checks are still open.
+
+## Seventy-fifth local verification pass
+
+For SS-09, Copilot offers **Agent I own** to a verified person who can open
+**My agents** while Outside agents is enabled. The panel does not look up
+an owner record when the page opens. A person uses the ID now displayed on
+each native card. The exact lookup checks the current workspace, visibility
+and ownership before returning a label and local link. It builds no owner
+summary, offers no action controls, and redacts pasted query text from
+access logs.
+
+**Open in My agents** opens the native card. When already on the page,
+an ordinary click reloads the native document to recheck ownership. A
+restored Copilot panel clears its old owned result without sending a request.
+If access changed after lookup, the freshly read page does not show the
+former owner's card. [Owner guide](agent-owners.md#what-an-owner-sees) ·
+[Exact lookup and shell tests](../tests/new/test_workspace_copilot_owned_agents.py) ·
+[Controller tests](../tests/new/test_workspace_copilot_owned_agent_controller.py).
+
+The first browser build (`14f6695`) rechecked ownership and set the right
+fragment but could restore the old scroll position. It was not promoted.
+The final build focuses and centers only the matching heading rendered in
+the fresh native document. The page does not focus a missing card and it
+makes no extra request. An inline script with the page's security nonce
+handles the exact fragment. [Anchor tests](../tests/new/test_my_agents_anchor_controller.py).
+
+On the installed `5f26793` build, signed desktop and mobile Chromium with
+SQLite verified the native owner cards and exact Copilot links for three
+records with the same name. At 1440 by 560, the same-page link made one
+fresh document request and focused the selected heading below the top bar.
+No owner records were read when opening the shell, and the Copilot panel
+made no changes. Unknown and nonowned IDs gave the same refusal. Hidden
+and unverified identities were refused before any roster read.
+
+Signed Chromium on encrypted PostgreSQL with forced row-level security
+also verified the below-fold native focus, the hidden-role refusal, and
+the exact card as the new owner. On both backends a separate administrator
+made one reviewed ownership change. The old owner's held link could not
+reopen the reassigned card. A clean app restart preserved the new owner
+and both neighboring records. The two disposable fixtures were stopped
+and removed.
+
+Both full PostgreSQL suites on `5f26793` passed 5,827 tests with 63 skips in
+each posture. Ruff and the controller checks passed. The local preview
+restarted with both health probes returning 200 and retained six agents,
+four pending approvals, settings, original SQLite records and eight audit
+history files. The smoke test matched the served controller to the checkout
+and verified that the unsigned preview does not assume ownership. Try the
+owner path in a signed installation with a verified owner account.
+
+For SS-12, the next local workflow connection probe has a frozen launch
+bundle. All 38 offline checks passed on the exact reviewed source. It
+keeps the existing workload, cleanup and 200 ms gate. No workload ran
+from this bundle.
+
+For SS-05 and SS-10, a separate draft covers independent same-ID refusal,
+an owned version update that preserves keys and usage, and missing or replaced
+ownership. Refusal fixtures are guarded against writes. The source checks
+passed, but the draft tests have not run and no Factory implementation changed.
 
 ## Previous work carried forward
 
