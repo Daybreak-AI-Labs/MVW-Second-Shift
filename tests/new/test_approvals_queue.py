@@ -147,6 +147,90 @@ def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, l
         assert refused.value.reason == "stale_card"
 
 
+def test_postgres_approval_state_reads_one_scoped_snapshot(request, monkeypatch):
+    from hashlib import sha256
+
+    from maverick import paths
+    from maverick.world_model import _UNSEALED_WITHHELD
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    monkeypatch.setenv("MAVERICK_PG_RLS", "0")
+    monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "0")
+    monkeypatch.delenv("MAVERICK_TENANT", raising=False)
+
+    with PostgresWorldModel(dsn=request.getfixturevalue("records_in_postgres")) as world:
+        original = world._tx
+        checkouts = []
+
+        def counted(*args, **kwargs):
+            checkouts.append(1)
+            return original(*args, **kwargs)
+
+        def state(approval_id):
+            before = len(checkouts)
+            result = world.approval_state(approval_id)
+            assert len(checkouts) - before == 1
+            return result
+
+        monkeypatch.setattr(world, "_tx", counted)
+        root = paths.set_tenant(None)
+        try:
+            legacy = world.create_approval("Legacy", detail="Unbound request")
+            world.decide_approval_audited(legacy, "denied", decided_by="user:reviewer")
+            assert state(legacy)["audit_pending_count"] == 1
+
+            tenant = paths.set_tenant("approval-state-workspace")
+            try:
+                assert state(legacy)["audit_pending_count"] == 0
+                monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "1")
+                assert state(legacy) is None
+                approval = world.create_approval("Update", scope="Synthetic target", detail="Review",
+                                                 approvals_required=2, requested_by="user:owner")
+                first = world.decide_approval_audited(approval, "approved", decided_by="user:bob")
+                assert state(approval) == {
+                    "status": "pending", "approvals_required": 2, "approved_count": 1,
+                    "approvers": ["user:bob"], "requested_by": "user:owner",
+                    "audit_pending_count": 1, "effective": False,
+                }
+                second = world.decide_approval_audited(approval, "approved", decided_by="user:alice")
+                assert world.mark_approval_audit_delivered(second.event_id)
+                assert state(approval)["effective"] is False
+                assert world.mark_approval_audit_delivered(first.event_id)
+                final = state(approval)
+                assert final["status"] == "approved"
+                assert final["approvers"] == ["user:bob", "user:alice"]
+                assert final["approved_count"] == 2 and final["audit_pending_count"] == 0
+
+                with world._tx() as cursor:
+                    cursor.execute("UPDATE approvals SET detail = detail || '!' WHERE id = %s", (approval,))
+                details = []
+                decode = world._decode_approval_rows
+
+                def observed(rows):
+                    decoded = decode(rows)
+                    details.extend(row.detail for row in decoded)
+                    return decoded
+
+                monkeypatch.setattr(world, "_decode_approval_rows", observed)
+                assert state(approval) == final
+                assert details == [_UNSEALED_WITHHELD]
+            finally:
+                paths.reset_tenant(tenant)
+
+            other = paths.set_tenant("other-approval-state-workspace")
+            try:
+                assert state(approval) is None
+            finally:
+                paths.reset_tenant(other)
+        finally:
+            paths.reset_tenant(root)
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_screening_backlog_reads_pending_approvals_together(backend, request, monkeypatch, tmp_path):
     from maverick import external_agents, paths

@@ -1286,6 +1286,13 @@ def _goal_from_decoded_row(row, title, description, result) -> PGGoal:
     )
 
 
+_APPROVAL_READ_COLUMNS = (
+    "id, action, risk, scope, detail, provenance, status, requested_at, decided_at, "
+    "claimed_by, claimed_at, decided_by, approvals_required, requested_by, goal_id, "
+    "department, undo_hold, tenant_id IS NULL"
+)
+
+
 def _dec_approval_row(r, *, at_rest=None, key_cache=None):
     """Build an Approval, unsealing action/scope/detail (provenance is trusted
     plaintext metadata, sealed neither here nor in SQLite). Row order: id,
@@ -2583,13 +2590,7 @@ class PostgresWorldModel:
             frag, params = ("tenant_id = %s", [tenant]) if tenant is not None else ("tenant_id IS NULL", [])
         else:
             frag, params = _tenant_scope()
-        sql = (
-            "SELECT id, action, risk, scope, detail, provenance, status, "
-            "requested_at, decided_at, claimed_by, claimed_at, decided_by, "
-            "approvals_required, requested_by, goal_id, department, undo_hold, "
-            "tenant_id IS NULL "
-            "FROM approvals WHERE id = %s"
-        )
+        sql = f"SELECT {_APPROVAL_READ_COLUMNS} FROM approvals WHERE id = %s"
         p: list = [approval_id]
         if frag:
             sql += " AND " + frag
@@ -3044,29 +3045,28 @@ class PostgresWorldModel:
         return True
 
     def approval_state(self, approval_id: int) -> dict | None:
-        """Quorum progress for an approval (tenant-scoped), or None if unknown.
-        Mirrors the SQLite backend's shape."""
-        appr = self.get_approval(approval_id)
-        if appr is None:
-            return None
-        with self._tx() as cur:
-            cur.execute(
-                "SELECT approver, decision FROM approval_signoffs "
-                "WHERE approval_id = %s ORDER BY decided_at, approver", (approval_id,),
-            )
-            rows = cur.fetchall()
+        """Read quorum progress and pending audit deliveries in one snapshot."""
         from ..world_model import _approval_state_view, _single_approver
 
-        approvers = _single_approver(appr, [r[0] for r in rows if r[1] == "approved"])
-        scope, params = _approval_outbox_scope()
-        with self._tx() as cur:
+        approval_scope, approval_params = _tenant_scope("a.tenant_id")
+        outbox_scope, outbox_params = _approval_outbox_scope("o.tenant_id")
+        with self._tx(pipeline=True) as cur:
             cur.execute(
-                "SELECT COUNT(*) FROM approval_audit_outbox "
-                f"WHERE approval_id = %s AND delivered_at IS NULL AND {scope}",
-                tuple([approval_id, *params]),
+                f"SELECT {_APPROVAL_READ_COLUMNS}, "
+                "ARRAY(SELECT s.approver FROM approval_signoffs s "
+                "WHERE s.approval_id = a.id AND s.decision = 'approved' "
+                "ORDER BY s.decided_at, s.approver), "
+                "(SELECT COUNT(*) FROM approval_audit_outbox o WHERE o.approval_id = a.id "
+                f"AND o.delivered_at IS NULL AND {outbox_scope}) "
+                f"FROM approvals a WHERE a.id = %s AND {approval_scope}",
+                (*outbox_params, approval_id, *approval_params),
             )
-            audit_pending = int(cur.fetchone()[0])
-        return _approval_state_view(appr, approvers, audit_pending)
+            row = cur.fetchone()
+        if row is None:
+            return None
+        approval = self._decode_approval_rows((row[:-2],))[0]
+        approvers, audit_pending = row[-2:]
+        return _approval_state_view(approval, _single_approver(approval, approvers), int(audit_pending))
 
     def pending_approval_signoffs(self, approval_ids: list[int]) -> dict[int, list[str]]:
         """Approved votes on the requested rows that are pending in this tenant."""

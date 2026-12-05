@@ -980,3 +980,46 @@ repeat on the default shared listener, the baseline reached 70 of 72 calls
 under 200 ms, with two Teams decisions over the limit and a maximum of 229 ms.
 The updated build completed all 72 calls under 200 ms, with a maximum of
 184 ms on a Teams decision.
+
+### Approval state after a Teams decision
+
+Two serial traces on `7f6bbe2` sent 24 signed Teams rejections each through
+the default shared listener with four ready workers. All 288 serial calls
+succeeded. Forty-five of 48 Teams responses reached the client in under 200 ms.
+The slowest client responses took 216 and 224 ms. Every Teams response in
+those runs finished within 179 ms of ASGI entry. The
+slowest client request in each run therefore spent at least 44 ms outside the
+measured ASGI processing time. These traces leave the source of that time open.
+
+Each signed decision opened 19 PostgreSQL transactions on the world model.
+The response read approval status, ordered votes and pending audit deliveries
+in three separate transactions. The updated PostgreSQL reader gets the
+encrypted approval row, votes and audit count from one statement. The query
+applies the approval's tenant scope and counts pending audits in the exact
+audit tenant.
+
+Two paired runs compared the updated query with `7f6bbe2`. Both orders
+used the shared listener, the same six serial operations and 24 signed Teams
+rejections in each arm. Every updated decision used one state transaction
+and 17 world-model transactions overall, down from three and 19. Every
+decision produced its signed audit records and one delivery receipt.
+
+| Pair and run order | Approval-state median | Approval-state p95 | Teams client p95 | Teams under 200 ms |
+| --- | ---: | ---: | ---: | ---: |
+| First pair, baseline | 6.95 ms | 13.22 ms | 196.35 ms | 23 / 24 |
+| First pair, combined | 3.80 ms | 6.35 ms | 196.61 ms | 23 / 24 |
+| Second pair, combined | 3.82 ms | 5.27 ms | 148.11 ms | 23 / 24 |
+| Second pair, baseline | 7.84 ms | 13.51 ms | 188.01 ms | 23 / 24 |
+
+All 576 calls succeeded. Each build finished 46 of its 48 Teams decisions
+under 200 ms at the client, with all 48 within that target in ASGI. The
+approval-state read became faster in both pairs. End-to-end Teams latency
+under the serial target still needs a repeatable pass.
+
+The updated build on the default listener also completed 100 simultaneous
+page requests under two seconds. The slowest page p95 was 1.11 seconds.
+With 500 active people and 100 agents, all 2,000 pages finished within one
+second and the slowest page p95 was 61 ms. All 400 screens, 400 run reports
+and ten Teams decisions succeeded. The separate release serial run completed
+all 72 calls under 200 ms, with a slowest Teams decision of 160 ms. These
+runs shared the Cloud CPU quota.
