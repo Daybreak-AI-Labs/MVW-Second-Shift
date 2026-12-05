@@ -42,7 +42,8 @@ _EXACT_EVENT_MAX_ROWS = 10_000
 _EXACT_EVENT_MAX_BYTES = 16 * 1024 * 1024
 
 
-def tail_events(path: Path, n: int, *, report: ReadReport | None = None) -> list[dict[str, Any]]:
+def tail_events(path: Path, n: int, *, report: ReadReport | None = None,
+                exact_kind: str | None = None) -> list[dict[str, Any]]:
     """Read a bounded suffix; no claim about unread prefixes or chain proofs."""
     from ..crypto_at_rest import EncryptionUnavailable
     from ..sealed_stream import SealedStreamError
@@ -62,7 +63,9 @@ def tail_events(path: Path, n: int, *, report: ReadReport | None = None) -> list
                     event = json.loads(line)
                     if not isinstance(event, dict):
                         raise ValueError("non-object audit row")
-                except (ValueError, RecursionError):
+                    if exact_kind is not None and event.get("kind") == exact_kind:
+                        event = json.loads(line, object_pairs_hook=_unique_row_object)
+                except (ValueError, RecursionError, SegmentReadError):
                     report.problem(path, "invalid_json_object")
                     continue
                 out.append(event)

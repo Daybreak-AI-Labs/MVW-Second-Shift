@@ -9,7 +9,13 @@
   <section class="panel" aria-labelledby="audit-entry-summary">
     <div class="section-head"><h2 id="audit-entry-summary" dir="auto">{{ entry.what }}</h2></div>
     <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0;">
+      {% if entry.is_expiry %}
+      <dt>Run</dt><dd style="margin: 0;">Task #{{ entry.expiry.task }}</dd>
+      <dt>Expired</dt><dd style="margin: 0;">{{ entry.expiry.when }}</dd>
+      <dt>Recorded</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% else %}
       <dt>When</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% endif %}
       <dt>Who</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.who }}</dd>
       <dt>Agent</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.agent }}</dd>
     </dl>
@@ -21,10 +27,12 @@
       {% endfor %}
     </dl>
     {% endif %}
+    {% if not entry.is_expiry %}
     <details style="margin-top: var(--space-3);">
       <summary class="muted">Raw fields</summary>
       <pre style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ entry.raw }}</pre>
     </details>
+    {% endif %}
   </section>
   {% endif %}
 

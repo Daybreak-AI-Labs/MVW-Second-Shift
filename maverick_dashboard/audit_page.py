@@ -3,7 +3,7 @@
 Lists entries newest first from the day-files the audit writer keeps, with
 filters (dates, kind of event, agent, person), paging, an export of the
 filtered entries, and an integrity check of the signed chain. Exact links
-select one retained agent limit entry in the current workspace.
+select one retained agent limit or authenticated run expiry in this workspace.
 
 Every read is bounded: a day contributes at most ``DAY_ROWS`` of its newest
 rows, a request examines at most ``SCAN_ROWS`` rows and a page is
@@ -26,6 +26,8 @@ import json
 import logging
 import re
 import time
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +53,7 @@ RAW_MAX = 8_000
 _TEXT_MAX = 200
 _HASH = re.compile(r"[0-9a-f]{64}")
 _SIGNATURE = re.compile(r"[0-9a-f]{128}")
+_KEY_ID = re.compile(r"[0-9a-f]{16}")
 _PRIVATE = {"Cache-Control": "private, no-store"}
 _RUN_EXPIRY_RECORDED = "external_run_expiry_recorded"
 
@@ -282,7 +285,12 @@ def _expiry_view(row: dict) -> tuple[str, dict | None]:
     from .plain_labels import datetime_text
 
     agent = row.get("external_agent")
-    if row.get("agent") != "external_agents" or not valid_agent_id(agent) or redact(agent)[0] != agent:
+    if row.get("agent") != "external_agents" or not valid_agent_id(agent):
+        return "", None
+    try:
+        if redact(agent)[0] != agent:
+            return "", None
+    except Exception:  # noqa: BLE001 -- an unreadable safe-display check never reveals the ID
         return "", None
     task, occurred_at = row.get("goal_id"), row.get("occurred_at")
     if type(task) is not int or task <= 0 or type(occurred_at) not in (int, float) or occurred_at <= 0:
@@ -339,6 +347,52 @@ def _limit_entry_href(row: dict, day: str) -> str | None:
     return f"/audit/entry/{day}/{row_hash}"
 
 
+def _expiry_entry_href(row: dict, day: str) -> str | None:
+    """Only the sink's fixed expiry shape can become an exact entry."""
+    from maverick.audit.events import SCHEMA_VERSION
+    from maverick.audit.writer import _audit_idempotency_identity
+
+    if row.get("kind") != _RUN_EXPIRY_RECORDED or type(row.get("v")) is not int or row["v"] != SCHEMA_VERSION:
+        return None
+    chain = {key: row.get(key) for key in ("hash", "sig", "key_id", "prev_hash")}
+    if (not all(isinstance(value, str) for value in chain.values())
+            or not _SIGNATURE.fullmatch(chain["sig"]) or not _KEY_ID.fullmatch(chain["key_id"])
+            or (chain["prev_hash"] and not _HASH.fullmatch(chain["prev_hash"]))
+            or not is_exact_entry_locator(day, chain["hash"])):
+        return None
+    try:
+        _audit_idempotency_identity({key: value for key, value in row.items() if key not in chain})
+    except ValueError:
+        return None
+    ts = row.get("ts")
+    _, expiry = _expiry_view(row)
+    if not expiry or type(ts) not in (int, float) or ts <= 0 or not entry_time(row)[1]:
+        return None
+    return f"/audit/entry/{day}/{chain['hash']}"
+
+
+def _expiry_row_proof(row: dict, keys: dict[str, str] | None = None) -> str:
+    """Authenticate the selected signed row, without claiming a chain proof."""
+    from maverick.audit import signing
+
+    try:
+        if signing.canonical_row_hash(row) != row["hash"]:
+            return "broken"
+        from cryptography.exceptions import InvalidSignature
+
+        public_keys = signing.trusted_audit_public_keys() if keys is None else keys
+        public = bytes.fromhex(public_keys.get(row["key_id"], ""))
+        if len(public) != 32:
+            return "unreadable"
+        try:
+            signing._verify_live_finish_signature(public, bytes.fromhex(row["sig"]), bytes.fromhex(row["hash"]))
+        except InvalidSignature:
+            return "broken"
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return "unreadable"
+    return "intact"
+
+
 def _limit_values(row: dict) -> list[tuple[str, str]]:
     ceiling = row.get("ceiling")
     if not isinstance(ceiling, dict):
@@ -377,7 +431,7 @@ def _matches(entry: dict, filters: Filters) -> bool:
     return True
 
 
-def read(filters: Filters, *, want: int) -> Result:
+def read(filters: Filters, *, want: int, exact_expiries: bool = False) -> Result:
     """The newest ``want`` entries that pass the filters (one more is read to
     know whether there is a next page), within the read bounds."""
     from maverick.audit.reader import tail_events
@@ -402,30 +456,50 @@ def read(filters: Filters, *, want: int) -> Result:
             truncated = True
             break
         report = ReadReport()
-        rows = tail_events(path, min(DAY_ROWS, budget), report=report)
+        rows = tail_events(path, min(DAY_ROWS, budget), report=report,
+                           exact_kind=_RUN_EXPIRY_RECORDED if exact_expiries else None)
         if report.failures:
             unreadable.append(path.stem)
         scanned += len(rows)
         if len(rows) >= min(DAY_ROWS, budget):
             truncated = True
+        hashes = (Counter(row["hash"] for row in rows if isinstance(row.get("hash"), str))
+                  if exact_expiries and not report.failures and any(row.get("kind") == _RUN_EXPIRY_RECORDED for row in rows)
+                  else {})
         for row in reversed(rows):
             entry = describe(row, day=path.stem)
             if _matches(entry, filters):
+                if entry["is_expiry"] and isinstance(row.get("hash"), str) and hashes.get(row["hash"]) == 1:
+                    entry["expiry_candidate"] = True
                 found.append(entry)
         if len(found) > want:
             break
     return Result(entries=found[:want + 1], has_next=len(found) > want, truncated=truncated, unreadable_days=unreadable)
 
 
-def page_of(filters: Filters) -> Result:
+def page_of(filters: Filters, *, expiry_access: Callable[[], None] | None = None) -> Result:
+    from maverick.audit.signing import trusted_audit_public_keys
+
     want = filters.page * PAGE_SIZE
-    result = read(filters, want=want)
+    result = read(filters, want=want, exact_expiries=expiry_access is not None)
     start = (filters.page - 1) * PAGE_SIZE
     shown = result.entries[start:want]
+    expiries = []
     for entry in shown:
         if not entry["is_expiry"]:
             entry["raw"] = raw_text(entry["row"])
         entry["entry_href"] = _limit_entry_href(entry["row"], entry["day"])
+        if entry.get("expiry_candidate") and (href := _expiry_entry_href(entry["row"], entry["day"])):
+            expiries.append((entry, href))
+    if expiry_access is not None and expiries:
+        try:
+            expiry_access()
+            keys = trusted_audit_public_keys()
+        except (HTTPException, ImportError, OSError, RuntimeError, ValueError):
+            keys = {}
+        for entry, href in expiries:
+            if _expiry_row_proof(entry["row"], keys) == "intact":
+                entry["entry_href"] = href
     return Result(entries=shown, has_next=result.has_next, truncated=result.truncated,
                   unreadable_days=result.unreadable_days)
 
@@ -579,14 +653,18 @@ _ENTRY_FAILURE_STATUS = {"missing": 404, "broken": 409, "unreadable": 503}
 
 def require_exact_entry_access(request: Request) -> None:
     """Use the native audit permission and the current visibility rules."""
+    from maverick.client import ClientBindingError
+    from maverick.paths import TenantPolicyError, current_tenant_id_strict
+
     from .app import require_page_visible
     from .ui_visibility import VisibilityStoreError, display_visibility_reads
 
     try:
         require_permission(request, "audit")
+        current_tenant_id_strict()
         with display_visibility_reads(strict=True):
             require_page_visible(request, "/audit")
-    except VisibilityStoreError:
+    except (ClientBindingError, TenantPolicyError, VisibilityStoreError):
         raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), **_PRIVATE}
@@ -599,7 +677,7 @@ def is_exact_entry_locator(day: str, row_hash: str) -> bool:
     return is_valid_day(day) and bool(_HASH.fullmatch(row_hash))
 
 
-def read_limit_entry(day: str, row_hash: str, *, verify: bool = False) -> tuple[dict | None, str, str | None]:
+def read_entry(day: str, row_hash: str, *, verify: bool = False) -> tuple[dict | None, str, str | None]:
     """Read one supported entry with the caller's already validated locator."""
     from maverick.audit.reader import read_exact_event
 
@@ -609,7 +687,15 @@ def read_limit_entry(day: str, row_hash: str, *, verify: bool = False) -> tuple[
         return None, "unreadable", None
     if row is None:
         return None, state, None
-    href = _limit_entry_href(row, day)
+    if row.get("kind") == _RUN_EXPIRY_RECORDED:
+        href = _expiry_entry_href(row, day)
+        if href is None:
+            return None, "missing", None
+        proof = state if verify else _expiry_row_proof(row)
+        if proof != "intact":
+            return None, proof, None
+    else:
+        href = _limit_entry_href(row, day)
     return (row, state, href) if href is not None else (None, "missing", None)
 
 
@@ -623,7 +709,7 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
         problem = ""
         result = Result([], False, False, [])
         try:
-            result = await run_in_threadpool(page_of, filters)
+            result = await run_in_threadpool(page_of, filters, expiry_access=lambda: require_exact_entry_access(request))
         except AuditUnreadable as error:
             problem = f"{error} Nothing is shown until it can be read."
         return templates.TemplateResponse(
@@ -642,12 +728,13 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
         if not is_exact_entry_locator(day, row_hash) or checks not in ([], ["1"]):
             raise HTTPException(400, "This audit entry link is invalid. Open the entry from the audit trail.",
                                 headers=_PRIVATE)
-        row, state, entry_href = read_limit_entry(day, row_hash, verify=bool(checks))
+        row, state, entry_href = read_entry(day, row_hash, verify=bool(checks))
         entry = None
         if row is not None:
             entry = describe(row, day=day)
-            entry["raw"] = raw_text(row)
-            entry["limits"] = _limit_values(row)
+            if not entry["is_expiry"]:
+                entry["raw"] = raw_text(row)
+                entry["limits"] = _limit_values(row)
         code = 200 if entry else _ENTRY_FAILURE_STATUS[state]
         return templates.TemplateResponse(
             request, "audit_entry.html",

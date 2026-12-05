@@ -230,9 +230,14 @@ def exact_audit_entry(request: Request, response: Response) -> dict[str, str]:
         if (len(params.multi_items()) != 2 or set(params) != {"day", "row_hash"}
                 or not audit_page.is_exact_entry_locator(day, row_hash)):
             raise HTTPException(422, "Enter one exact audit entry link.", headers=_PRIVATE)
-        row, state, href = audit_page.read_limit_entry(day, row_hash)
+        row, state, href = audit_page.read_entry(day, row_hash)
     if row is None or href is None:
         raise HTTPException(audit_page._ENTRY_FAILURE_STATUS[state], audit_page._ENTRY_MESSAGES[state], headers=_PRIVATE)
+
+    if row.get("kind") == audit_page._RUN_EXPIRY_RECORDED:
+        _, expired = audit_page.entry_time({"ts": row["occurred_at"]})
+        response.headers.update(_PRIVATE)
+        return {"label": "Run expired", "agent": row["external_agent"], "when": expired, "href": href}
 
     principal = row.get("principal")
     agent_id = (principal.removeprefix(control_plane.EXTERNAL_PREFIX)
