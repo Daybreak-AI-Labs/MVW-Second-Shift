@@ -1581,7 +1581,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     if (route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"
             or path in {"/webhook/teams", "/api/v1/external-agents",
                   "/api/v1/workspace-copilot/approval/reject",
-                  "/api/v1/workspace-copilot/approval/approve"}
+                  "/api/v1/workspace-copilot/approval/approve",
+                  "/api/v1/workspace-copilot/agent-limit/review",
+                  "/api/v1/workspace-copilot/agent-limit/apply"}
             or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
                                 "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
         from .request_validation import fixed_validation_errors

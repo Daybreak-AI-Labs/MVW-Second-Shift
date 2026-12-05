@@ -14,6 +14,7 @@
   var record = element("record");
   var open = element("open");
   var connect = element("connect");
+  var limit = element("limit");
   var controls = element("controls");
   var reason = element("reason");
   var pause = element("pause");
@@ -26,6 +27,7 @@
   var pendingDecision = null;
   var busy = false;
   var invalidated = false;
+  var applyingLimits = false;
   var reviewDialog = null;
   var confirmation = document.getElementById("mv-confirm");
   var approvalForm = document.getElementById("mv-form");
@@ -41,6 +43,7 @@
     recordId.disabled = value || invalidated;
     findButton.disabled = value || invalidated;
     if (kind) kind.disabled = value || invalidated;
+    limit.disabled = value || invalidated;
     pause.disabled = value || invalidated;
     resume.disabled = value || invalidated;
     reason.disabled = value || invalidated;
@@ -73,6 +76,7 @@
     reject.hidden = !approvalRecord || !approvalRecord.rejection;
     checkDecision.hidden = true;
     connect.hidden = !selected;
+    limit.hidden = !canReviewLimits(selected);
     if (selected) connect.href = selected.connect_href;
     else connect.removeAttribute("href");
     record.hidden = !item;
@@ -115,7 +119,9 @@
     recordId.value = "";
     showRecord(null);
     setBusy(false);
-    message("Your access or workspace changed. Reopen the page to use Copilot.", true);
+    message(applyingLimits
+      ? "Your access or workspace changed. Reopen the page and check the current limits and the Audit trail before reviewing again."
+      : "Your access or workspace changed. Reopen the page to use Copilot.", true);
   }
 
   document.addEventListener("second-shift:copilot-context-changed", invalidate);
@@ -292,6 +298,194 @@
     return control && /^[0-9a-f]{64}$/.test(control.review_revision) &&
       (pausing ? control.can_pause === true && control.paused === false
                : control.can_resume === true && control.paused === true);
+  }
+
+  function canReviewLimits(agent) {
+    var capability = agent && agent.limit;
+    return !!(capability && capability.principal === "agent:" + agent.id &&
+      typeof capability.enrollment_revision === "string" && capability.enrollment_revision.length === 64 &&
+      /^[0-9a-f]{64}$/.test(capability.enrollment_revision));
+  }
+
+  var limitRisks = ["low", "medium", "high"];
+
+  function isLimitTool(name) {
+    return typeof name === "string" && name === name.trim() && /^[A-Za-z0-9_.-]{1,64}$/.test(name);
+  }
+
+  function limitRequest(fields, capability) {
+    var tools = (fields.deny_tools || "").split(/\r?\n/).map(function (name) { return name.trim(); }).filter(Boolean);
+    if (tools.length > 64 || !tools.every(isLimitTool)) {
+      message("Enter up to 64 valid tool names, one per line.", true);
+      return null;
+    }
+    var body = {principal: capability.principal, enrollment_revision: capability.enrollment_revision,
+      deny_tools: Array.from(new Set(tools))};
+    if (fields.max_risk) {
+      if (!limitRisks.includes(fields.max_risk)) {
+        message("Choose Low, Medium, or High for the risk limit.", true);
+        return null;
+      }
+      body.max_risk = fields.max_risk;
+    }
+    if (fields.max_dollars) {
+      body.max_dollars = Number(fields.max_dollars);
+      if (!Number.isFinite(body.max_dollars) || body.max_dollars <= 0 || body.max_dollars > 1000000) {
+        message("Enter a spending limit greater than $0 and up to $1,000,000.", true);
+        return null;
+      }
+    }
+    if (fields.max_wall_seconds) {
+      body.max_wall_seconds = Number(fields.max_wall_seconds);
+      if (!Number.isFinite(body.max_wall_seconds) || body.max_wall_seconds <= 0 || body.max_wall_seconds > 31536000) {
+        message("Enter a time limit greater than 0 and up to 31,536,000 seconds.", true);
+        return null;
+      }
+    }
+    if (!body.deny_tools.length && !body.max_risk && !body.max_dollars && !body.max_wall_seconds) {
+      message("Choose at least one limit to review.", true);
+      return null;
+    }
+    return body;
+  }
+
+  function validCeiling(ceiling) {
+    return ceiling && Array.isArray(ceiling.deny_tools) && ceiling.deny_tools.every(isLimitTool) &&
+      (ceiling.max_risk === null || limitRisks.includes(ceiling.max_risk)) &&
+      (ceiling.max_dollars === null || (Number.isFinite(ceiling.max_dollars) && ceiling.max_dollars > 0)) &&
+      (ceiling.max_wall_seconds === null || (Number.isFinite(ceiling.max_wall_seconds) && ceiling.max_wall_seconds > 0));
+  }
+
+  function sameCeiling(left, right) {
+    return left.max_risk === right.max_risk && left.max_dollars === right.max_dollars &&
+      left.max_wall_seconds === right.max_wall_seconds && left.deny_tools.length === right.deny_tools.length &&
+      left.deny_tools.every(function (tool, index) { return tool === right.deny_tools[index]; });
+  }
+
+  function limitDisplay(key, value) {
+    if (value === null) return "No limit";
+    if (key === "deny_tools") return value.length ? value.join(", ") : "None";
+    if (key === "max_dollars") return "$" + value;
+    if (key === "max_wall_seconds") return value + (value === 1 ? " second" : " seconds");
+    return value.charAt(0).toUpperCase() + value.slice(1);
+  }
+
+  async function confirmLimits(agentId, review) {
+    if (confirmation.open) return false;
+    var details = document.createElement("dl");
+    details.id = "workspace-copilot-limit-review";
+    [["deny_tools", "Blocked tools"], ["max_risk", "Maximum risk"], ["max_dollars", "Spending limit"],
+      ["max_wall_seconds", "Time limit"]].forEach(function (field) {
+      var before = limitDisplay(field[0], review.before[field[0]]);
+      var after = limitDisplay(field[0], review.after[field[0]]);
+      if (before === after) return;
+      var label = document.createElement("dt");
+      label.textContent = field[1];
+      var values = document.createElement("dd");
+      values.style.margin = "0 0 var(--space-2)";
+      values.style.overflowWrap = "anywhere";
+      values.textContent = "Before " + before + " · After " + after;
+      details.append(label, values);
+    });
+    var heading = document.getElementById("mv-confirm-msg");
+    var describedBy = confirmation.getAttribute("aria-describedby");
+    reviewDialog = confirmation;
+    heading.insertAdjacentElement("afterend", details);
+    confirmation.setAttribute("aria-describedby", details.id);
+    try {
+      return await window.mvConfirm("Apply limits to " + agentId + "?", {okText: "Apply limits"});
+    } finally {
+      details.remove();
+      heading.textContent = "";
+      if (describedBy === null) confirmation.removeAttribute("aria-describedby");
+      else confirmation.setAttribute("aria-describedby", describedBy);
+      reviewDialog = null;
+    }
+  }
+
+  async function reviewLimits() {
+    if (busy || invalidated || !canReviewLimits(selected)) return;
+    var reviewed = selected;
+    busy = true;
+    try {
+      if (!approvalForm || typeof approvalForm.showModal !== "function" || typeof window.mvForm !== "function" ||
+          !confirmation || typeof confirmation.showModal !== "function" || typeof window.mvConfirm !== "function") {
+        message("The limits review could not be opened. Try again.", true);
+        return;
+      }
+      if (approvalForm.open || confirmation.open) return;
+      reviewDialog = approvalForm;
+      var fields = await window.mvForm("Review limits for " + reviewed.id, [
+        {key: "deny_tools", label: "Tools to block", type: "textarea", maxlength: 4160, autocomplete: "off",
+          help: "Enter one exact tool name per line."},
+        {key: "max_risk", label: "Maximum risk", type: "select", options: [
+          {value: "", label: "Keep current limit"}, {value: "low", label: "Low"},
+          {value: "medium", label: "Medium"}, {value: "high", label: "High"}]},
+        {key: "max_dollars", label: "Spending limit (US dollars)", type: "number", placeholder: "Keep current limit"},
+        {key: "max_wall_seconds", label: "Time limit (seconds)", type: "number", placeholder: "Keep current limit"}
+      ], {okText: "Review limits"});
+      reviewDialog = null;
+      if (!fields || invalidated) return;
+      var body = limitRequest(fields, reviewed.limit);
+      if (!body) return;
+      setBusy(true);
+      message("Checking the current and proposed limits…");
+      var review = await window.mvFetchJSON("/api/v1/workspace-copilot/agent-limit/review", {
+        method: "POST", body: body, timeout: 8000, onAccess: invalidate, onContextChange: invalidate,
+        messages: {422: "Choose at least one limit that tightens the current rules."}
+      }, "review these limits");
+      if (invalidated) return;
+      if (!review || review.principal !== body.principal || review.enrollment_revision !== body.enrollment_revision ||
+          typeof review.review_revision !== "string" || review.review_revision.length !== 64 ||
+          !/^[0-9a-f]{64}$/.test(review.review_revision) ||
+          !validCeiling(review.before) || !validCeiling(review.after) || sameCeiling(review.before, review.after)) {
+        throw new Error("Unverified limits review");
+      }
+      var confirmed = await confirmLimits(reviewed.id, review);
+      if (invalidated) return;
+      if (confirmed !== true) {
+        message("No limits were changed.");
+        return;
+      }
+      applyingLimits = true;
+      message("Applying limits…");
+      var answer = await window.mvFetchJSON("/api/v1/workspace-copilot/agent-limit/apply", {
+        method: "POST", body: Object.assign({}, body, {review_revision: review.review_revision}), timeout: 10000,
+        onAccess: invalidate, onContextChange: invalidate
+      }, "apply these limits");
+      if (invalidated) return;
+      if (!answer || answer.principal !== body.principal || answer.audit_written !== true ||
+          !validCeiling(answer.limits) || !sameCeiling(answer.limits, review.after)) {
+        throw new Error("Unverified limits response");
+      }
+      var updated = await lookup(reviewed.id);
+      if (invalidated) return;
+      if (!canReviewLimits(updated) || updated.limit.enrollment_revision !== body.enrollment_revision) {
+        throw new Error("Agent enrollment changed");
+      }
+      showRecord(updated);
+      message("Limits applied and recorded in the Audit trail.");
+      if (!panel.hidden) open.focus();
+    } catch (error) {
+      if (invalidated) return;
+      if (error.status === 409 || (!applyingLimits && error.status === 404)) {
+        showRecord(null);
+        message("The agent or its limits changed. Find the agent again to review the current limits.", true);
+      } else if (applyingLimits) {
+        showRecord(null);
+        message("Second Shift could not confirm the change. Check the current limits and the Audit trail before reviewing again.", true);
+      } else {
+        message(error.status === 422 ? "Choose at least one limit that tightens the current rules."
+          : "Second Shift could not review these limits. Check the agent and try again.", true);
+      }
+    } finally {
+      applyingLimits = false;
+      reviewDialog = null;
+      setBusy(false);
+      if (!invalidated && !panel.hidden && document.activeElement === document.body) {
+        (limit.hidden ? recordId : limit).focus();
+      }
+    }
   }
 
   async function act(pausing) {
@@ -552,6 +746,7 @@
 
   pause.addEventListener("click", function () { act(true); });
   resume.addEventListener("click", function () { act(false); });
+  limit.addEventListener("click", reviewLimits);
   approve.addEventListener("click", function () { decideApproval("approve", false); });
   reject.addEventListener("click", function () { decideApproval("reject", false); });
   checkDecision.addEventListener("click", function () {

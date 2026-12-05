@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
-from threading import Event, Thread
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Barrier, Event, Lock, Thread
 
 import pytest
 
@@ -13,6 +15,7 @@ from tests.new import signin_kit
 
 LOOKUP = "/api/v1/workspace-copilot/agent"
 CONTROLS = "/api/v1/agent-control-plane/principals"
+LIMIT = "/api/v1/workspace-copilot/agent-limit"
 
 
 @pytest.fixture(scope="module")
@@ -50,6 +53,8 @@ def test_exact_record_and_native_pause_resume_share_authority(person):
     assert re.fullmatch(r"[a-f0-9]{64}", review_revision)
     revision = saved.pop("revision")
     assert re.fullmatch(r"[a-f0-9]{64}", revision)
+    limit = saved.pop("limit")
+    assert limit["principal"] == "agent:helpdesk" and re.fullmatch(r"[a-f0-9]{64}", limit["enrollment_revision"])
     assert saved == {
         "id": "helpdesk",
         "label": "Helpdesk",
@@ -225,6 +230,244 @@ def control_backend(request, monkeypatch):
 def reviewed_body(client, agent_id="helpdesk"):
     control = lookup(client, agent_id).json()["control"]
     return {"principal": control["principal"], "review_revision": control["review_revision"]}
+
+
+def limit_body(client, agent_id="helpdesk", **limits):
+    target = lookup(client, agent_id).json()["limit"]
+    assert target["principal"] == f"agent:{agent_id}"
+    assert re.fullmatch(r"[a-f0-9]{64}", target["enrollment_revision"])
+    return {**target, **(limits or {"max_dollars": 12.25})}
+
+
+def review_limit(client, body):
+    response = client.post(f"{LIMIT}/review", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def control_rows():
+    from maverick.audit import default_audit_log
+
+    return [row for path in default_audit_log().audit_dir.glob("????-??-??.ndjson")
+            for line in path.read_text().splitlines() if (row := json.loads(line)).get("kind") == "control_plane_action"]
+
+
+def test_reviewed_limit_is_exact_read_only_until_apply_and_signed_once(control_backend, person):
+    from maverick.agent_trust import load_registry_strict
+
+    responder = person("responder")
+    body = limit_body(responder, deny_tools=["archive_ticket"], max_dollars=12.25,
+                     max_risk="low", max_wall_seconds=900)
+    original = load_registry_strict()
+    before = control_rows()
+    review = review_limit(responder, body)
+    assert review["principal"] == body["principal"]
+    assert review["enrollment_revision"] == body["enrollment_revision"]
+    assert review["before"]["max_dollars"] == original["helpdesk"].max_dollars
+    after = {"deny_tools": ["archive_ticket"], "max_dollars": 12.25, "max_risk": "low", "max_wall_seconds": 900}
+    assert review["after"] == after
+    assert load_registry_strict() == original and control_rows() == before
+    command = {**body, "review_revision": review["review_revision"]}
+    result = responder.post(f"{LIMIT}/apply", json=command)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"principal": body["principal"], "limits": after, "audit_written": True}
+    assert load_registry_strict()["helpdesk-staging"] == original["helpdesk-staging"]
+    assert load_registry_strict()["helpdesk"].max_dollars == 12.25
+    row, = control_rows()[len(before):]
+    assert row["verb"] == "attenuate" and row["principal"] == body["principal"]
+    assert row["actor"] == "user:responder" and row["ceiling"] == after and row["sig"]
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 409
+    assert control_rows()[len(before):] == [row]
+
+
+def test_limit_review_cannot_apply_a_different_proposal_actor_or_target(person):
+    responder = person("responder")
+    body = limit_body(responder)
+    review = review_limit(responder, body)
+    command = {**body, "review_revision": review["review_revision"]}
+    before = control_rows()
+    assert responder.post(f"{LIMIT}/apply", json={**command, "max_dollars": 10.25}).status_code == 409
+    assert person("operator").post(f"{LIMIT}/apply", json=command).status_code == 409
+    other_target = limit_body(responder, "helpdesk-staging")
+    assert responder.post(f"{LIMIT}/apply", json={**command, **other_target}).status_code == 409
+    assert control_rows() == before
+
+
+def test_competing_native_change_and_same_timestamp_replacement_invalidate_limit(control_backend, person):
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    native = responder.post(f"{CONTROLS}/attenuate", json={"principal": body["principal"], "max_dollars": 10.25})
+    assert native.status_code == 200 and native.json()["ok"], native.text
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 409
+
+    body = limit_body(responder, max_dollars=7.25)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    timestamp = external_agents._load_sidecar(strict=True)["helpdesk"]["enrolled_at"]
+    assert external_agents.unenroll("helpdesk")
+    external_agents.enroll("helpdesk", "custom", description="Help desk", owner="owner@example.test")
+    sidecar = external_agents._load_sidecar(strict=True)
+    sidecar["helpdesk"]["enrolled_at"] = timestamp
+    external_agents._save_sidecar(sidecar)
+    assert responder.post(f"{LIMIT}/review", json=body).status_code == 409
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 409
+
+
+def test_limit_review_refuses_trust_identity_replacement_without_enrollment_edit(person):
+    from maverick import agent_trust
+
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    replacement = agent_trust._entry_from_agent(agent_trust.load_registry_strict()["helpdesk"])
+    replacement["pubkey"] = "a" * 64
+    agent_trust.put_agent(replacement)
+    assert lookup(responder).json()["limit"] == {key: body[key] for key in ("principal", "enrollment_revision")}
+    before = control_rows()
+    refused = responder.post(f"{LIMIT}/apply", json=command)
+    assert refused.status_code == 409, refused.text
+    assert control_rows() == before
+
+
+def test_limit_review_refuses_changed_spending_period(person):
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    sidecar = external_agents._load_sidecar(strict=True)
+    sidecar["helpdesk"]["period"] = "total" if sidecar["helpdesk"]["period"] != "total" else "monthly"
+    external_agents._save_sidecar(sidecar)
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 409
+
+
+def test_limit_review_checks_role_page_and_origin_on_each_request(person):
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    before = control_rows()
+    for role in ("viewer", "auditor"):
+        client = person(role)
+        assert lookup(client).json().get("limit") is None
+        assert client.post(f"{LIMIT}/review", json=body).status_code == 403
+        assert client.post(f"{LIMIT}/apply", json=command).status_code == 403
+    foreign = {"Origin": "https://foreign.example"}
+    assert responder.post(f"{LIMIT}/review", json=body, headers=foreign).status_code == 403
+    assert responder.post(f"{LIMIT}/apply", json=command, headers=foreign).status_code == 403
+    record_documents.at(ui_visibility.store_path()).write_text('{"/agent-control-plane":{"responder":false}}')
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 403
+    assert lookup(responder).json().get("limit") is None and control_rows() == before
+
+
+def test_limit_validation_is_private_and_native_widening_rules_hold(person):
+    responder = person("responder")
+    body = limit_body(responder)
+    bad = responder.post(f"{LIMIT}/review", json={**body, "deny_tools": ["do not reflect this input"]})
+    assert bad.status_code == 422 and "do not reflect this input" not in bad.text
+    missing = responder.post(f"{LIMIT}/apply", json=body)
+    assert missing.status_code == 422
+    assert responder.post(f"{CONTROLS}/attenuate", json={"principal": body["principal"], "max_dollars": 8.25}).status_code == 200
+    before = control_rows()
+    widening = responder.post(f"{LIMIT}/review", json={**body, "deny_tools": ["archive_ticket"]})
+    assert widening.status_code == 422 and control_rows() == before
+
+
+def test_two_concurrent_applies_use_one_review_once(control_backend, person):
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    before = control_rows()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(responder.post, f"{LIMIT}/apply", json=command) for _ in range(2)]
+        assert sorted(result.result(timeout=20).status_code for result in requests) == [200, 409]
+    assert len(control_rows()) == len(before) + 1
+
+
+@pytest.fixture
+def limit_record_pool(records_in_postgres, monkeypatch):
+    from maverick import postgres_transactions
+
+    with monkeypatch.context() as pool_state:
+        pool_state.setenv("MAVERICK_PG_POOL_SIZE", "8")
+        for name, value in (("_POOLS", {}), ("_CLOSED", False), ("_CLOSER", None), ("_CLOSE_FAILED", False)):
+            pool_state.setattr(postgres_transactions, name, value)
+        try:
+            yield records_in_postgres
+        finally:
+            postgres_transactions.close_postgres_pools(timeout=5)
+            assert not postgres_transactions.postgres_pools_pending()
+
+
+def test_parallel_limits_leave_database_capacity_for_managed_trust(request, monkeypatch, limit_record_pool):
+    from maverick import agent_trust
+
+    count = 8
+    signed_person = request.getfixturevalue("person")
+    assert record_documents._store(limit_record_pool)._size == count
+    clients = [signed_person("responder") for _ in range(count)]
+    agents = [f"limit-batch-{index}" for index in range(count)]
+    commands = []
+    for agent, client in zip(agents, clients, strict=True):
+        external_agents.enroll(agent, "custom", description="Same named agent")
+        body = limit_body(client, agent, max_dollars=7.5)
+        commands.append({**body, "review_revision": review_limit(client, body)["review_revision"]})
+    before = control_rows()
+    start = Barrier(count, timeout=15)
+    lock = Lock()
+    active, peak = 0, 0
+    actual_authority = revocation.RevocationRegistry.containment_authority
+
+    @contextmanager
+    def observe_principal_lease(registry, principal):
+        nonlocal active, peak
+        with actual_authority(registry, principal):
+            with lock:
+                active += 1
+                peak = max(active, peak)
+            try:
+                yield
+            finally:
+                with lock:
+                    active -= 1
+
+    monkeypatch.setattr(revocation.RevocationRegistry, "containment_authority", observe_principal_lease)
+
+    def apply(client, command):
+        start.wait()
+        return client.post(f"{LIMIT}/apply", json=command).status_code
+
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        requests = [pool.submit(apply, client, command) for client, command in zip(clients, commands, strict=True)]
+        assert [result.result(timeout=25) for result in requests] == [200] * count
+    assert peak == 1
+    saved = agent_trust.load_registry_strict()
+    assert all(saved[agent].max_dollars == 7.5 for agent in agents)
+    audits = control_rows()[len(before):]
+    assert len(audits) == count
+    assert {row["principal"] for row in audits} == {f"agent:{agent}" for agent in agents}
+    assert all(row["verb"] == "attenuate" and row["ok"] is True and row["sig"]
+               and row["ceiling"]["max_dollars"] == 7.5 for row in audits)
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+def test_applied_limit_without_audit_is_uncertain_and_cannot_replay(person, monkeypatch, refuse):
+    from maverick import agent_control_plane, agent_trust
+    from maverick.audit import AuditRefused
+
+    def refuse_audit(*_args, **_kwargs):
+        if refuse:
+            raise AuditRefused("private signing diagnostic")
+        return False
+
+    responder = person("responder")
+    body = limit_body(responder)
+    command = {**body, "review_revision": review_limit(responder, body)["review_revision"]}
+    before = control_rows()
+    monkeypatch.setattr(agent_control_plane, "_audit", refuse_audit)
+    answer = responder.post(f"{LIMIT}/apply", json=command)
+    assert answer.status_code == 503 and "may have changed" in answer.text
+    assert "private signing diagnostic" not in answer.text
+    assert agent_trust.load_registry_strict()["helpdesk"].max_dollars == 12.25
+    assert responder.post(f"{LIMIT}/apply", json=command).status_code == 409
+    assert control_rows() == before
 
 
 def test_reviewed_native_pause_resume_refuses_replay_and_a_newer_pause(control_backend, person):

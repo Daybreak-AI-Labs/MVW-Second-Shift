@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import nullcontext
 from hashlib import sha256
 from hmac import compare_digest
+from threading import Lock
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from maverick import agent_control_plane as control_plane
 from maverick import agent_trust, external_agents
+from maverick.authority_effects import authority_effect_fence
 from maverick.config import config_source_errors, load_config, single_read
 from maverick.paths import current_tenant_id_strict
+from maverick.record_documents import using_postgres
+from maverick.revocation import shared as revocations
 from maverick.safety.secret_detector import redact
 
+from .agent_control_plane_api import PrincipalAttenuateIn, ReviewRevision, _actor
 from .auth import caller_principal, has_permission, require_page_permission, require_permission
 from .identity_format import humanize
 from .ui_visibility import VisibilityStoreError, display_visibility_reads
@@ -22,6 +29,18 @@ from .ui_visibility import VisibilityStoreError, display_visibility_reads
 router = APIRouter(prefix="/api/v1/workspace-copilot", tags=["workspace-copilot"])
 _PRIVATE = {"Cache-Control": "private, no-store"}
 _STALE_REVIEW = "The agent or its controls changed. Find the agent and review the current state before trying again."
+_LIMIT_FIELDS = {"deny_tools", "max_risk", "max_dollars", "max_wall_seconds"}
+_LIMIT_UNAVAILABLE = "The agent's limits could not be read. Try again."
+_LIMIT_UNCERTAIN = "The limits may have changed. Check Agent controls and Audit trail before reviewing again."
+_LIMIT_PG_ADMISSION = Lock()
+
+
+class LimitReviewIn(PrincipalAttenuateIn):
+    enrollment_revision: ReviewRevision
+
+
+class LimitApplyIn(LimitReviewIn):
+    review_revision: ReviewRevision
 
 
 def _configured_as_revoked(config: dict, agent_id: str) -> bool:
@@ -237,6 +256,136 @@ def _has_enrollment_time(enrollment: dict) -> bool:
     return type(enrolled_at) in {float, int} and 0 < enrolled_at < 253402300800
 
 
+def _limit_digest(material) -> str:
+    return sha256(json.dumps(material, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _limit_enrollment_revision(request: Request, agent_id: str, enrollment: dict) -> str:
+    generations = [enrollment.get(key) for key in ("enrollment_generation", "control_generation")]
+    if not _has_enrollment_time(enrollment) or any(
+        value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value))
+        for value in generations
+    ):
+        raise ValueError("Enrollment revision unavailable")
+    return _limit_digest([
+        "limit-enrollment-v1", current_tenant_id_strict(), _actor(request), agent_id,
+        enrollment["enrolled_at"], generations, enrollment.get("platform"),
+        enrollment.get("description"), enrollment.get("external_ref"), enrollment.get("contained"),
+        enrollment.get("period"), enrollment.get("tool_risks"),
+    ])
+
+
+def _limit_target(request: Request, agent_id: str, enrollment: dict) -> dict | None:
+    from .app import page_visible
+
+    try:
+        if (has_permission(request, "respond") and page_visible(request, "/agent-control-plane")
+                and control_plane.enabled(strict=True)):
+            return {"principal": control_plane.EXTERNAL_PREFIX + agent_id,
+                    "enrollment_revision": _limit_enrollment_revision(request, agent_id, enrollment)}
+    except Exception:  # noqa: BLE001 -- uncertainty hides the optional review action
+        pass
+    return None
+
+
+def _require_limit_pages(request: Request) -> None:
+    from .api import halt_status
+    from .app import require_page_visible
+
+    require_permission(request, "respond")
+    require_page_permission(request, "/external-agents")
+    try:
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/external-agents")
+            require_page_visible(request, "/agent-control-plane")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+    if not control_plane.enabled(strict=True) or not external_agents.enabled():
+        raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
+    halt_status(request)
+
+
+def _current_limits(agent: agent_trust.TrustedAgent) -> dict:
+    return {"deny_tools": sorted(agent.deny_tools), "max_risk": agent.max_risk,
+            "max_dollars": agent.max_dollars, "max_wall_seconds": agent.max_wall_seconds}
+
+
+def _reviewed_limit(request: Request, body: LimitReviewIn, *, revision: str | None) -> dict:
+    from .app import _require_same_origin
+
+    require_permission(request, "respond")
+    _require_same_origin(request)
+    principal = body.principal
+    agent_id = principal.removeprefix(control_plane.EXTERNAL_PREFIX)
+    if not control_plane.is_external(principal) or not agent_trust.valid_agent_id(agent_id):
+        raise HTTPException(422, "Choose an exact enrolled outside agent.", headers=_PRIVATE)
+    proposed = body.model_dump(include=_LIMIT_FIELDS)
+    proposed["deny_tools"] = sorted(set(proposed["deny_tools"]))
+    applying = False
+    try:
+        # Queue reviewed Limit requests before they lease a principal record.
+        # Each worker has its own pool, so its waiting requests must leave
+        # connections available for the effect holder's managed-registry lease.
+        admission = _LIMIT_PG_ADMISSION if using_postgres() else nullcontext()
+        # Keep enrollment's principal-first order relative to the effect fence.
+        with admission, revocations().containment_authority(principal), authority_effect_fence(), single_read(fresh=True):
+            _require_limit_pages(request)
+            enrollment = _enrollment(agent_id)
+            agent = agent_trust.load_registry_strict().get(agent_id)
+            if enrollment is None or agent is None:
+                raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
+            enrolled = _limit_enrollment_revision(request, agent_id, enrollment)
+            if not compare_digest(body.enrollment_revision, enrolled):
+                raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
+
+            before = _current_limits(agent)
+            current = _limit_digest([
+                "limit-review-v1", enrolled, enrollment.get("enrollment_generation"),
+                # The same token-normalized trust shape used for access-key
+                # reviews detects replacement even when the ceilings match.
+                _limit_digest(agent_trust._entry_from_agent(agent)), proposed,
+            ])
+            if revision is not None and not compare_digest(revision, current):
+                raise HTTPException(409, _STALE_REVIEW, headers=_PRIVATE)
+            if any(redact(tool)[0] != tool for tool in proposed["deny_tools"]):
+                raise HTTPException(422, "Enter tool names without private values.", headers=_PRIVATE)
+            if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tool) or redact(tool)[0] != tool
+                   for tool in before["deny_tools"]):
+                raise HTTPException(503, _LIMIT_UNAVAILABLE, headers=_PRIVATE)
+            try:
+                after = agent_trust.project_attenuation(agent, **proposed)
+            except agent_trust.AgentTrustError:
+                raise HTTPException(422, "Enter limits that tighten the agent's current settings.",
+                                    headers=_PRIVATE) from None
+            if revision is None:
+                return {"principal": principal, "enrollment_revision": enrolled, "review_revision": current,
+                        "before": before, "after": after}
+
+            applying = True
+            result = control_plane.attenuate(principal, actor=_actor(request), **proposed)
+            saved = agent_trust.load_registry_strict().get(agent_id)
+            if not result.ok or not result.audit_written or saved is None or _current_limits(saved) != after:
+                raise HTTPException(503, _LIMIT_UNCERTAIN, headers=_PRIVATE)
+            return {"principal": principal, "limits": after, "audit_written": True}
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+    except Exception:  # noqa: BLE001 -- abort without reflecting private authority or audit diagnostics
+        raise HTTPException(503, _LIMIT_UNCERTAIN if applying else _LIMIT_UNAVAILABLE, headers=_PRIVATE) from None
+
+
+@router.post("/agent-limit/review")
+def review_agent_limit(request: Request, response: Response, body: LimitReviewIn) -> dict:
+    response.headers.update(_PRIVATE)
+    return _reviewed_limit(request, body, revision=None)
+
+
+@router.post("/agent-limit/apply")
+def apply_agent_limit(request: Request, response: Response, body: LimitApplyIn) -> dict:
+    response.headers.update(_PRIVATE)
+    return _reviewed_limit(request, body, revision=body.review_revision)
+
+
 def _lookup_agent(request: Request, response: Response) -> dict:
     load_config()
     if config_source_errors():
@@ -260,6 +409,7 @@ def _lookup_agent(request: Request, response: Response) -> dict:
     has_enrollment_time = _has_enrollment_time(enrollment)
     revision = sha256(f"{agent_id}:{enrolled_at if has_enrollment_time else 'legacy'}".encode()).hexdigest()
     response.headers.update(_PRIVATE)
+    limit = _limit_target(request, agent_id, enrollment)
     return {
         "id": agent_id,
         "revision": revision,
@@ -269,4 +419,5 @@ def _lookup_agent(request: Request, response: Response) -> dict:
         "href": f"/external-agents/{agent_id}",
         "connect_href": f"/external-agents?connect={agent_id}",
         "control": _controls(request, agent_id, enrollment) if has_enrollment_time else None,
+        **({"limit": limit} if limit is not None else {}),
     }

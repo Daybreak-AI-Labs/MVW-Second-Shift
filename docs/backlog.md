@@ -138,6 +138,9 @@ An access-gated item stays open until an authorized environment is available.
 3. Enter a reason and select **Pause agent**. First cancel the confirmation
    to see the unchanged state. Confirm if you want to try the write on the
    sample agent, then use **Resume agent** to restore it.
+   To test the limit review, select **Review limits**, enter a tighter value,
+   and request the review. The confirmation shows the exact agent and each
+   before-and-after value. Use **Cancel** to keep the sample's saved limits.
 4. In **Approvals**, note a **Request #** on a waiting card. In Copilot, choose
    **Approval**, enter that number, and select **Find approval**. Use **Open
    approval** to reach the original card. The four sample requests support
@@ -166,7 +169,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
-| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Verified native **Limit** and exact signed Audit entry navigation, including distinct changes to the same agent and restart. Pause and resume are tracked in SS-02. Contain, release and bulk control verification remain open. | Verified exact signed Limit entry lookup and native navigation, including copied links and restart. Applying limits and other control changes remain open. Bulk and emergency actions require the exact affected scope before confirmation. | Signed Chromium checked operator, responder and auditor access, workspace isolation, the exact links and verification retry. [Native pass](#twenty-seventh-local-verification-pass) · [Copilot pass](#twenty-eighth-local-verification-pass) · [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
+| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Verified native **Limit** and exact signed Audit entry navigation, including distinct changes to the same agent and restart. Pause and resume are tracked in SS-02. Contain, release and bulk control verification remain open. | Verified exact per-agent Limit review and apply, stale review refusal, and uncertain-result handling. Verified signed entry lookup and native navigation after restart. Contain, release and bulk and emergency changes still need Copilot coverage. | Signed Chromium checked exact scope, permissions, audit and response failure, and saved limit enforcement. [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
@@ -1084,6 +1087,57 @@ link was unavailable in another workspace.
 
 Each full PostgreSQL suite passed 5,114 tests with 63 skips. Ruff, Node syntax
 validation and the diff check passed.
+
+## Twenty-ninth local verification pass
+
+For SS-07, eligible responders can review and apply stricter limits on the
+exact enrolled agent from Copilot. Review uses the same rules as native
+**Limit**. Confirmation binds the person, workspace, enrollment and trust
+identity, budget period, current limits and proposed changes. A competing
+change requires a fresh review. A confirmed apply reports success after the
+saved limits match the review and the audit write succeeds. If confirmation
+is unavailable, Copilot directs the operator to recheck Agent controls and
+Audit trail before proceeding.
+
+Automated checks cover review without a control or audit write, a same-name
+agent, replacement with the same enrollment timestamp, a replaced trust
+identity, changed spending period, native competing limits, authorization
+and origin, narrowing validation, concurrent confirmation, audit refusal and
+repeat submission. The installed wheel passed clean SQLite startup.
+[Limit workflow tests](../tests/new/test_workspace_copilot.py) ·
+[Native limit projection tests](../tests/new/test_agent_limit_projection.py).
+
+Signed Chromium exercised the installed wheel. A responder canceled both
+the draft and confirmation, then reviewed the exact agent and before-and-after
+values. Viewer, auditor and cross-origin requests were refused. A competing
+native limit invalidated a still-tighter proposal. A lost successful response
+and an audit failure after saving both required an explicit refresh, with one
+apply each. After restart, the saved tool and risk ceilings still enforced
+the expected decisions and the run report flagged time and spending overruns.
+An auditor verified the two signed entries from the audited changes. At a
+390-pixel mobile width, the comparison and both confirmation buttons fit,
+and cancel left the saved limits intact.
+
+With an eight-connection PostgreSQL pool, eight distinct concurrent applies
+previously produced one timeout and a slowest response of 5.77 seconds. The
+revised path queues reviewed Limit requests before borrowing a database
+connection. In the repeated local trial all eight writes persisted and
+produced signed events, with a slowest response of 0.89 seconds. This trial
+used synthetic records and the deployment's configured pool size.
+
+Each full PostgreSQL suite passed 5,144 tests with 63 skips. Ruff, Node syntax
+validation and the diff check passed.
+
+The sample preview loaded the reviewed Limit build and returned the exact
+draft change for `resort-concierge`. Its original limits, saved records and
+audit history were preserved.
+
+Manual isolation and release still need exact-agent confirmation and a check
+that a release matches the protected containment generation the administrator
+reviewed. Verify stale release refusal, distinct handling of audit uncertainty,
+blocked work during isolation, persisted state and signed evidence after
+restart. [Native controls](../maverick_dashboard/static/second-shift-agent-control-plane.js) ·
+[Release authority](../maverick/agent_edr.py).
 
 ## Previous work carried forward
 

@@ -957,25 +957,10 @@ def hash_overlay_tokens(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def attenuate_agent(
-    agent_id: str,
-    *,
-    deny_tools: object = (),
-    max_risk: str | None = None,
-    max_dollars: float | None = None,
-    max_wall_seconds: float | None = None,
-) -> tuple[TrustedAgent, bool]:
-    """Atomically narrow one effective trust entry.
-
-    The effective read, union/tightening calculation, managed-overlay write and
-    post-write verification all occur under the managed registry's thread and
-    cross-process locks. Concurrent deny additions therefore union instead of
-    overwriting one another. Empty, widening, and unchanged requests raise
-    before :func:`_save_managed`, so no cosmetic write can look like a policy
-    change. Returns ``(persisted_agent, created_overlay)``.
-    """
-    if not valid_agent_id(agent_id):
-        raise AgentTrustError("invalid agent id")
+def _validate_attenuation_request(
+    deny_tools: object, max_risk: str | None, max_dollars: float | None, max_wall_seconds: float | None,
+) -> set[str]:
+    """Check the request shape before the native path reads the registry."""
     if isinstance(deny_tools, str):
         raw_deny: object = [deny_tools]
     else:
@@ -996,7 +981,13 @@ def attenuate_agent(
         raise AgentTrustError("attenuation requires at least one tighter constraint")
     if max_risk is not None and max_risk not in _RISK_LEVELS:
         raise AgentTrustError("max_risk must be one of low, medium, high")
+    return extra_deny
 
+
+def _project_attenuation(
+    agent: TrustedAgent, extra_deny: set[str], max_risk: str | None,
+    max_dollars: float | None, max_wall_seconds: float | None,
+) -> dict:
     def _cap(current: float | None, requested: float | None, label: str) -> float | None:
         if requested is None:
             return current
@@ -1009,6 +1000,68 @@ def attenuate_agent(
             )
         return parsed
 
+    new_deny = frozenset(agent.deny_tools) | frozenset(extra_deny)
+    new_risk = agent.max_risk
+    if max_risk is not None:
+        current_rank = (
+            _RISK_LEVELS.index(agent.max_risk)
+            if agent.max_risk in _RISK_LEVELS else len(_RISK_LEVELS)
+        )
+        if _RISK_LEVELS.index(max_risk) > current_rank:
+            raise AgentTrustError(f"max_risk {max_risk} would widen {agent.max_risk}")
+        new_risk = max_risk
+    new_dollars = _cap(agent.max_dollars, max_dollars, "max_dollars")
+    new_wall = _cap(agent.max_wall_seconds, max_wall_seconds, "max_wall_seconds")
+    if (
+        new_deny == agent.deny_tools
+        and new_risk == agent.max_risk
+        and new_dollars == agent.max_dollars
+        and new_wall == agent.max_wall_seconds
+    ):
+        raise AgentTrustError("attenuation request does not tighten the current ceiling")
+    return {
+        "deny_tools": sorted(new_deny),
+        "max_risk": new_risk,
+        "max_dollars": new_dollars,
+        "max_wall_seconds": new_wall,
+    }
+
+
+def project_attenuation(
+    agent: TrustedAgent,
+    *,
+    deny_tools: object = (),
+    max_risk: str | None = None,
+    max_dollars: float | None = None,
+    max_wall_seconds: float | None = None,
+) -> dict:
+    """Compute the same narrowed ceiling as a native save, without a storage read or write."""
+    if not valid_agent_id(agent.id):
+        raise AgentTrustError("invalid agent id")
+    extra_deny = _validate_attenuation_request(deny_tools, max_risk, max_dollars, max_wall_seconds)
+    return _project_attenuation(agent, extra_deny, max_risk, max_dollars, max_wall_seconds)
+
+
+def attenuate_agent(
+    agent_id: str,
+    *,
+    deny_tools: object = (),
+    max_risk: str | None = None,
+    max_dollars: float | None = None,
+    max_wall_seconds: float | None = None,
+) -> tuple[TrustedAgent, bool]:
+    """Atomically narrow one effective trust entry.
+
+    The effective read, union/tightening calculation, managed-overlay write and
+    post-write verification all occur under the managed registry's thread and
+    cross-process locks. Concurrent deny additions therefore union instead of
+    overwriting one another. Empty, widening, and unchanged requests raise
+    before :func:`_save_managed`, so no cosmetic write can look like a policy
+    change. Returns ``(persisted_agent, created_overlay)``.
+    """
+    if not valid_agent_id(agent_id):
+        raise AgentTrustError("invalid agent id")
+    extra_deny = _validate_attenuation_request(deny_tools, max_risk, max_dollars, max_wall_seconds)
     with _managed_locked():
         registry = load_registry(strict=True)
         agent = registry.get(agent_id)
@@ -1023,38 +1076,8 @@ def attenuate_agent(
         created_overlay = managed is None
         entry = managed if managed is not None else _entry_from_agent(agent)
 
-        new_deny = frozenset(agent.deny_tools) | frozenset(extra_deny)
-        new_risk = agent.max_risk
-        if max_risk is not None:
-            current_rank = (
-                _RISK_LEVELS.index(agent.max_risk)
-                if agent.max_risk in _RISK_LEVELS else len(_RISK_LEVELS)
-            )
-            if _RISK_LEVELS.index(max_risk) > current_rank:
-                raise AgentTrustError(
-                    f"max_risk {max_risk} would widen {agent.max_risk}"
-                )
-            new_risk = max_risk
-        new_dollars = _cap(agent.max_dollars, max_dollars, "max_dollars")
-        new_wall = _cap(
-            agent.max_wall_seconds, max_wall_seconds, "max_wall_seconds",
-        )
-        if (
-            new_deny == agent.deny_tools
-            and new_risk == agent.max_risk
-            and new_dollars == agent.max_dollars
-            and new_wall == agent.max_wall_seconds
-        ):
-            raise AgentTrustError(
-                "attenuation request does not tighten the current ceiling"
-            )
-
-        entry.update({
-            "deny_tools": sorted(new_deny),
-            "max_risk": new_risk,
-            "max_dollars": new_dollars,
-            "max_wall_seconds": new_wall,
-        })
+        projected = _project_attenuation(agent, extra_deny, max_risk, max_dollars, max_wall_seconds)
+        entry.update(projected)
         clean = {
             key: (sorted(value) if isinstance(value, frozenset) else value)
             for key, value in entry.items()
@@ -1083,10 +1106,10 @@ def attenuate_agent(
             if isinstance(persisted_entry, dict) else None
         )
         if persisted is None or (
-            persisted.deny_tools != new_deny
-            or persisted.max_risk != new_risk
-            or persisted.max_dollars != new_dollars
-            or persisted.max_wall_seconds != new_wall
+            sorted(persisted.deny_tools) != projected["deny_tools"]
+            or persisted.max_risk != projected["max_risk"]
+            or persisted.max_dollars != projected["max_dollars"]
+            or persisted.max_wall_seconds != projected["max_wall_seconds"]
         ):
             raise AgentTrustError("attenuated trust entry did not persist")
         return persisted, created_overlay
@@ -1629,6 +1652,7 @@ __all__ = [
     "TrustDecision",
     "agent_trust_enforced",
     "attenuate_agent",
+    "project_attenuation",
     "load_trust_state",
     "load_registry",
     "load_registry_strict",
