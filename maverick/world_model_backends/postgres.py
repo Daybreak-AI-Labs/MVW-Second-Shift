@@ -44,7 +44,20 @@ from ..event_admission import (
     compatible_event_goal,
     execution_binding_lock,
 )
-from ..goal_mutations import LIVE_FINISH_RECEIPT_KIND, LIVE_FINISH_RECEIPT_OPERATION
+from ..goal_mutations import (
+    LIVE_FINISH_RECEIPT_KIND,
+    LIVE_FINISH_RECEIPT_OPERATION,
+    LIVE_START_INDEX,
+    LIVE_START_INDEX_NAME,
+    LIVE_START_PENDING_ORIGIN,
+    LIVE_START_RECEIPT_KIND,
+    LIVE_START_RECEIPT_SELECT,
+    LiveStartConflict,
+    LiveStartSnapshot,
+    decode_live_start_snapshot,
+    seal_live_start_receipt,
+    validate_live_start_address,
+)
 from ..goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
 from ..learning_store_pg_schema import LEARNING_TENANT_MIGRATION
 from ..live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
@@ -908,6 +921,8 @@ MIGRATIONS.append((58, [
 MIGRATIONS.append((59, [
     "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS rejection_reason TEXT;",
 ]))
+# v60: an exact outside run start address can reserve only one goal.
+MIGRATIONS.append((60, [LIVE_START_INDEX]))
 #: Rows of an event or episode table filled per transaction when row-level
 #: security is turned on (``PostgresWorldModel._fill_stamped_tenants``).
 _STAMP_FILL_BATCH = 10_000
@@ -1197,6 +1212,18 @@ def _mutation_tenant_scope(column: str = "tenant_id") -> tuple[str, list]:
 
 
 _VALID_EXTERNAL_HEARTBEAT = "g.heartbeat_at>0 AND g.heartbeat_at<'Infinity'::double precision"
+_NOT_STAGED_LIVE_START = (
+    " AND NOT EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=goals.id AND o.kind=%s)"
+)
+
+
+def _live_start_owned(agent_id: str, operation_id: str) -> tuple[str, tuple]:
+    scope, params = _mutation_tenant_scope("g.tenant_id")
+    owner = f"agent:{agent_id}"
+    return (
+        LIVE_START_RECEIPT_SELECT + f" AND r.operation_id=%s AND r.actor=%s AND g.owner=%s AND {scope}",
+        (operation_id, owner, owner, *params),
+    )
 
 
 def _live_external_goal_filter() -> tuple[str, tuple]:
@@ -2060,6 +2087,108 @@ class PostgresWorldModel:
                 raise RuntimeError("The live run origin was not saved.")
             return goal_id
 
+    def _prepare_live_external_goal(
+        self, title: str, description: str, *, agent_id: str, domain: str,
+        operation_id: str, request_hash: str, receipt: str,
+    ) -> LiveStartSnapshot:
+        """Reserve immutable admission input without publishing a live goal."""
+        from psycopg.errors import UniqueViolation
+
+        validate_live_start_address(operation_id, request_hash)
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        sql, params = _live_start_owned(agent_id, operation_id)
+        owner = f"agent:{agent_id}"
+        try:
+            with self._tx(observe_encryption_posture=False) as cur:
+                cur.execute(sql, params)
+                prior = cur.fetchone()
+                if prior is not None:
+                    return decode_live_start_snapshot(prior, **address)
+                now = time.time()
+                cur.execute(
+                    "INSERT INTO goals(title,description,status,created_at,updated_at,owner,domain, "
+                    "tenant_id,connection_selection) VALUES(%s,%s,'blocked',%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (_seal(title, "goals.title"), _seal(description, "goals.description"), now, now,
+                     owner, domain, _active_tenant(), _seal("", "goals.connection_selection")),
+                )
+                goal = cur.fetchone()
+                if goal is None:
+                    raise RuntimeError("The live start could not be reserved.")
+                goal_id = int(goal[0])
+                saved = seal_live_start_receipt(receipt, goal_id=goal_id, bind_tenant=True, **address)
+                # Both child RLS policies must see the parent from the prior statement.
+                cur.execute(
+                    "WITH origin AS (INSERT INTO goal_origins(goal_id,kind,ref,created_at) "
+                    "VALUES(%s,%s,%s,%s) RETURNING goal_id) "
+                    "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+                    "SELECT goal_id,%s,%s,%s,%s,%s,%s FROM origin RETURNING goal_id",
+                    (goal_id, LIVE_START_PENDING_ORIGIN, agent_id, now,
+                     LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, saved, now),
+                )
+                if cur.fetchone() is None:
+                    raise RuntimeError("The live start could not be reserved.")
+                return LiveStartSnapshot(goal_id, receipt, "prepared", None)
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name != LIVE_START_INDEX_NAME:
+                raise
+            # The competing transaction finished while inserting our receipt.
+            # Our temporary goal and origin rolled back. Re-read in a fresh scope.
+            prior = self._get_live_start_receipt(**address)
+            if prior is None:
+                raise LiveStartConflict from None
+            return prior
+
+    def _get_live_start_receipt(self, *, agent_id: str, operation_id: str, request_hash: str) -> LiveStartSnapshot | None:
+        validate_live_start_address(operation_id, request_hash)
+        sql, params = _live_start_owned(agent_id, operation_id)
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+        return decode_live_start_snapshot(row, agent_id=agent_id, operation_id=operation_id,
+                                          request_hash=request_hash) if row is not None else None
+
+    def _activate_live_external_goal(
+        self, goal_id: int, *, agent_id: str, operation_id: str, request_hash: str,
+        expected_receipt: str, response: str,
+    ) -> bool:
+        """Atomically activate only the exact prepared and audited start."""
+        validate_live_start_address(operation_id, request_hash)
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        sql, params = _live_start_owned(agent_id, operation_id)
+        scope, scoped_params = _mutation_tenant_scope("g.tenant_id")
+        owner = f"agent:{agent_id}"
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(sql + " AND g.id=%s FOR UPDATE OF g", (*params, goal_id))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            prior = decode_live_start_snapshot(row, **address)
+            if prior.state != "prepared" or prior.receipt != expected_receipt:
+                return False
+            saved = seal_live_start_receipt(response, goal_id=goal_id, bind_tenant=True, **address)
+            now = time.time()
+            cur.execute(
+                "WITH activated AS (UPDATE goals g SET status='active',heartbeat_at=%s, "
+                "updated_at=GREATEST(updated_at + 0.000001,%s) "
+                "WHERE g.id=%s AND g.owner=%s AND g.status='blocked' AND g.heartbeat_at IS NULL "
+                f"AND g.updated_at=%s AND {scope} RETURNING g.id,g.updated_at), "
+                "origin AS (UPDATE goal_origins o SET kind=%s FROM activated a "
+                "WHERE o.goal_id=a.id AND o.kind=%s AND o.ref=%s RETURNING o.goal_id), "
+                "stamped AS (UPDATE goal_mutation_receipts r SET receipt=%s,created_at=a.updated_at "
+                "FROM activated a JOIN origin o ON o.goal_id=a.id WHERE r.goal_id=a.id AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt=%s AND r.created_at=%s "
+                "RETURNING r.goal_id), "
+                "invalidated_signoffs AS (DELETE FROM signoffs USING activated WHERE signoffs.goal_id=activated.id) "
+                "SELECT EXISTS(SELECT FROM activated), EXISTS(SELECT FROM stamped)",
+                (now, now, goal_id, owner, row[2], *scoped_params, LIVE_RUN_ORIGIN_KIND,
+                 LIVE_START_PENDING_ORIGIN, agent_id, saved, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash,
+                 row[7], row[8]),
+            )
+            activated, stamped = cur.fetchone()
+            if activated != stamped:
+                raise RuntimeError("The live start could not be activated.")
+            return activated
+
     @staticmethod
     def _expire_locked_live_external_goals(cur, goal_ids: list[int], *, now: float, window: float) -> int:
         """Commit the expiry and its event together while the caller holds goal locks."""
@@ -2296,6 +2425,9 @@ class PostgresWorldModel:
         if frag:
             sql += " AND " + frag
             params += fparams
+        if status in {"pending", "active", "running"}:
+            sql += _NOT_STAGED_LIVE_START
+            params.append(LIVE_START_PENDING_ORIGIN)
         legacy_refused = False
         binding_scope = (execution_binding_lock(self, goal_id)
                          if status in {"active", "running"}
@@ -2367,6 +2499,8 @@ class PostgresWorldModel:
         if expected_owner is not None:
             sql += " AND owner=%s"
             params.append(str(expected_owner))
+        sql += _NOT_STAGED_LIVE_START
+        params.append(LIVE_START_PENDING_ORIGIN)
         sql += " AND " + frag
         params += fparams
         with execution_binding_lock(self, goal_id) as binding_locked, self._tx() as cur:

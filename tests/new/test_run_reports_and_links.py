@@ -72,16 +72,24 @@ def test_closing_a_live_run_carries_the_same_two_fields(client, agent):
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-def test_a_live_run_is_active_at_its_first_commit(backend, request, monkeypatch):
+def test_a_live_run_is_inactive_at_first_commit_and_active_after_audit(backend, request, monkeypatch):
     if backend == "postgres":
         request.getfixturevalue("records_in_postgres")
     agent = request.getfixturevalue("agent")
+    from maverick import audit
     from maverick_dashboard._shared import _world
 
     world = _world()
     transaction_name = "_tx" if backend == "postgres" else "_writing"
     transaction = getattr(world, transaction_name)
     committed = []
+    before_audit = []
+    actual_audit = audit.audit_event
+
+    def observe_audit(kind, **payload):
+        if kind == audit.EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+            before_audit.append(list(committed))
+        return actual_audit(kind, **payload)
 
     @contextmanager
     def observe_transaction(*args, **kwargs):
@@ -98,13 +106,15 @@ def test_a_live_run_is_active_at_its_first_commit(backend, request, monkeypatch)
 
     with monkeypatch.context() as observed:
         observed.setattr(world, transaction_name, observe_transaction)
+        observed.setattr(audit, "audit_event", observe_audit)
         response = agent.post("/api/v1/external/runs/start", json={
             "title": "Fresh live run", "summary": "Started outside Second Shift",
             "department": "Help desk",
         })
 
     assert response.status_code == 201, response.text
-    assert committed and set(committed) == {"active"}
+    assert len(before_audit) == 1 and set(before_audit[0]) == {"blocked"}
+    assert committed[0] == "blocked" and committed[-1] == "active"
     goal = world.get_goal(response.json()["goal_id"])
     assert (goal.status, goal.owner, goal.title, goal.description, goal.domain) == (
         "active", "agent:helpdesk", "Fresh live run", "Started outside Second Shift", "Help desk",
@@ -123,7 +133,7 @@ def test_a_refused_live_run_insert_leaves_no_goal_and_can_be_retried(app, agent)
     start = {"title": "Retry after storage refused the first insert"}
     rejecting = TestClient(app, base_url="http://127.0.0.1", headers=agent.headers,
                            raise_server_exceptions=False)
-    assert rejecting.post("/api/v1/external/runs/start", json=start).status_code == 500
+    assert rejecting.post("/api/v1/external/runs/start", json=start).status_code == 503
     assert world.list_goals(owner="agent:helpdesk") == []
 
     with world._writing() as db:

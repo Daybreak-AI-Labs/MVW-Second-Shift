@@ -212,6 +212,8 @@ def _sentence(row: dict, who: str, agent: str) -> str:  # noqa: C901 - one flat 
         return f"An access key was created for {a} ({_text(row, 'surface')})."
     if kind == "external_run_started":
         return f"{a} started a task."
+    if kind == "external_run_start_admission_recorded":
+        return f"A start request from {a} was recorded."
     if kind == "external_run_ingested":
         cost = _money(row.get("cost_dollars"))
         return f"{a} finished a task ({_text(row, 'outcome') or 'no outcome given'})" + (f", reported cost {cost}." if cost else ".")

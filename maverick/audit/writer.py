@@ -74,6 +74,10 @@ _live_logs_lock = threading.Lock()
 # unrelated local audit writes briefly serialize, which is safe.
 _APPEND_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
 _LIVE_FINISH_EVENT_ID = "live_finish_event_id"
+_LIVE_START_EVENT_ID = "live_start_event_id"
+_LIVE_START_AUDIT_FIELDS = frozenset({
+    "v", "ts", "kind", "agent", "goal_id", "external_agent", _LIVE_START_EVENT_ID, "occurred_at",
+})
 
 
 class AuditWriteRefused(AuditRefused):
@@ -180,6 +184,21 @@ def _audit_idempotency_identity(
     payload: dict[str, Any],
 ) -> tuple[str, str] | None:
     """Return the governed sink identity for events that require append-once."""
+    if payload.get("kind") == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+        from ..agent_trust import valid_agent_id
+
+        value, occurred_at, goal_id = (payload.get(key) for key in (_LIVE_START_EVENT_ID, "occurred_at", "goal_id"))
+        if (
+            payload.keys() != _LIVE_START_AUDIT_FIELDS
+            or payload.get("agent") != "external_agents"
+            or type(goal_id) is not int or goal_id <= 0
+            or not valid_agent_id(payload.get("external_agent"))
+            or not isinstance(value, str) or len(value) != 64
+            or any(char not in "0123456789abcdef" for char in value)
+            or type(occurred_at) not in (int, float) or not 0 < occurred_at < math.inf
+        ):
+            raise ValueError("live start admission audit fields are invalid")
+        return _LIVE_START_EVENT_ID, value
     if payload.get("kind") == EventKind.EXTERNAL_RUN_INGESTED and _LIVE_FINISH_EVENT_ID in payload:
         value = payload[_LIVE_FINISH_EVENT_ID]
         occurred_at = payload.get("occurred_at")
@@ -230,9 +249,21 @@ def _is_live_finish_identity(identity: tuple[str, str] | None) -> bool:
     return identity is not None and identity[0] == _LIVE_FINISH_EVENT_ID
 
 
+def _is_live_start_identity(identity: tuple[str, str] | None) -> bool:
+    return identity is not None and identity[0] == _LIVE_START_EVENT_ID
+
+
+def _is_exact_live_identity(identity: tuple[str, str] | None) -> bool:
+    return _is_live_start_identity(identity) or _is_live_finish_identity(identity)
+
+
 def _governed_identity_lock(audit_dir: Path, identity: tuple[str, str] | None):
     if identity is None:
         return contextlib.nullcontext()
+    if _is_live_start_identity(identity):
+        # A live start and finish cannot supply each other's evidence. They
+        # keep separate identity locks but share the signer/day append locks.
+        return cross_process_lock(audit_dir / ".governed-live-start-admission", strict=True)
     return cross_process_lock(
         audit_dir / ".governed-audit-idempotency",
         strict=_is_live_finish_identity(identity),
@@ -248,14 +279,18 @@ def _sync_retained_finish(path: Path) -> None:
         os.close(fd)
 
 
-def _locked_event_identity_exists(
+def _has_chain_fields(row: dict) -> bool:
+    return any(key in row for key in ("prev_hash", "hash", "sig", "key_id"))
+
+
+def _locked_event_identity_row(
     fileobj: Any,
     payload: dict[str, Any],
     identity: tuple[str, str],
     *,
     require_signed: bool = False,
-) -> bool:
-    """Check one locked NDJSON stream and reject identity/content collisions."""
+) -> dict | None:
+    """Find the exact row in a locked NDJSON stream, rejecting collisions."""
     field, value = identity
     kind = payload.get("kind")
     fileobj.seek(0)
@@ -298,8 +333,14 @@ def _locked_event_identity_exists(
                 raise ValueError(
                     "audit idempotency identity is bound to conflicting content"
                 )
-        return True
-    return False
+        return existing
+    return None
+
+
+def _locked_event_identity_exists(
+    fileobj: Any, payload: dict[str, Any], identity: tuple[str, str], *, require_signed: bool = False,
+) -> bool:
+    return _locked_event_identity_row(fileobj, payload, identity, require_signed=require_signed) is not None
 
 
 def _prior_day_identity_exists(
@@ -342,42 +383,49 @@ def _strict_signed_identity_exists(
     audit_dir: Path,
     payload: dict[str, Any],
     identity: tuple[str, str],
+    *,
+    require_signed: bool = True,
 ) -> bool:
-    """Acknowledge an identity only when its complete day chain verifies.
+    """Acknowledge signed evidence only when its complete day chain verifies.
 
     The governed identity lock is held by the caller. Take each segment's
     rewrite lock across both the identity scan and cryptographic verification,
     so an erase/re-anchor cannot swap the file between those two decisions.
+    Deliberately unsigned start admission accepts exact unsigned evidence, but
+    still verifies a retained row that carries signing fields.
     """
     from .sealing import segment_text
     from .signing import verify_chain
 
-    live_finish = _is_live_finish_identity(identity)
+    exact_live = _is_exact_live_identity(identity)
     for path in sorted(audit_dir.glob("*.ndjson")):
         if not is_valid_day(path.stem):
             continue
         with cross_process_lock(path, strict=True):
             text = segment_text(path, fail_soft=False)
             with io.StringIO(text) as stream:
-                exists = _locked_event_identity_exists(
+                existing = _locked_event_identity_row(
                     stream,
                     payload,
                     identity,
-                    require_signed=True,
+                    require_signed=require_signed,
                 )
-            if not exists:
+            if existing is None:
                 continue
-            breaks = (
-                verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
-                if live_finish else verify_chain(path)
-            )
-            if breaks:
-                first = breaks[0]
-                raise ValueError(
-                    "audit idempotency identity is bound to an unverifiable "
-                    f"signed chain ({first.reason})"
+            if _is_live_start_identity(identity) and not text.endswith("\n"):
+                raise ValueError("live start evidence is in an incomplete audit segment")
+            if require_signed or _has_chain_fields(existing):
+                breaks = (
+                    verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
+                    if exact_live else verify_chain(path)
                 )
-            if live_finish:
+                if breaks:
+                    first = breaks[0]
+                    raise ValueError(
+                        "audit idempotency identity is bound to an unverifiable "
+                        f"signed chain ({first.reason})"
+                    )
+            if exact_live:
                 _sync_retained_finish(path)
             return True
     return False
@@ -572,6 +620,11 @@ class AuditLog:
         anonymizer before it is serialized or signed. Redaction failure is
         non-fatal: the event still writes, but a warning logs.
         """
+        if event.kind == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+            from ..compliance_profiles import FLOOR_AUDIT_LOG, requires_floor
+
+            if self._signing_enabled or requires_floor(FLOOR_AUDIT_LOG):
+                return self.record_strict_signed(event)
         if (self._signing_enabled and event.kind == EventKind.EXTERNAL_RUN_INGESTED
                 and _LIVE_FINISH_EVENT_ID in event.payload):
             # An ordinary entry point cannot acknowledge an unverified row
@@ -612,6 +665,12 @@ class AuditLog:
     ) -> bool:
         """Append to ``path`` unless an earlier day already holds the identity."""
         with _governed_identity_lock(self.audit_dir, identity):
+            if identity is not None and _is_live_start_identity(identity):
+                # Only the deliberately unsigned route reaches this branch.
+                # A retained signed row still requires verified proof.
+                if _strict_signed_identity_exists(self.audit_dir, payload, identity, require_signed=False):
+                    return True
+                return self._append_unsigned_start_admission(path, payload)
             if identity is not None and _prior_day_identity_exists(
                 self.audit_dir,
                 path,
@@ -636,10 +695,18 @@ class AuditLog:
         from .signing import verify_chain
 
         with cross_process_lock(path, strict=True):
-            breaks = (
-                verify_chain(path, _reuse_live_finish_prefix=True)
-                if live_finish else verify_chain(path)
-            )
+            if payload.get("kind") == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+                from .sealing import segment_text
+
+                text = segment_text(path, fail_soft=False)
+                if text and not text.endswith("\n"):
+                    raise ValueError("live start destination ends with an incomplete audit row")
+                breaks = verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
+            else:
+                breaks = (
+                    verify_chain(path, _reuse_live_finish_prefix=True)
+                    if live_finish else verify_chain(path)
+                )
             if breaks:
                 first = breaks[0]
                 raise ValueError(
@@ -692,11 +759,11 @@ class AuditLog:
                     "audit: strict signed writer refused an unsigned fallback"
                 )
 
-            if not _is_live_finish_identity(identity):
+            if not _is_exact_live_identity(identity):
                 return self._write_strict_signed(path, signer, payload, identity, live_finish=False)
 
         # The chosen path, signer and redacted payload belong to this attempt.
-        # Do not make an unrelated start wait on this finish's identity proof.
+        # Do not make unrelated audit work wait on this run's identity proof.
         return self._write_strict_signed(path, signer, payload, identity, live_finish=True)
 
     def _strict_append_or_replay(
@@ -780,6 +847,30 @@ class AuditLog:
                     return True
                 fileobj.seek(0, os.SEEK_END)
                 fileobj.write(line)
+                fileobj.flush()
+                os.fsync(fileobj.fileno())
+        return True
+
+    def _append_unsigned_start_admission(self, path: Path, payload: dict[str, Any]) -> bool:
+        """Append only to the current, deliberately unsigned, existing day file."""
+        from .signing import _today_utc
+
+        with cross_process_lock(path, strict=True):
+            if path.stem != _today_utc():
+                return False  # Caller selects a fresh day after releasing the identity guard.
+            ensure_private_file(path, 0o600)
+            with open(path, "r+", encoding="utf-8", newline="") as fileobj, _file_append_lock(fileobj):
+                # A deployment changing its signing policy must not append an
+                # unsigned start to a day containing signed evidence.
+                for line in fileobj:
+                    if not line.endswith("\n"):
+                        return False  # Do not append onto a torn line.
+                    if line.strip():
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or _has_chain_fields(row):
+                            return False
+                fileobj.seek(0, os.SEEK_END)
+                fileobj.write(json.dumps(payload, default=str) + "\n")
                 fileobj.flush()
                 os.fsync(fileobj.fileno())
         return True

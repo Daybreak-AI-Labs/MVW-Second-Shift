@@ -15,7 +15,7 @@ _AGENT = "snapshot-agent"
 _GOAL = 714
 _RUN = {"title": "Local synthetic live run"}
 _TRUST = {"id": _AGENT, "direction": "inbound", "max_risk": "low"}
-_ENROLLMENT = {"department": "Current workspace", "contained": False}
+_ENROLLMENT = {"department": "Current workspace", "contained": False, "enrolled_at": 123.0}
 _DIAGNOSTIC = "synthetic-private-read-diagnostic"
 
 
@@ -64,7 +64,7 @@ def authority(tmp_path, monkeypatch):
     )
     # The earlier one-record-at-a-time path sees a stale allow. The combined
     # selector is the authority for this new core check, not that old view.
-    stale_view = dict(zip(paths, (_trusted(_TRUST), _enrolled({"department": "Stale workspace"})), strict=True))
+    stale_view = dict(zip(paths, (_trusted(_TRUST), _enrolled({**_ENROLLMENT, "department": "Stale workspace"})), strict=True))
     original_parse = agent_trust.registry_from_managed_record
     original_decide = agent_trust.decide_inbound
 
@@ -94,14 +94,19 @@ def authority(tmp_path, monkeypatch):
         return original_decide(agent_id, **kwargs)
 
     def create(title, summary, **kwargs):
-        current.world_calls.append(("create", title, summary, kwargs))
-        return _GOAL
+        current.world_calls.append(("prepare", title, summary, kwargs))
+        return SimpleNamespace(goal_id=_GOAL, receipt=kwargs["receipt"], state="prepared", heartbeat_at=None)
+
+    def activate(goal_id, **kwargs):
+        current.world_calls.append(("activate", goal_id, kwargs))
+        return True
 
     def touch(goal_id, **kwargs):
         current.world_calls.append(("heartbeat", goal_id, kwargs))
         return "live"
 
-    world = SimpleNamespace(_create_live_external_goal=create, _heartbeat_live_external_goal=touch)
+    world = SimpleNamespace(_prepare_live_external_goal=create, _activate_live_external_goal=activate,
+                            _heartbeat_live_external_goal=touch)
 
     def world_factory():
         current.events.append("world")
@@ -110,9 +115,9 @@ def authority(tmp_path, monkeypatch):
     def halt_factory():
         pytest.fail("The fake emergency-stop guard should not open a database.")
 
-    def stopped(factory):
+    def stopped(factory, *, force_refresh=False):
         assert factory is halt_factory
-        current.events.append("emergency stop")
+        current.events.append("fresh emergency stop" if force_refresh else "emergency stop")
         return current.stopped
 
     def invoke(operation):
@@ -149,21 +154,25 @@ def _refuses(authority, operation):
 
 
 @pytest.mark.parametrize("operation", ["start", "heartbeat"])
-def test_pg_live_operation_reads_both_records_once_before_opening_world(authority, operation):
+def test_pg_live_operation_uses_a_joint_snapshot_at_each_admission_boundary(authority, operation):
     reply = authority.invoke(operation)
-    assert authority.batch_reads == [authority.paths]
+    reads = 2 if operation == "start" else 1
+    assert authority.batch_reads == [authority.paths] * reads
     assert authority.single_reads == authority.record_writes == []
-    assert authority.events == ["emergency stop", "snapshot", "world"]
-    [(saved, registry)] = authority.parses
-    [(agent, arguments)] = authority.decisions
-    assert saved == authority.rows[0]
-    assert agent == _AGENT and arguments["enforced"] is True and arguments["registry"] is registry
+    expected = ["emergency stop", "snapshot", "world"]
+    assert authority.events == expected + (["fresh emergency stop", "snapshot"] if operation == "start" else [])
+    for (saved, registry), (agent, arguments) in zip(authority.parses, authority.decisions, strict=True):
+        assert saved == authority.rows[0]
+        assert agent == _AGENT and arguments["enforced"] is True and arguments["registry"] is registry
     if operation == "start":
         assert reply == {"goal_id": _GOAL, "heartbeat_seconds": 15.0}
-        assert authority.world_calls == [
-            ("create", _RUN["title"], "", {"agent_id": _AGENT, "domain": _ENROLLMENT["department"]}),
-        ]
-        assert authority.audits == [audit.EventKind.EXTERNAL_RUN_STARTED]
+        (prepared, title, summary, prepare), (activated, goal_id, activate) = authority.world_calls
+        assert (prepared, title, summary) == ("prepare", _RUN["title"], "")
+        assert (activated, goal_id) == ("activate", _GOAL)
+        assert prepare["agent_id"] == activate["agent_id"] == _AGENT
+        assert prepare["domain"] == _ENROLLMENT["department"]
+        assert activate["expected_receipt"] == prepare["receipt"]
+        assert authority.audits == [audit.EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED]
     else:
         assert reply == {"continue": True, "reason": "ok"}
         assert authority.world_calls == [("heartbeat", _GOAL, {"agent_id": _AGENT, "window": 60.0})]
@@ -213,9 +222,9 @@ def test_heartbeat_does_not_reuse_the_authority_that_allowed_start(authority):
     assert authority.invoke("start")["goal_id"] == _GOAL
     authority.rows = (_trusted({**_TRUST, "revoked": True}), _enrolled())
     _refuses(authority, "heartbeat")
-    assert authority.batch_reads == [authority.paths, authority.paths]
+    assert authority.batch_reads == [authority.paths] * 3
     assert authority.single_reads == authority.record_writes == []
-    assert [row[0] for row in authority.world_calls] == ["create"]
+    assert [row[0] for row in authority.world_calls] == ["prepare", "activate"]
 
 
 @pytest.mark.parametrize("operation", ["start", "heartbeat"])
@@ -237,7 +246,7 @@ def test_sqlite_keeps_the_existing_separate_read_path(authority, operation):
         assert result["goal_id"] == _GOAL
     else:
         assert result["continue"] is True
-    assert authority.single_reads == list(authority.paths)
+    assert authority.single_reads == list(authority.paths) * (2 if operation == "start" else 1)
     assert authority.batch_reads == authority.parses == authority.record_writes == []
 
 
@@ -275,7 +284,7 @@ def test_postgres_authority_snapshot_and_live_goal_use_the_current_workspace(rec
                         paths = agent_trust.managed_path(), xa.registry_path()
                         canonical[workspace] = paths
                         record_documents.at(paths[0]).write_text(_trusted(_TRUST))
-                        record_documents.at(paths[1]).write_text(_enrolled({"department": workspace}))
+                        record_documents.at(paths[1]).write_text(_enrolled({**_ENROLLMENT, "department": workspace}))
                 assert canonical[owner] != canonical[neighbor]
 
                 with world._tx() as cursor:
@@ -289,9 +298,9 @@ def test_postgres_authority_snapshot_and_live_goal_use_the_current_workspace(rec
                 actual_single = record_documents.RecordDocument.read_text
                 tracked = {path for pair in canonical.values() for path in pair}
 
-                def gate(factory):
+                def gate(factory, *, force_refresh=False):
                     trace.append(("gate", current_tenant_id_strict()))
-                    return actual_gate(factory)
+                    return actual_gate(factory, force_refresh=force_refresh)
 
                 def batch(*paths):
                     if tracked.intersection(paths):
@@ -322,7 +331,7 @@ def test_postgres_authority_snapshot_and_live_goal_use_the_current_workspace(rec
                 assert world.query("SELECT heartbeat_at FROM goals WHERE id=?", (goal_id,), system=True) == before
                 assert xa.heartbeat(_AGENT, goal_id, **factories)["continue"] is True
                 assert trace == [
-                    event for workspace in (owner, neighbor, owner)
+                    event for workspace in (owner, owner, neighbor, owner)
                     for event in (("gate", workspace), ("snapshot", workspace, canonical[workspace]))
                 ]
         finally:

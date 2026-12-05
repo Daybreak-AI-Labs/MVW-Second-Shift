@@ -44,7 +44,18 @@ from .file_lock import (
     ensure_private_file,
     prepare_private_directory,
 )
-from .goal_mutations import LIVE_FINISH_RECEIPT_KIND
+from .goal_mutations import (
+    LIVE_FINISH_RECEIPT_KIND,
+    LIVE_START_INDEX,
+    LIVE_START_PENDING_ORIGIN,
+    LIVE_START_RECEIPT_KIND,
+    LIVE_START_RECEIPT_SELECT,
+    LiveStartConflict,
+    LiveStartSnapshot,
+    decode_live_start_snapshot,
+    seal_live_start_receipt,
+    validate_live_start_address,
+)
 from .goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
 from .live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 from .metadata_history import SQLITE_INDEXES as _HISTORY_INDEXES
@@ -67,7 +78,7 @@ log = logging.getLogger(__name__)
 # intentional override from the untouched compatibility constant.
 _INITIAL_DEFAULT_DB = data_dir("world.db")
 DEFAULT_DB = _INITIAL_DEFAULT_DB
-SCHEMA_VERSION = 59
+SCHEMA_VERSION = 60
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 WAL_SWITCH_BUSY_TIMEOUT_MS = 50
 WAL_SWITCH_RETRY_SECONDS = 5.0
@@ -79,6 +90,10 @@ _UNFINISHED_EXTERNAL_RUN = (
     "g.status='active' AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r "
     "WHERE r.goal_id=g.id AND r.kind=?) AND NOT EXISTS (SELECT 1 FROM goal_events e "
     "WHERE e.goal_id=g.id AND e.kind=?)"
+)
+_LIVE_START_OWNED = LIVE_START_RECEIPT_SELECT + " AND r.operation_id=? AND r.actor=? AND g.owner=?"
+_NOT_STAGED_LIVE_START = (
+    " AND NOT EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=goals.id AND o.kind=?)"
 )
 
 
@@ -462,6 +477,8 @@ def _bootstrap_schema(conn: sqlite3.Connection) -> str:
 
 
 MIGRATIONS: dict[int, list[str]] = {
+    # v60: an exact outside run start address can reserve only one goal.
+    60: [LIVE_START_INDEX],
     # v59: commit the optional reason with the vote that rejected an approval.
     59: ["ALTER TABLE approval_audit_outbox ADD COLUMN rejection_reason TEXT"],
     # v58: deliver the acknowledgement with its accepted reviewed vote.
@@ -1901,6 +1918,103 @@ class WorldModel:
             )
             return goal_id
 
+    def _live_start_scope(self, operation_id: str, request_hash: str) -> None:
+        from .paths import current_tenant_id_strict
+
+        validate_live_start_address(operation_id, request_hash)
+        if self._event_admission_tenant != current_tenant_id_strict():
+            raise LiveStartConflict
+
+    def _prepare_live_external_goal(
+        self, title: str, description: str, *, agent_id: str, domain: str,
+        operation_id: str, request_hash: str, receipt: str,
+    ) -> LiveStartSnapshot:
+        """Reserve the exact start without making the goal executable."""
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(_LIVE_START_OWNED, (operation_id, owner, owner)).fetchone()
+            if prior is not None:
+                return decode_live_start_snapshot(prior, **address)
+            if conn.execute(
+                "SELECT 1 FROM goal_mutation_receipts WHERE kind='external_live_start' AND operation_id=?",
+                (operation_id,),
+            ).fetchone():
+                raise LiveStartConflict
+            now = time.time()
+            goal = conn.execute(
+                "INSERT INTO goals(title,description,status,created_at,updated_at,owner,domain,connection_selection) "
+                "VALUES(?,?,'blocked',?,?,?,?,?)",
+                (_enc_field(title, "goals.title"), _enc_field(description, "goals.description"), now, now,
+                 owner, domain, _enc_field("", "goals.connection_selection")),
+            )
+            if goal.rowcount != 1:
+                raise RuntimeError("The live start could not be reserved.")
+            goal_id = int(goal.lastrowid)
+            saved = seal_live_start_receipt(receipt, goal_id=goal_id, bind_tenant=False, **address)
+            origin = conn.execute(
+                "INSERT INTO goal_origins(goal_id,kind,ref,created_at) VALUES(?,?,?,?)",
+                (goal_id, LIVE_START_PENDING_ORIGIN, agent_id, now),
+            )
+            stamped = conn.execute(
+                "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+                "VALUES(?,?,?,?,?,?,?)", (goal_id, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, saved, now),
+            )
+            if origin.rowcount != 1 or stamped.rowcount != 1:
+                raise RuntimeError("The live start could not be reserved.")
+            return LiveStartSnapshot(goal_id, receipt, "prepared", None)
+
+    def _get_live_start_receipt(self, *, agent_id: str, operation_id: str, request_hash: str) -> LiveStartSnapshot | None:
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        row = self._read_one(_LIVE_START_OWNED, (operation_id, owner, owner))
+        return decode_live_start_snapshot(row, agent_id=agent_id, operation_id=operation_id,
+                                          request_hash=request_hash) if row is not None else None
+
+    def _activate_live_external_goal(
+        self, goal_id: int, *, agent_id: str, operation_id: str, request_hash: str,
+        expected_receipt: str, response: str,
+    ) -> bool:
+        """Promote the exact prepared start after its audit is confirmed."""
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(_LIVE_START_OWNED + " AND g.id=?", (operation_id, owner, owner, goal_id)).fetchone()
+            if row is None:
+                return False
+            prior = decode_live_start_snapshot(row, **address)
+            if prior.state != "prepared" or prior.receipt != expected_receipt:
+                return False
+            saved = seal_live_start_receipt(response, goal_id=goal_id, bind_tenant=False, **address)
+            now = time.time()
+            revision = max(row[2] + 0.000001, now)
+            goal = conn.execute(
+                "UPDATE goals SET status='active',heartbeat_at=?,updated_at=? "
+                "WHERE id=? AND owner=? AND status='blocked' AND heartbeat_at IS NULL AND updated_at=?",
+                (now, revision, goal_id, owner, row[2]),
+            )
+            origin = conn.execute(
+                "UPDATE goal_origins SET kind=? WHERE goal_id=? AND kind=? AND ref=?",
+                (LIVE_RUN_ORIGIN_KIND, goal_id, LIVE_START_PENDING_ORIGIN, agent_id),
+            )
+            stamped = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=?,created_at=? "
+                "WHERE goal_id=? AND kind=? AND operation_id=? AND actor=? AND request_hash=? "
+                "AND receipt=? AND created_at=?",
+                (saved, revision, goal_id, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, row[7], row[8]),
+            )
+            if goal.rowcount != 1 or origin.rowcount != 1 or stamped.rowcount != 1:
+                raise RuntimeError("The live start could not be activated.")
+            conn.execute("DELETE FROM signoffs WHERE goal_id=?", (goal_id,))
+            self._goal_changed(goal_id)
+            return True
+
     @staticmethod
     def _locked_live_external_goal(conn: sqlite3.Connection, goal_id: int, agent_id: str,
                                    *, with_title: bool = False):
@@ -2128,6 +2242,10 @@ class WorldModel:
                         )
                         conn.execute("DELETE FROM signoffs WHERE goal_id=?", (int(goal_id),))
             if not legacy_refused:
+                start_guard = _NOT_STAGED_LIVE_START if status in {"pending", "active", "running"} else ""
+                params = (status, now, status, now, _enc_field(result, "goals.result"), goal_id, status)
+                if start_guard:
+                    params += (LIVE_START_PENDING_ORIGIN,)
                 cur = conn.execute(
                 "UPDATE goals SET completed_at = CASE WHEN ? <> 'done' THEN NULL "
                 "WHEN status = 'done' THEN completed_at "
@@ -2135,8 +2253,8 @@ class WorldModel:
                 "status = ?, updated_at = MAX(updated_at + 0.000001, ?), "
                 "result = COALESCE(?, result) WHERE id = ? "
                 # A finished task stays finished: a late cancel changes nothing.
-                "AND NOT (status = 'done' AND ? = 'cancelled')",
-                (status, now, status, now, _enc_field(result, "goals.result"), goal_id, status),
+                "AND NOT (status = 'done' AND ? = 'cancelled')" + start_guard,
+                params,
                 )
                 self._goal_changed(goal_id)
             # A sign-off is authority over one immutable terminal payload, not
@@ -2171,6 +2289,8 @@ class WorldModel:
         if expected_owner is not None:
             sql += " AND owner = ?"
             params += (str(expected_owner),)
+        sql += _NOT_STAGED_LIVE_START
+        params += (LIVE_START_PENDING_ORIGIN,)
         with execution_binding_lock(self, goal_id) as binding_locked, self._writing() as conn:
             owner_clause = " AND g.owner=?" if expected_owner is not None else ""
             legacy = conn.execute(

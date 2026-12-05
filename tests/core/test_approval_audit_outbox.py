@@ -263,7 +263,7 @@ def test_sqlite_review_migrations_preserve_existing_outbox(tmp_path, monkeypatch
 
     with world_model.WorldModel(path) as upgraded:
         event = upgraded.get_approval_audit_event(event_id)
-        assert upgraded.schema_version == 59
+        assert upgraded.schema_version == world_model.SCHEMA_VERSION
         assert event.matches(approval_id, "denied", "reviewer")
         assert event.review_revision is None
         assert event.acknowledgement is None
@@ -286,7 +286,7 @@ def test_postgres_review_migrations_preserve_existing_outbox(postgres_test_dsn, 
             cur.execute("DELETE FROM schema_migrations WHERE version > %s", (prior_version,))
 
     with postgres.PostgresWorldModel(postgres_test_dsn) as upgraded:
-        assert upgraded.schema_version == 59
+        assert upgraded.schema_version == postgres._PG_SCHEMA_VERSION
         assert upgraded.get_approval_audit_event(original.event_id) == original
 
 

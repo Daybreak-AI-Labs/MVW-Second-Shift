@@ -176,6 +176,9 @@ class EventKind:
     # A LIVE external run opened (goal_id carries the row; the matching
     # close is EXTERNAL_RUN_INGESTED with live=True).
     EXTERNAL_RUN_STARTED = "external_run_started"
+    # Durable evidence for a prepared live start, before the saved run becomes
+    # active. This does not assert that activation happened.
+    EXTERNAL_RUN_START_ADMISSION_RECORDED = "external_run_start_admission_recorded"
     # The enforcement tier above screening: Second Shift PERFORMED an outbound
     # action on an external agent's behalf through a governed connector.
     # Payload: external_agent, connector, op, outcome (executed|failed),

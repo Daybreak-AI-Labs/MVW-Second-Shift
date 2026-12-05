@@ -121,6 +121,19 @@ Foundry setup still needs verification in a real project.
 
 #### Live runs and check-ins
 
+Wait for HTTP 201 before treating a run as active. Second Shift confirms the
+start in its Audit trail before returning a run ID. If the reply is lost or
+the server returns HTTP 503, the run may still be waiting for confirmation.
+Do not treat that response as permission to begin work.
+
+To recover safely, generate a unique non-secret `idempotency_key` for each
+new live run and keep it with the original request. Use 1 to 128 letters,
+numbers, dots, underscores, hyphens or tildes. On an uncertain reply, retry
+the same request with that same key. An exact retry can return the original
+run if it is still active. HTTP 409 means the request no longer matches an
+available live run. Do not send a new key for the same work. Requests without
+a key still work, but a lost reply for one cannot be recovered this way.
+
 When an agent opens a live run, keep sending heartbeats at the interval in
 the reply, even while waiting for a decision or doing a long step. If a
 heartbeat says to stop, cancel running work where possible. The agent's

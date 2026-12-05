@@ -145,6 +145,20 @@ class ExternalLiveFinishPending(ExternalAgentsError):
         super().__init__("The run finish could not be confirmed. Review it in the Operating Record.")
 
 
+class ExternalLiveStartPending(ExternalAgentsError):
+    """The prepared run's admission or activation has not been confirmed."""
+
+    def __init__(self) -> None:
+        super().__init__("The run start could not be confirmed. If you supplied a retry key, use the same key and request.")
+
+
+class ExternalLiveStartConflict(ExternalAgentsError):
+    """The exact keyed start does not describe available live work."""
+
+    def __init__(self) -> None:
+        super().__init__("This retry does not match an available live run. Use a new retry key only for new work.")
+
+
 class DiscoveryEnrollmentConflict(ExternalAgentsError):
     """The cached discovery or its proposed enrollment changed before save."""
 
@@ -1742,17 +1756,12 @@ def _live_run_authority(agent_id: str) -> tuple[TrustDecision, dict[str, Any] | 
     return decision, meta
 
 
-def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_factory=None,
-              halt_world_factory=None) -> dict:
-    """Open a LIVE external run on the Operating Record.
-
-    The goal lands ``active`` under ``agent:<id>`` so Oversight sees the work
-    while it is happening, and the kill switch can bite mid-flight: the agent
-    must check in within the idle window (default 60s) or the run is blocked.
-    Schema: ``{title, summary?, department?}``."""
+def _require_live_start_authority(agent_id: str, halt_world_factory, *, refresh: bool = False) -> dict:
     if not enabled():
         raise ExternalAgentsError("external agents plane is disabled")
-    if _emergency_stop_on(halt_world_factory):
+    halted = (_emergency_stop_on(halt_world_factory, force_refresh=True) if refresh
+              else _emergency_stop_on(halt_world_factory))
+    if halted:
         raise ExternalAgentsError("denied: the emergency stop is on; nothing is allowed until an administrator lifts it")
     from .agent_trust import record_denied
 
@@ -1766,37 +1775,53 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
             f"agent {agent_id!r} has a trust entry but no enrollment")
     if meta.get("contained"):
         raise ExternalAgentsError("denied: agent is contained pending review")
+    return meta
+
+
+def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_factory=None,
+              halt_world_factory=None) -> dict:
+    """Open an audited live run, or recover the exact still-active keyed start."""
+    from .config import single_read
+    from .live_run_expiry import live_run_window_seconds
+    from .live_start_delivery import admit_live_start
+    from .world_model import open_world
+
+    meta = _require_live_start_authority(agent_id, halt_world_factory)
+    enrollment = _live_finish_enrollment_binding(meta)
     title = _clean_text(run.get("title"), shield=shield)
     summary = _clean_text(run.get("summary"), shield=shield)
     if title is None or summary is None or not (title or "").strip():
         raise ExternalAgentsError("run title rejected by the ingest screen")
-    from .live_run_expiry import live_run_window_seconds
-    from .world_model import open_world
+    if live_run_window_seconds() is None:
+        raise ExternalLiveStartPending
 
-    window = live_run_window_seconds()
-    if window is None:
-        raise ExternalAgentsDependencyError("The live run check-in setting could not be read.")
-    w = (world_factory or open_world)()
-    # This is a new record for the outside agent, not a claim on a pending
-    # goal or event binding. Publish it as live at commit.
-    gid = w._create_live_external_goal(
-        title, summary or "", agent_id=agent_id,
-        domain=str(run.get("department") or meta.get("department") or ""))
-    from .audit import EventKind, audit_event
-    audit_event(EventKind.EXTERNAL_RUN_STARTED, agent="external_agents",
-                goal_id=gid, external_agent=agent_id)
+    def refresh() -> float:
+        with single_read(fresh=True):
+            current = _require_live_start_authority(agent_id, halt_world_factory, refresh=True)
+            if _live_finish_enrollment_binding(current) != enrollment:
+                raise ExternalLiveStartConflict
+            window = live_run_window_seconds()
+            if window is None:
+                raise ExternalLiveStartPending
+            return window
+
+    try:
+        world = (world_factory or open_world)()
+    # failure-policy: fail_closed -- cannot open the record to prepare admission.
+    except Exception as exc:
+        raise ExternalLiveStartPending from exc
+    response, activated = admit_live_start(
+        world, agent_id=agent_id, enrollment=enrollment, run=run, title=title, summary=summary or "",
+        domain=str(run.get("department") or meta.get("department") or ""), refresh_authority=refresh,
+    )
     declared = run.get("declared")
-    if declared:  # the agent's own word about its build, noted before its first action
+    if activated and declared:  # a retry must not overwrite newer declarations with an old one
         try:
             from . import agent_drift
             agent_drift.observe_declared(agent_id, declared)
         except Exception:
             log.debug("external_agents: drift observation failed", exc_info=True)
-    # A short idle window still has margin for a beat. Zero only disables
-    # expiry, not the need to check whether the agent can continue.
-    heartbeat_seconds = 1.0 if window == 0 else min(15.0, max(window / 4.0, min(1.0, window / 2.0)))
-    return {"goal_id": gid,
-            "heartbeat_seconds": heartbeat_seconds}
+    return response
 
 
 def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_factory=None) -> dict:
@@ -2334,16 +2359,18 @@ def _organisation_approval_floor() -> str:
         return "high"
 
 
-def _emergency_stop_on(world_factory=None) -> bool:
+def _emergency_stop_on(world_factory=None, *, force_refresh: bool = False) -> bool:
     """Whether the emergency stop is on. A stop that cannot be read counts as
     on: an outside agent is refused, never waved through."""
     from . import killswitch
 
     try:
-        if world_factory is None:
-            killswitch.check(fail_closed=True)
-        else:
-            killswitch.check(fail_closed=True, world_factory=world_factory)
+        kwargs: dict[str, Any] = {"fail_closed": True}
+        if world_factory is not None:
+            kwargs["world_factory"] = world_factory
+        if force_refresh:
+            kwargs["force_refresh"] = True
+        killswitch.check(**kwargs)
     except killswitch.Halted:
         return True
     except Exception:
