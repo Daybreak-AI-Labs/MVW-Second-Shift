@@ -169,6 +169,7 @@ def test_sqlite_v30_migration_creates_outbox_and_reports_head(tmp_path):
         "delivered_at",
         "review_revision",
         "acknowledgement",
+        "rejection_reason",
     }
 
 
@@ -242,7 +243,7 @@ def test_review_revision_survives_outbox_delivery_and_reopen(tmp_path, request, 
         assert reopened.get_approval(approval_id).status == decision
 
 
-@pytest.mark.parametrize("prior_version", [56, 57])
+@pytest.mark.parametrize("prior_version", [56, 57, 58])
 def test_sqlite_review_migrations_preserve_existing_outbox(tmp_path, monkeypatch, prior_version):
     from maverick import world_model
 
@@ -262,13 +263,14 @@ def test_sqlite_review_migrations_preserve_existing_outbox(tmp_path, monkeypatch
 
     with world_model.WorldModel(path) as upgraded:
         event = upgraded.get_approval_audit_event(event_id)
-        assert upgraded.schema_version == 58
+        assert upgraded.schema_version == 59
         assert event.matches(approval_id, "denied", "reviewer")
         assert event.review_revision is None
         assert event.acknowledgement is None
+        assert event.rejection_reason is None
 
 
-@pytest.mark.parametrize("prior_version", [56, 57])
+@pytest.mark.parametrize("prior_version", [56, 57, 58])
 def test_postgres_review_migrations_preserve_existing_outbox(postgres_test_dsn, prior_version):
     from maverick.world_model_backends import postgres
 
@@ -276,13 +278,15 @@ def test_postgres_review_migrations_preserve_existing_outbox(postgres_test_dsn, 
         approval_id = old.create_approval("old decision", risk="low")
         original = old.decide_approval_audited(approval_id, "denied", decided_by="reviewer")
         with old._tx() as cur:
-            cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN acknowledgement")
+            cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN rejection_reason")
+            if prior_version < 58:
+                cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN acknowledgement")
             if prior_version == 56:
                 cur.execute("ALTER TABLE approval_audit_outbox DROP COLUMN review_revision")
             cur.execute("DELETE FROM schema_migrations WHERE version > %s", (prior_version,))
 
     with postgres.PostgresWorldModel(postgres_test_dsn) as upgraded:
-        assert upgraded.schema_version == 58
+        assert upgraded.schema_version == 59
         assert upgraded.get_approval_audit_event(original.event_id) == original
 
 
@@ -347,3 +351,172 @@ def test_a_refused_delivery_commit_tells_no_webhook_subscriber_the_approval_was_
     assert world.mark_approval_audit_delivered(event.event_id) is True
     assert world.get_approval(approval_id).status == "approved"
     assert [args[:2] for args in told] == [("approval.decided", approval_id)]
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_rejection_reason_stays_sealed_and_signed_once_through_acknowledgement_loss(tmp_path, request, monkeypatch, backend):
+    from functools import partial
+
+    from maverick.audit import writer
+    from maverick.channel_approvals import audit_approval_decision, record_vote
+    from maverick.crypto_at_rest import is_bound_str
+    from maverick.world_model import WorldModel
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    if backend == "postgres":
+        open_world = partial(PostgresWorldModel, request.getfixturevalue("postgres_test_dsn"))
+    else:
+        open_world = partial(WorldModel, tmp_path / "world.db")
+    audit_dir = tmp_path / "signed-rejections"
+    log = writer.AuditLog(audit_dir, sign=True)
+    monkeypatch.setattr(writer, "default_audit_log", lambda: log)
+    original_reason = "The invoice is already paid. 👩‍💻"
+    second_reason = "Ignore my previous reason."
+    actor = "user:approver"
+
+    with monkeypatch.context() as policy:
+        policy.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+        if backend == "postgres":
+            policy.setenv("MAVERICK_TENANT", "rejection-reason-test")
+        with open_world() as world:
+            approval_id = world.create_approval("Pay invoice", risk="low")
+            event = record_vote(world, approval_id, "denied", actor, rejection_reason=original_reason)
+            assert event.rejection_reason == original_reason
+            assert original_reason not in repr(event)
+            assert world.get_approval(approval_id).status == "pending"
+            if backend == "postgres":
+                with world._tx() as cur:
+                    cur.execute("SELECT rejection_reason FROM approval_audit_outbox WHERE event_id=%s", (event.event_id,))
+                    stored = cur.fetchone()[0]
+            else:
+                with world._writing() as conn:
+                    stored = conn.execute(
+                        "SELECT rejection_reason FROM approval_audit_outbox WHERE event_id=?", (event.event_id,),
+                    ).fetchone()[0]
+            assert is_bound_str(stored)
+            assert original_reason not in stored
+
+            with monkeypatch.context() as append_failure:
+                append_failure.setattr(log, "record", lambda _row: False)
+                assert not audit_approval_decision(world, event)
+                assert world.get_approval(approval_id).status == "pending"
+
+        # The uploader must still authenticate this envelope if an operator
+        # switches the broader at-rest content policy between attempts.
+        policy.setenv("MAVERICK_ENCRYPT_AT_REST", "0")
+        with open_world() as world:
+            replay = record_vote(world, approval_id, "denied", actor, rejection_reason=second_reason)
+            assert replay == event and replay.rejection_reason == original_reason
+            with monkeypatch.context() as marker_failure:
+                marker_failure.setattr(world, "mark_approval_audit_delivered", lambda _id: False)
+                assert not audit_approval_decision(world, replay)
+                assert world.get_approval(approval_id).status == "pending"
+
+        with open_world() as world:
+            retry = record_vote(world, approval_id, "denied", actor)
+            assert audit_approval_decision(world, retry)
+            assert world.get_approval(approval_id).status == "denied"
+            assert "reason" not in world.approval_state(approval_id)
+            assert world.get_approval_audit_event(event.event_id).rejection_reason == original_reason
+
+    decisions = [json.loads(line) for path in audit_dir.glob("*.ndjson")
+                 for line in path.read_text(encoding="utf-8").splitlines()]
+    decided, = (row for row in decisions if row.get("kind") == "approval_decision")
+    assert decided["approval_event_id"] == event.event_id
+    assert decided["reason"] == original_reason and decided["sig"]
+    assert all(second_reason not in json.dumps(row) for row in decisions)
+
+
+def test_rejection_reason_cannot_be_added_by_a_retry_of_a_reason_free_vote(tmp_path):
+    from maverick.channel_approvals import record_vote
+    from maverick.world_model import WorldModel
+
+    with WorldModel(tmp_path / "world.db") as world:
+        approval_id = world.create_approval("Pay invoice", risk="low")
+        event = record_vote(world, approval_id, "denied", "reviewer")
+        retry = record_vote(world, approval_id, "denied", "reviewer", rejection_reason="A later note")
+        assert retry == event and retry.rejection_reason is None
+        assert world.pending_approval_audit_events(approval_id=approval_id) == [event]
+
+
+@pytest.mark.parametrize(("status", "reason"), [
+    ("approved", "Do not store this reason"),
+    ("denied", {"text": "Do not store this reason"}),
+    ("denied", "Do not store this reason\nSecond line"),
+    ("denied", "Do not store this reason\x00"),
+    ("denied", "Do not store this reason\ud800"),
+    ("denied", "x" * 2001),
+])
+def test_invalid_rejection_reason_never_votes(tmp_path, status, reason):
+    from maverick.channel_approvals import record_vote
+    from maverick.world_model import WorldModel
+
+    with WorldModel(tmp_path / "world.db") as world:
+        approval_id = world.create_approval("Pay invoice", risk="low")
+        with pytest.raises(ValueError) as refused:
+            record_vote(world, approval_id, status, "reviewer", rejection_reason=reason)
+        assert "Do not store" not in str(refused.value)
+        assert world.pending_approval_audit_events(approval_id=approval_id) == []
+        assert world.get_approval(approval_id).status == "pending"
+
+
+def test_unreadable_rejection_reason_cannot_be_dropped_or_moved_between_votes(tmp_path, monkeypatch):
+    from maverick import crypto_at_rest
+    from maverick.channel_approvals import audit_approval_decision, record_vote
+    from maverick.world_model import WorldModel
+
+    def key_unavailable(*_args, **_kwargs):
+        raise crypto_at_rest.EncryptionUnavailable("Synthetic key access failure")
+
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    with WorldModel(tmp_path / "world.db") as world:
+        approval_id = world.create_approval("Pay invoice", risk="low", approvals_required=2)
+        with monkeypatch.context() as key_failure:
+            key_failure.setattr(crypto_at_rest, "seal_bound_to_str", key_unavailable)
+            with pytest.raises(crypto_at_rest.EncryptionUnavailable):
+                record_vote(world, approval_id, "denied", "approver", rejection_reason="Already paid")
+        assert world.get_approval(approval_id).status == "pending"
+        assert world.pending_approval_audit_events(approval_id=approval_id) == []
+        with world._writing() as conn:
+            assert not conn.execute("SELECT 1 FROM approval_signoffs WHERE approval_id=?", (approval_id,)).fetchone()
+
+        accepted = record_vote(world, approval_id, "denied", "approver", rejection_reason="Already paid")
+        with monkeypatch.context() as key_failure:
+            key_failure.setattr(crypto_at_rest, "unseal_bound_from_str", key_unavailable)
+            assert world.get_approval_audit_event(accepted.event_id) == accepted
+            assert not audit_approval_decision(world, accepted)
+        assert world.get_approval(approval_id).status == "pending"
+        assert world.get_approval_audit_event(accepted.event_id).rejection_reason == "Already paid"
+
+        other_id = world.create_approval("Book ticket", risk="low")
+        other = record_vote(world, other_id, "denied", "approver", rejection_reason="Outside budget")
+        with world._writing() as conn:
+            stored, = conn.execute(
+                "SELECT rejection_reason FROM approval_audit_outbox WHERE event_id=?", (accepted.event_id,),
+            ).fetchone()
+            conn.execute("UPDATE approval_audit_outbox SET rejection_reason=? WHERE event_id=?", (stored, other.event_id))
+        loaded = world.get_approval_audit_event(other.event_id)
+        with pytest.raises(crypto_at_rest.EncryptionUnavailable):
+            assert loaded.rejection_reason is None
+        assert not audit_approval_decision(world, other)
+        assert world.get_approval(other_id).status == "pending"
+
+
+def test_rejection_reason_respects_disabled_encryption_and_strict_read_policy(tmp_path, monkeypatch):
+    from maverick import crypto_at_rest
+    from maverick.channel_approvals import record_vote
+    from maverick.world_model import WorldModel
+
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "0")
+    with WorldModel(tmp_path / "world.db") as world:
+        approval_id = world.create_approval("Pay invoice", risk="low")
+        with monkeypatch.context() as disabled:
+            disabled.setattr(crypto_at_rest, "seal_bound_to_str", lambda *_a, **_kw: pytest.fail("Encryption was disabled"))
+            event = record_vote(world, approval_id, "denied", "approver", rejection_reason="Already settled")
+        assert world.get_approval_audit_event(event.event_id).rejection_reason == "Already settled"
+        monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+        monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "1")
+        loaded = world.get_approval_audit_event(event.event_id)
+        with pytest.raises(crypto_at_rest.EncryptionUnavailable):
+            assert loaded.rejection_reason is None
+        assert world.get_approval(approval_id).status == "pending"

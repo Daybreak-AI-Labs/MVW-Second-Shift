@@ -54,6 +54,11 @@
           <td>{{ e.ts | datetime }}</td>
           <td><span class="badge">{{ e.group_label }}</span></td>
           <td>{{ e.what }}
+            {% if e.kind == 'approval_decision' and e.row.status == 'denied' and e.row.reason %}
+            <details><summary class="muted" style="font-size: var(--text-sm);">Rejection reason</summary>
+              <p dir="auto" style="overflow-wrap: anywhere; margin: var(--space-2) 0 0;">{{ e.row.reason }}</p>
+            </details>
+            {% endif %}
             <details><summary class="muted" style="font-size: var(--text-sm);">Raw fields</summary><pre style="white-space: pre-wrap; word-break: break-all; margin: var(--space-2) 0 0;">{{ e.raw }}</pre></details>
           </td>
           <td>{{ e.who }}</td>

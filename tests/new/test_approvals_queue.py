@@ -1,6 +1,7 @@
 """The approvals queue: a person approves or rejects what an agent has parked."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -448,6 +449,92 @@ def test_a_rejected_action_does_not_go_ahead(client, agent):
     assert rejected.status_code == 204, rejected.text
     assert rejected.headers["X-Second-Shift-Approval-State"] == "denied"
     assert _poll(agent, parked)["status"] == "denied"
+
+
+@pytest.mark.parametrize("reason", [42, ["not text"], "x" * 2001, "bad\x00text", "bad\ud800text"])
+def test_rejection_reason_rejects_unusable_input_without_recording_a_vote(client, agent, world, reason):
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    rejected = client.post(f"/api/v1/approvals/{approval_id}/deny",
+                           content=json.dumps({"reason": reason}), headers={"Content-Type": "application/json"})
+    assert rejected.status_code == 400
+    assert rejected.json() == {"detail": "Enter a rejection reason of up to 2,000 characters."}
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
+
+
+def test_native_rejection_keeps_first_redacted_reason_through_pending_audit(client, agent, world, monkeypatch):
+    from maverick import audit
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    secret = "sk-ant-" + "a" * 40  # pragma: allowlist secret
+    attempts = []
+
+    def record(kind, **payload):
+        if payload.get("approval_id") == approval_id:
+            attempts.append((kind, payload))
+            return len(attempts) > 1
+        return True
+
+    monkeypatch.setattr(audit, "record", record)
+    url = f"/api/v1/approvals/{approval_id}/deny"
+    first = client.post(url, json={"reason": f"  Révision\nreportée <b>à revoir</b> 👩‍💻. {secret}  "})
+    assert first.status_code == 202
+    decision_id = first.headers["X-Second-Shift-Decision-Id"]
+    original = world.get_approval_audit_event(decision_id).rejection_reason
+    assert original.startswith("Révision reportée <b>à revoir</b> 👩‍💻. [REDACTED:") and secret not in original
+    assert original not in first.text
+    assert _poll(agent, parked)["status"] == "pending"
+
+    retry = client.post(url, json={"reason": "Text entered during retry"})
+    assert retry.status_code == 204
+    assert retry.headers["X-Second-Shift-Decision-Id"] == decision_id
+    assert world.get_approval_audit_event(decision_id).rejection_reason == original
+    assert [kind for kind, _payload in attempts] == [audit.EventKind.APPROVAL_DECISION] * 2
+    assert [payload["reason"] for _kind, payload in attempts] == [original, original]
+    state = _poll(agent, parked)
+    assert state["status"] == "denied" and original not in str(state)
+
+
+def test_rejection_reason_failure_reports_no_vote_or_private_text(client, agent, world, monkeypatch, caplog):
+    from maverick.safety import secret_detector
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    private_text = "private rejection reason"
+
+    def unavailable(text):
+        raise RuntimeError(text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(secret_detector, "redact", unavailable)
+        rejected = client.post(f"/api/v1/approvals/{approval_id}/deny", json={"reason": private_text})
+    assert rejected.status_code == 503
+    assert private_text not in rejected.text + caplog.text
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
+
+
+def test_rejection_reason_key_failure_reports_no_vote_or_private_text(client, agent, world, monkeypatch, caplog):
+    from maverick.crypto_at_rest import EncryptionUnavailable
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    private_text = "private rejection reason"
+
+    def unavailable(*_args, **options):
+        assert options["rejection_reason"] == private_text
+        raise EncryptionUnavailable("private key diagnostic")
+
+    monkeypatch.setattr(type(world), "decide_approval_audited", unavailable)
+    rejected = client.post(f"/api/v1/approvals/{approval_id}/deny", json={"reason": private_text})
+    assert rejected.status_code == 503
+    assert rejected.json() == {"detail": "The decision could not be saved. Try again."}
+    assert "private" not in rejected.text
+    assert "private key diagnostic" not in caplog.text
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
 
 
 def test_a_high_risk_approval_needs_the_person_to_acknowledge_it(client, agent):

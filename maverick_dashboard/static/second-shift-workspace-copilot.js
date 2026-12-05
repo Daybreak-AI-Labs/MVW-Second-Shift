@@ -323,7 +323,7 @@
     }
   }
 
-  async function reviewApproval(reviewed) {
+  async function reviewDecision(reviewed, approving) {
     // The shared prompt fallback only shows fields, so it cannot present
     // the full review the person is about to confirm.
     if (!approvalForm || typeof approvalForm.showModal !== "function" ||
@@ -331,7 +331,7 @@
       throw new Error("Review dialog unavailable");
     }
     if (approvalForm.open) return null;
-    var review = reviewed.approval;
+    var review = approving ? reviewed.approval : reviewed.rejection;
     var fields = [];
     if (review.acknowledgement_required) {
       fields.push({key: "acknowledged", type: "bool", label: "I read what this action will do"});
@@ -340,8 +340,13 @@
       fields.push({key: "confirmation", type: "text", label: "Type APPROVE",
         required: true, preserveWhitespace: true});
     }
+    if (!approving) {
+      fields.push({key: "reason", type: "textarea", label: "Reason (optional)", maxlength: 2000,
+        autocomplete: "off", help: "The reason is saved in the audit record."});
+    }
     reviewDialog = approvalForm;
-    var result = window.mvForm("Approve request #" + reviewed.id + "?", fields, {okText: "Confirm approval"});
+    var result = window.mvForm((approving ? "Approve" : "Reject") + " request #" + reviewed.id + "?", fields,
+      {okText: approving ? "Confirm approval" : "Confirm rejection", danger: !approving});
     var details = document.createElement("div");
     details.id = "workspace-copilot-approval-review";
     var target = document.createElement("p");
@@ -354,16 +359,22 @@
     summary.dir = "auto";
     summary.textContent = review.summary;
     var consequence = document.createElement("p");
-    consequence.textContent = "This records your approval. The action may proceed once it has all required approvals and passes its other checks.";
-    var progress = document.createElement("p");
-    progress.textContent = tallyText(review.approved_count, review.approvals_required);
-    details.append(target, summary, consequence, progress);
+    consequence.textContent = approving
+      ? "This records your approval. The action may proceed once it has all required approvals and passes its other checks."
+      : "Second Shift will keep this screened action blocked.";
+    details.append(target, summary, consequence);
+    if (approving) {
+      var progress = document.createElement("p");
+      progress.textContent = tallyText(review.approved_count, review.approvals_required);
+      details.append(progress);
+    }
     document.getElementById("mv-form-fields").prepend(details);
     var describedBy = approvalForm.getAttribute("aria-describedby");
     approvalForm.setAttribute("aria-describedby", details.id);
     var submit = document.getElementById("mv-form-ok");
     var acknowledgement = document.getElementById("mvf-acknowledged");
     var typed = document.getElementById("mvf-confirmation");
+    var rejectionReason = document.getElementById("mvf-reason");
     function validate() {
       submit.disabled = (!!acknowledgement && !acknowledgement.checked) ||
         (!!typed && !confirmsApproval(typed.value));
@@ -395,6 +406,7 @@
         typed.removeEventListener("input", validate);
         typed.value = "";
       }
+      if (rejectionReason) rejectionReason.value = "";
       submit.disabled = false;
     }
   }
@@ -443,19 +455,10 @@
     busy = true;
     try {
       var values = null;
-      if (!checking && approving) {
-        values = await reviewApproval(reviewed);
+      if (!checking) {
+        values = await reviewDecision(reviewed, approving);
         reviewDialog = null;
         if (!values || invalidated) return;
-      } else if (!checking) {
-        reviewDialog = confirmation && !confirmation.open ? confirmation : null;
-        var confirmed = await window.mvConfirm(
-          "Reject request #" + reviewed.id + " for " + reviewed.target + "? " +
-          reviewed.rejection.summary + ". Second Shift will keep this screened action blocked.",
-          {okText: "Confirm rejection", danger: true}
-        );
-        reviewDialog = null;
-        if (!confirmed || invalidated) return;
       }
       setBusy(true);
       var body = {
@@ -466,6 +469,7 @@
       if (checking) body.receipt_only = true;
       if (values && review.acknowledgement_required) body.acknowledged = true;
       if (values && review.typed_confirmation_required) body.confirmation = values.confirmation;
+      if (!approving && values && values.reason) body.reason = values.reason;
       submitted = true;
       message(checking ? "Checking the decision…" : approving ? "Recording your approval…" : "Recording the rejection…");
       var answer = await window.mvFetchJSON("/api/v1/workspace-copilot/approval/" + action, {

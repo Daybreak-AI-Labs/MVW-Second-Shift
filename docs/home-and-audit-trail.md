@@ -30,9 +30,9 @@ The audit trail (`/audit`) is open to people who hold the audit permission
 (administrators, governance leads and auditors). It reads the signed audit log
 and changes nothing, except that an export is itself recorded.
 
-- **Entries** are listed newest first in plain words: who, what, which agent
-  and when. "Raw fields" shows the entry exactly as the log holds it. The log
-  holds no content of anyone's work by design, and the page adds none.
+- **Entries** show who acted, what happened, which agent was involved and when.
+  Open **Rejection reason** on a rejected request to read the optional reason
+  saved with the vote. **Raw fields** shows the entry as recorded.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page

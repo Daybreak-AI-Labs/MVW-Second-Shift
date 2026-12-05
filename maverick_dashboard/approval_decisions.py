@@ -32,12 +32,37 @@ from maverick.channel_approvals import (
     separate_approver_refusal,
     validate_acknowledgement,
 )
+from maverick.crypto_at_rest import EncryptionUnavailable
 
 log = logging.getLogger(__name__)
 
 # The routes and their tests reach the shared functions through these names.
 _audit_approval_decision = audit_approval_decision
 _safe_action_label = safe_action_label
+REJECTION_REASON_LIMIT = 2_000
+
+
+def parse_rejection_reason(value: object) -> str | None:
+    """Validate optional browser text and redact it before the vote can store it."""
+    from maverick.safety.secret_detector import redact
+
+    if value is None:
+        return None
+    message = "Enter a rejection reason of up to 2,000 characters."
+    if not isinstance(value, str) or len(value) > REJECTION_REASON_LIMIT or "\x00" in value:
+        raise HTTPException(400, message)
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise HTTPException(400, message) from None
+    if not value.strip():
+        return None
+    try:
+        safe, _ = redact(value)
+    # failure-policy: fail_closed -- a reason that cannot be redacted is not recorded
+    except Exception:
+        raise HTTPException(503, "The rejection reason could not be checked. Try again.") from None
+    return " ".join(safe.split())[:REJECTION_REASON_LIMIT].rstrip() or None
 
 
 class ApprovalDecisionRefused(ChannelApprovalRefused):
@@ -129,7 +154,8 @@ def _require_acknowledgement(world, approval_id: int, payload: dict, who: str, *
 
 
 def _record_vote_or_raise(world, approval_id: int, status: str, who: str, *,
-                          reviewed_card: dict | None = None, effect_guard=None):
+                          reviewed_card: dict | None = None, effect_guard=None,
+                          rejection_reason: str | None = None):
     """Apply one approver's vote, mapping a refusal to the right HTTP error.
 
     Segregation-of-duties refusals are 403, an unknown/already-decided approval
@@ -140,7 +166,11 @@ def _record_vote_or_raise(world, approval_id: int, status: str, who: str, *,
         options = {"effect_guard": effect_guard} if effect_guard is not None else {}
         if reviewed_card is not None:
             options["reviewed_card"] = reviewed_card
+        if rejection_reason is not None:
+            options["rejection_reason"] = rejection_reason
         return record_vote(world, approval_id, status, who, **options)
+    except EncryptionUnavailable:
+        raise HTTPException(503, "The decision could not be saved. Try again.") from None
     except ChannelApprovalRefused as exc:
         if exc.reason in ("outcome_uncertain", "outbox_integrity_error"):
             state = "uncertain" if exc.reason == "outcome_uncertain" else "integrity_error"

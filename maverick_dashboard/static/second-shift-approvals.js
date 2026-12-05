@@ -22,9 +22,9 @@
 
   async function reason(label) {
     var answer = await window.mvForm("Reject “" + label + "”", [
-      { key: "reason", label: "Why? (optional)", type: "text", required: false,
-        help: "The reason is written to the audit record." },
-    ], { okText: "Reject" });
+      { key: "reason", label: "Reason (optional)", type: "textarea", maxlength: 2000, autocomplete: "off",
+        help: "The reason is saved with your decision in the audit record." },
+    ], { okText: "Reject", danger: true });
     if (!answer) return null;
     var text = String(answer.reason || "").trim();
     return text ? { reason: text } : {};

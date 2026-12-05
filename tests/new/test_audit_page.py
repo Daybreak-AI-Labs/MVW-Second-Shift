@@ -194,6 +194,20 @@ def test_the_raw_fields_are_there_on_demand_and_are_what_the_log_holds(person, t
     assert shown == stored  # nothing added, nothing taken away
 
 
+def test_rejection_reason_is_available_as_escaped_text_to_an_auditor(person, installation):
+    _write_day(installation, "2026-01-05", [
+        _row("approval_decision", "2026-01-05", writer="dashboard", approval_id=7,
+             status="denied", reason="Révision <b>reportée</b>", decided_by="user:bob@example.com"),
+    ])
+    audit = person("auditor").get("/audit")
+    assert audit.status_code == 200
+    assert ">Rejection reason</summary>" in audit.text
+    assert "Révision &lt;b&gt;reportée&lt;/b&gt;" in audit.text
+    assert "<b>reportée</b>" not in audit.text
+    forbidden = person("operator").get("/audit")
+    assert forbidden.status_code == 403 and "reportée" not in forbidden.text
+
+
 def test_every_kind_of_event_is_in_a_named_group(person, trail):
     from maverick_dashboard import audit_page
 

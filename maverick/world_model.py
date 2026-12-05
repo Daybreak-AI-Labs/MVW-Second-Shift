@@ -65,7 +65,7 @@ log = logging.getLogger(__name__)
 # intentional override from the untouched compatibility constant.
 _INITIAL_DEFAULT_DB = data_dir("world.db")
 DEFAULT_DB = _INITIAL_DEFAULT_DB
-SCHEMA_VERSION = 58
+SCHEMA_VERSION = 59
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 WAL_SWITCH_BUSY_TIMEOUT_MS = 50
 WAL_SWITCH_RETRY_SECONDS = 5.0
@@ -454,6 +454,8 @@ def _bootstrap_schema(conn: sqlite3.Connection) -> str:
 
 
 MIGRATIONS: dict[int, list[str]] = {
+    # v59: commit the optional reason with the vote that rejected an approval.
+    59: ["ALTER TABLE approval_audit_outbox ADD COLUMN rejection_reason TEXT"],
     # v58: deliver the acknowledgement with its accepted reviewed vote.
     58: ["ALTER TABLE approval_audit_outbox ADD COLUMN acknowledgement TEXT"],
     # v57: committed reviewed votes keep the exact review receipt for retry.
@@ -1201,8 +1203,61 @@ def _approval_state_view(approval, approvers: list[str], audit_pending: int) -> 
     }
 
 
+_APPROVAL_REASON_PLAINTEXT_PREFIX = "plain-v1:"
+
+
+def _check_approval_rejection_reason(status: str, reason: str | None) -> None:
+    if reason is None:
+        return
+    if (status != "denied" or type(reason) is not str or not 0 < len(reason) <= 2000
+            or reason != " ".join(reason.split()) or "\x00" in reason):
+        raise ValueError("Enter a valid rejection reason.")
+    try:
+        reason.encode("utf-8")
+    except UnicodeError:
+        raise ValueError("Enter a valid rejection reason.") from None
+
+
+def _approval_rejection_reason_context(event_id: str) -> str:
+    identity = hashlib.sha256(event_id.encode("utf-8")).hexdigest()
+    return f"approval_audit_outbox.rejection_reason.vote_{identity}"
+
+
+def _store_approval_rejection_reason(reason: str | None, event_id: str, *, bind_tenant: bool = False) -> str | None:
+    if reason is None:
+        return None
+    from .crypto_at_rest import at_rest_enabled, seal_bound_to_str
+
+    if not at_rest_enabled():
+        return _APPROVAL_REASON_PLAINTEXT_PREFIX + reason
+    return seal_bound_to_str(reason, _approval_rejection_reason_context(event_id), bind_tenant=bind_tenant)
+
+
+def _read_approval_rejection_reason(stored: str | None, event_id: str) -> str | None:
+    if stored is None:
+        return None
+    from .crypto_at_rest import EncryptionUnavailable, at_rest_enabled, unseal_bound_from_str
+
+    if not isinstance(stored, str):
+        raise EncryptionUnavailable("The saved rejection reason could not be read.")
+    if stored.startswith(_APPROVAL_REASON_PLAINTEXT_PREFIX):
+        if at_rest_enabled() and _strict_reads():
+            raise EncryptionUnavailable("The saved rejection reason is not sealed.")
+        reason = stored.removeprefix(_APPROVAL_REASON_PLAINTEXT_PREFIX)
+    else:
+        # The write policy may have changed since accepting this exact vote.
+        reason = unseal_bound_from_str(stored, _approval_rejection_reason_context(event_id))
+    try:
+        _check_approval_rejection_reason("denied", reason)
+    except ValueError as exc:
+        raise EncryptionUnavailable("The saved rejection reason could not be read.") from exc
+    return reason
+
+
 def _approval_audit_event_from_row(row) -> ApprovalAuditEvent:
-    return ApprovalAuditEvent(**_row_for(ApprovalAuditEvent, dict(row)))
+    values = dict(row)
+    values["_stored_rejection_reason"] = values.pop("rejection_reason", None)
+    return ApprovalAuditEvent(**_row_for(ApprovalAuditEvent, values))
 
 
 def default_db_path() -> Path:
@@ -2310,7 +2365,7 @@ class WorldModel:
     ) -> ApprovalAuditEvent | None:
         row = self._read_one(
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             "WHERE event_id = ?",
             (str(event_id),),
         )
@@ -2325,7 +2380,7 @@ class WorldModel:
         """Undelivered approval audit events, oldest first."""
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             "WHERE delivered_at IS NULL"
         )
         params: tuple[Any, ...] = ()
@@ -2362,6 +2417,7 @@ class WorldModel:
         decided_by: str,
         reviewed_card: dict | None = None,
         effect_guard=None,
+        rejection_reason: str | None = None,
     ) -> ApprovalAuditEvent | None:
         """Atomically accept a vote and queue its signed-audit delivery.
 
@@ -2377,6 +2433,7 @@ class WorldModel:
         """
         if status not in ("approved", "denied"):
             raise ValueError("status must be 'approved' or 'denied'")
+        _check_approval_rejection_reason(status, rejection_reason)
         approver = (decided_by or "").strip()
         if not approver:
             return None
@@ -2416,7 +2473,7 @@ class WorldModel:
 
             prior = conn.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 "WHERE event_id = ?",
                 (event_id,),
             ).fetchone()
@@ -2500,7 +2557,7 @@ class WorldModel:
                     )
                 prior = conn.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                     "WHERE event_id = ?",
                     (event_id,),
                 ).fetchone()
@@ -2545,10 +2602,12 @@ class WorldModel:
 
             review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
             acknowledgement = reviewed_card.get("acknowledgement") if review_revision and status == "approved" else None
+            stored_reason = _store_approval_rejection_reason(rejection_reason, event_id)
             conn.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, review_revision, acknowledgement) VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason) "
+                "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
                 (
                     event_id,
                     int(approval_id),
@@ -2558,6 +2617,7 @@ class WorldModel:
                     now,
                     review_revision,
                     acknowledgement,
+                    stored_reason,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2570,6 +2630,7 @@ class WorldModel:
                 delivered_at=None,
                 review_revision=review_revision,
                 acknowledgement=acknowledgement,
+                _stored_rejection_reason=stored_reason,
             )
             self._check_effect_guard(effect_guard)
             return result

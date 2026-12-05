@@ -901,6 +901,10 @@ MIGRATIONS.append((57, [
 MIGRATIONS.append((58, [
     "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS acknowledgement TEXT;",
 ]))
+# v59: commit the optional reason with the vote that rejected an approval.
+MIGRATIONS.append((59, [
+    "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS rejection_reason TEXT;",
+]))
 #: Rows of an event or episode table filled per transaction when row-level
 #: security is turned on (``PostgresWorldModel._fill_stamped_tenants``).
 _STAMP_FILL_BATCH = 10_000
@@ -1325,6 +1329,7 @@ def _dec_approval_audit_row(r):
         delivered_at=float(r[6]) if r[6] is not None else None,
         review_revision=r[7],
         acknowledgement=r[8],
+        _stored_rejection_reason=r[9],
     )
 
 
@@ -2728,7 +2733,7 @@ class PostgresWorldModel:
         with self._tx() as cur:
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {scope}",
                 tuple([str(event_id), *params]),
             )
@@ -2744,7 +2749,7 @@ class PostgresWorldModel:
         scope, params = _approval_outbox_scope()
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             f"WHERE delivered_at IS NULL AND {scope}"
         )
         values: list = list(params)
@@ -2815,16 +2820,22 @@ class PostgresWorldModel:
         decided_by: str,
         reviewed_card: dict | None = None,
         effect_guard=None,
+        rejection_reason: str | None = None,
     ):
         """Atomically accept a vote and queue its signed-audit delivery."""
+        from ..world_model import (
+            _approval_audit_event_id,
+            _check_approval_rejection_reason,
+            _store_approval_rejection_reason,
+        )
+        from ..world_records import ApprovalAuditEvent
+
         if status not in ("approved", "denied"):
             raise ValueError("status must be 'approved' or 'denied'")
+        _check_approval_rejection_reason(status, rejection_reason)
         approver = (decided_by or "").strip()
         if not approver:
             return None
-
-        from ..world_model import _approval_audit_event_id
-        from ..world_records import ApprovalAuditEvent
 
         tenant = _active_tenant()
         approval_scope, approval_params = _mutation_tenant_scope()
@@ -2855,7 +2866,7 @@ class PostgresWorldModel:
 
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {outbox_scope}",
                 tuple([event_id, *outbox_params]),
             )
@@ -2927,7 +2938,7 @@ class PostgresWorldModel:
                     )
                 cur.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at, review_revision, acknowledgement FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                     f"WHERE event_id = %s AND {outbox_scope}",
                     tuple([event_id, *outbox_params]),
                 )
@@ -2970,11 +2981,12 @@ class PostgresWorldModel:
 
             review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
             acknowledgement = reviewed_card.get("acknowledgement") if review_revision and status == "approved" else None
+            stored_reason = _store_approval_rejection_reason(rejection_reason, event_id, bind_tenant=True)
             cur.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, tenant_id, review_revision, acknowledgement) "
-                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s, %s, %s)",
+                "created_at, delivered_at, tenant_id, review_revision, acknowledgement, rejection_reason) "
+                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s)",
                 (
                     event_id,
                     int(approval_id),
@@ -2985,6 +2997,7 @@ class PostgresWorldModel:
                     tenant,
                     review_revision,
                     acknowledgement,
+                    stored_reason,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2997,6 +3010,7 @@ class PostgresWorldModel:
                 delivered_at=None,
                 review_revision=review_revision,
                 acknowledgement=acknowledgement,
+                _stored_rejection_reason=stored_reason,
             )
             if effect_guard:
                 effect_guard()

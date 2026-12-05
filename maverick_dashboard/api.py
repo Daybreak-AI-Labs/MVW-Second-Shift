@@ -36,7 +36,7 @@ from .approval_decisions import (
     _record_vote_or_raise,
     _require_acknowledgement,
     _require_separate_approver,
-    _safe_action_label,
+    parse_rejection_reason,
     require_current_decision_card,
 )
 from .auth import (
@@ -1514,9 +1514,8 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
                      binding: str | None = None, reviewed: dict | None = None, effect_guard=None) -> Response:
     """The synchronous native queue decision, shared with typed Copilot controls.
 
-    The HTTP routes retain their exact statuses, headers and denial-note
-    behavior. Copilot additionally binds the queued material at this effect
-    boundary; callers cannot provide a substitute authority or actor.
+    A rejection reason is redacted before it enters the same transaction as
+    the vote. Copilot binds the reviewed material at this effect boundary.
     """
     from .approval_authority import require_approval_authority
 
@@ -1550,31 +1549,11 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
             vote_guard = {**reviewed, "acknowledgement": acknowledgement}
         else:
             _require_acknowledgement(world, approval_id, payload, who, channel="dashboard")
-    reason = " ".join(str(payload.get("reason") or "").split())[:2000] if not approving else ""
-    before = world.get_approval(approval_id) if reason else None
+    reason = None if approving else parse_rejection_reason(payload.get("reason"))
     effect_options = {"effect_guard": effect_guard} if effect_guard is not None else {}
-    event = (_record_vote_or_raise(world, approval_id, status, who, **effect_options) if vote_guard is None
-             else _record_vote_or_raise(world, approval_id, status, who, reviewed_card=vote_guard, **effect_options))
+    event = _record_vote_or_raise(world, approval_id, status, who, reviewed_card=vote_guard,
+                                  rejection_reason=reason, **effect_options)
     delivered = _audit_approval_decision(world, event, **effect_options)
-    if reason and delivered and before is not None:
-        from maverick import audit
-        from maverick.safety.secret_detector import redact
-
-        try:
-            reason, _matches = redact(reason)
-        except Exception:
-            reason = "Reason removed because redaction failed."
-        label = _safe_action_label(before)
-        if not audit.audit_event(
-            audit.EventKind.CONSENT_RESULT,
-            agent=who,
-            actor=who,
-            action="approval_rejection_reason",
-            approval_id=int(approval_id),
-            reason=reason,
-            summary=f"{who} rejected '{label}' and gave a reason: {reason}",
-        ):
-            log.warning("approval rejection reason audit write failed (approval_id=%s)", approval_id)
     return _approval_decision_response(world, event, delivered, report_state_read=reviewed_approval)
 
 
@@ -1633,7 +1612,7 @@ async def approve_approval(request: Request, approval_id: int) -> Response:
 )
 async def deny_approval(request: Request, approval_id: int) -> Response:
     """Deny a parked action (a single deny rejects it); the polling consent path
-    then refuses it. An optional JSON ``reason`` is written to the audit log."""
+    then refuses it. An optional JSON ``reason`` is saved with the vote for audit."""
     from .approval_authority import require_approval_authority
 
     require_approval_authority(request, action="approval.deny", resource=str(approval_id))

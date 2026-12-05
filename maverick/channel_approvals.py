@@ -179,9 +179,18 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
         return True
 
     from .audit import AuditRefused, EventKind, audit_event
+    from .crypto_at_rest import EncryptionUnavailable
 
     if effect_guard is not None:
         effect_guard()
+    try:
+        reason = getattr(event, "rejection_reason", None)
+    except EncryptionUnavailable:
+        log.error("approval rejection reason could not be read (event_id=%s)", event.event_id)
+        return False
+    if reason is not None and event.status != "denied":
+        log.error("approval rejection reason belongs to an invalid decision (event_id=%s)", event.event_id)
+        return False
     approval = _read_approval_for_audit(world, event)
     task = getattr(approval, "goal_id", None)
     acknowledgement = {}
@@ -208,6 +217,7 @@ def deliver_approval_audit_event(world, event, *, effect_guard=None) -> bool:
             decided_by=event.decided_by,
             occurred_at=float(event.created_at),
             summary=_decision_summary(approval, event),
+            **({"reason": reason} if reason is not None else {}),
             **acknowledgement,
             **_self_approval(approval, event),
         )
@@ -371,7 +381,8 @@ def require_separate_approver(world: Any, approval_id: int, who: str) -> None:
 
 
 def record_vote(world: Any, approval_id: int, status: str, who: str, *,
-                reviewed_card: dict | None = None, effect_guard=None) -> Any:
+                reviewed_card: dict | None = None, effect_guard=None,
+                rejection_reason: str | None = None) -> Any:
     """Apply one approver's vote and return its outbox event.
 
     The person who asked may be told to leave a High or Critical approval to
@@ -385,7 +396,8 @@ def record_vote(world: Any, approval_id: int, status: str, who: str, *,
     A commit acknowledgement can be lost after both the vote and its outbox
     row are durable: the vote's stable id lets us prove that outcome before
     deciding whether this request failed (``outcome_uncertain`` is safe to
-    retry; ``outbox_integrity_error`` is not).
+    retry; ``outbox_integrity_error`` is not). An optional sanitized rejection
+    reason stays with the first accepted vote.
     """
     if status == "approved":
         require_separate_approver(world, approval_id, who)
@@ -394,6 +406,8 @@ def record_vote(world: Any, approval_id: int, status: str, who: str, *,
         options = {"reviewed_card": reviewed_card} if reviewed_card is not None else {}
         if effect_guard is not None:
             options["effect_guard"] = effect_guard
+        if rejection_reason is not None:
+            options["rejection_reason"] = rejection_reason
         event = world.decide_approval_audited(approval_id, status, decided_by=who, **options)
     except ChannelApprovalRefused:
         # A known atomic review refusal is not a lost commit acknowledgement.

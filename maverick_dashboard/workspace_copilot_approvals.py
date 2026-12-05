@@ -6,7 +6,7 @@ import re
 from hmac import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from maverick.agent_trust import valid_agent_id
 from maverick.approval_cards import ApprovalCardError, decode_approval_detail, digest, require_current_approval_card
@@ -18,6 +18,7 @@ from maverick.safety.secret_detector import redact, scan
 from maverick.world_records import Approval
 
 from ._shared import _world
+from .approval_decisions import REJECTION_REASON_LIMIT
 from .approval_queue_operations import guard
 from .auth import require_permission
 from .content_access import can_read_approval
@@ -55,6 +56,16 @@ class DecisionReview(BaseModel):
 class ApproveReview(DecisionReview):
     acknowledged: bool = False
     confirmation: str = Field(default="", max_length=64)
+
+
+class RejectReview(DecisionReview):
+    reason: str | None = Field(default=None, max_length=REJECTION_REASON_LIMIT)
+
+    @model_validator(mode="after")
+    def reject_reason_on_receipt_check(self) -> RejectReview:
+        if self.receipt_only and "reason" in self.model_fields_set:
+            raise ValueError("Check the decision without a reason.")
+        return self
 
 
 def _safe_label(value: str | None, *, max_length: int = _MAX_LABEL) -> str:
@@ -272,7 +283,8 @@ def _decision_response(request: Request, world, approval: Approval, command: Dec
     review = _reviewed_vote(world, approval, who, status, screening) if screening is not None else None
     if review is not None and compare_digest(review[0]["receipt_revision"], command.review_revision):
         reviewed, _ = review
-        payload = command.model_dump(include={"confirmed", "acknowledged", "confirmation"}) if approving else {}
+        fields = {"confirmed", "acknowledged", "confirmation"} if approving else {"reason"}
+        payload = command.model_dump(include=fields, exclude_none=True)
         try:
             return _decide_approval(request, approval_id, payload, status,
                                     binding=reviewed["binding"], reviewed=reviewed)
@@ -312,7 +324,7 @@ def _submit_decision(request: Request, command: DecisionReview, status: str) -> 
 
 
 @router.post("/approval/reject", status_code=204)
-def reject_approval(request: Request, command: DecisionReview) -> Response:
+def reject_approval(request: Request, command: RejectReview) -> Response:
     return _submit_decision(request, command, "denied")
 
 

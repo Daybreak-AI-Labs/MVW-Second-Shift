@@ -942,7 +942,8 @@
     .mv-form__title { margin: 0 0 var(--space-3); font-size: var(--text-lg); }
     .mv-form__field { margin-bottom: var(--space-3); }
     .mv-form__field > label { display: block; font-size: var(--text-sm); margin-bottom: var(--space-1); }
-    .mv-form__field input.input, .mv-form__field select { width: 100%; }
+    .mv-form__field input.input, .mv-form__field textarea.input, .mv-form__field select { width: 100%; }
+    .mv-form__field textarea.input { resize: vertical; }
     .mv-form__check { display: flex; align-items: center; gap: var(--space-2); }
     .mv-form__help { color: var(--muted); font-size: var(--text-xs); margin-top: var(--space-0-5); }
     /* "Required" beside the label of a [required] field (added by second-shift-ui.js). */

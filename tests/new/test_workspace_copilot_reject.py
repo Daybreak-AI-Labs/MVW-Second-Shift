@@ -17,6 +17,8 @@ from tests.new import signin_kit
 
 LOOKUP = "/api/v1/workspace-copilot/approval"
 REJECT = f"{LOOKUP}/reject"
+APPROVE = f"{LOOKUP}/approve"
+REASON = "Wait for the contract review."
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +78,7 @@ def test_exact_rejection_and_retry_use_one_native_decision(person, tmp_path):
     body = _review(approver, selected)
     assert approver.post(REJECT, json={**body, "receipt_only": True}).status_code == 409
     _assert_pending(first["approval_id"], target_id)
-    accepted = approver.post(REJECT, json=body)
+    accepted = approver.post(REJECT, json={**body, "reason": "  Wait for the\ncontract review.  "})
     assert accepted.status_code == 204, accepted.text
     event_id = accepted.headers["X-Second-Shift-Decision-Id"]
     assert accepted.headers["X-Second-Shift-Approval-State"] == "denied"
@@ -85,8 +87,9 @@ def test_exact_rejection_and_retry_use_one_native_decision(person, tmp_path):
     event = world.get_approval_audit_event(event_id)
     assert event is not None and event.delivered_at is not None
     assert (event.approval_id, event.status, event.decided_by) == (target_id, "denied", "user:approver")
+    assert event.rejection_reason == REASON
     assert _lookup(approver, target_id).status_code == 404
-    retry = person("approver").post(REJECT, json=body)
+    retry = person("approver").post(REJECT, json={**body, "reason": "An edited reason."})
     assert retry.status_code == 204, retry.text
     assert retry.headers["X-Second-Shift-Decision-Id"] == event_id
     assert world.get_approval_audit_event(event_id) == event
@@ -104,16 +107,18 @@ def test_exact_rejection_and_retry_use_one_native_decision(person, tmp_path):
         )
     rows = [json.loads(line) for path in (tmp_path / "audit").glob("*.ndjson")
             for line in path.read_text().splitlines()]
-    assert sum(row.get("approval_event_id") == event_id for row in rows) == 1
+    (decision,) = [row for row in rows if row.get("approval_event_id") == event_id]
+    assert decision["reason"] == REASON
 
 
-def test_pending_audit_returns_a_durable_receipt_and_can_retry(person, monkeypatch):
+def test_pending_audit_returns_a_durable_receipt_and_can_retry(person, monkeypatch, tmp_path):
     from maverick import audit
     from maverick.audit import AuditRefused
 
     parked = _park()
     approval_id = parked["approval_id"]
     body = _review(person("approver"), parked)
+    synthetic_token = "glpat-" + "0123456789abcdefabcd"
     record = audit.record
     attempts = []
 
@@ -125,7 +130,7 @@ def test_pending_audit_returns_a_durable_receipt_and_can_retry(person, monkeypat
 
     with monkeypatch.context() as m:
         m.setattr(audit, "record", unavailable)
-        initial = person("approver").post(REJECT, json=body)
+        initial = person("approver").post(REJECT, json={**body, "reason": f"Hold for review {synthetic_token}"})
     assert initial.status_code == 202, initial.text
     event_id = initial.headers["X-Second-Shift-Decision-Id"]
     assert initial.headers["X-Second-Shift-Approval-Audit"] == "pending"
@@ -136,6 +141,9 @@ def test_pending_audit_returns_a_durable_receipt_and_can_retry(person, monkeypat
     assert world.get_approval(approval_id).status == "pending"
     queued = world.pending_approval_audit_events(approval_id=approval_id)
     assert len(queued) == 1 and queued[0].event_id == event_id and queued[0].delivered_at is None
+    saved_reason = queued[0].rejection_reason
+    assert "Hold for review" in saved_reason and synthetic_token not in saved_reason
+    assert saved_reason not in initial.text and synthetic_token not in initial.text
 
     wrong_review = {**body, "review_revision": "0" * 64, "receipt_only": True}
     assert person("approver").post(REJECT, json=wrong_review).status_code == 409
@@ -147,6 +155,11 @@ def test_pending_audit_returns_a_durable_receipt_and_can_retry(person, monkeypat
     assert retry.headers["X-Second-Shift-Approval-State"] == "denied"
     assert world.get_approval(approval_id).status == "denied"
     assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    rows = [json.loads(line) for path in (tmp_path / "audit").glob("*.ndjson")
+            for line in path.read_text().splitlines()]
+    (decision,) = [row for row in rows if row.get("approval_event_id") == event_id]
+    assert decision["reason"] == saved_reason
+    assert all(synthetic_token not in json.dumps(row) for row in rows)
 
 
 def test_origin_actor_page_and_exact_target_are_rechecked(person):
@@ -154,7 +167,7 @@ def test_origin_actor_page_and_exact_target_are_rechecked(person):
     second = _park("read_contract")
     approver = person("approver")
     approval_id = selected["approval_id"]
-    body = _review(approver, selected)
+    body = {**_review(approver, selected), "reason": REASON}
     for headers in ({"Origin": "https://other.example.test"}, {"Origin": "https://127.0.0.1"}):
         assert approver.post(REJECT, json=body, headers=headers).status_code == 403
     assert person("viewer").post(REJECT, json=body).status_code == 403
@@ -163,6 +176,20 @@ def test_origin_actor_page_and_exact_target_are_rechecked(person):
     record_documents.at(ui_visibility.store_path()).write_text(json.dumps({"/approvals": {"approver": False}}))
     assert approver.post(REJECT, json=body).status_code == 403
     _assert_pending(approval_id, second["approval_id"])
+
+
+@pytest.mark.parametrize("reason", [{}, {"reason": " \t\n "}])
+def test_blank_or_omitted_rejection_reason_does_not_enter_audit(person, tmp_path, reason):
+    parked = _park()
+    approver = person("approver")
+    accepted = approver.post(REJECT, json={**_review(approver, parked), **reason})
+    assert accepted.status_code == 204, accepted.text
+    event_id = accepted.headers["X-Second-Shift-Decision-Id"]
+    assert _world().get_approval_audit_event(event_id).rejection_reason is None
+    rows = [json.loads(line) for path in (tmp_path / "audit").glob("*.ndjson")
+            for line in path.read_text().splitlines()]
+    (decision,) = [row for row in rows if row.get("approval_event_id") == event_id]
+    assert "reason" not in decision
 
 
 @pytest.mark.parametrize("during_commit", [False, True])
@@ -222,17 +249,18 @@ def test_same_actor_race_matches_only_the_winning_review(person, monkeypatch, ne
                     conn.execute("UPDATE approvals SET scope=? WHERE id=?",
                                  (_enc_field("Edited before the other tab confirmed", "approvals.scope"), approval_id))
                 winning_body = _review(another_tab, parked)
-            winner.append((winning_body, another_tab.post(REJECT, json=winning_body)))
+            winner.append((winning_body, another_tab.post(REJECT, json={**winning_body, "reason": REASON})))
         return decide(self, *args, **kwargs)
 
     monkeypatch.setattr(type(world), "decide_approval_audited", race_before_commit)
-    racing = approver.post(REJECT, json=original_body)
+    racing = approver.post(REJECT, json={**original_body, "reason": "Wait for the original decision."})
     assert len(winner) == 1
     winning_body, recorded = winner[0]
     assert recorded.status_code == 204, recorded.text
     event_id = recorded.headers["X-Second-Shift-Decision-Id"]
     event = world.get_approval_audit_event(event_id)
     assert event.review_revision == winning_body["review_revision"]
+    assert event.rejection_reason == REASON
     assert world.get_approval(approval_id).status == "denied"
     if newer_review:
         assert event.review_revision != original_body["review_revision"]
@@ -338,7 +366,8 @@ def test_malformed_decision_and_actor_fields_are_not_echoed(person):
         {"confirmed": False}, {"confirmed": 1}, {"confirmed": "true"}, {"approval_id": True},
         {"approval_id": str(body["approval_id"])}, {"approval_id": 2147483648},
         {"review_revision": "private malformed value"}, {"actor": "private malformed value"},
-        {"decision": "approved"}, {"reason": "private malformed value"},
+        {"decision": "approved"}, {"reason": {"provided": "private malformed value"}},
+        {"reason": "private malformed value" + "x" * 2000},
         {"receipt_only": "true"}, {"receipt_only": 1}, {"receipt_only": None},
     ):
         refused = approver.post(REJECT, json={**body, **change})
@@ -350,4 +379,15 @@ def test_malformed_decision_and_actor_fields_are_not_echoed(person):
                                    content=b'{"approval_id":, "unknown":"private malformed value"}')
     assert malformed_json.status_code == 422, malformed_json.text
     assert "private malformed value" not in malformed_json.text
+    _assert_pending(parked["approval_id"])
+
+
+def test_rejection_reason_cannot_be_supplied_when_checking_or_approving(person):
+    parked = _park()
+    approver = person("approver")
+    body = _review(approver, parked)
+    for endpoint, changes in ((REJECT, {"receipt_only": True}), (APPROVE, {})):
+        refusal = approver.post(endpoint, json={**body, **changes, "reason": REASON})
+        assert refusal.status_code == 422, refusal.text
+        assert REASON not in refusal.text
     _assert_pending(parked["approval_id"])

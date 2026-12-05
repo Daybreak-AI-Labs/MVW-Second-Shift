@@ -449,9 +449,10 @@ An unavailable audit record blocks the change. Read-only use may be sampled.
   revision, image digest and Key Vault versions. Take a PostgreSQL recovery
   point and a consistent Azure Files backup with the writer stopped.
 - Use the portal or `az containerapp revision deactivate -g "$rg" -n "$prefix" --revision <old-revision>`
-  to deactivate the old revision. Check that it has stopped all replicas
-  before deploying the new image. Multiple-revision mode lets you stop the
-  old writer before the new one starts. Keep only one active revision.
+  to deactivate the old revision. Wait for every old replica to stop before
+  deploying the new image and applying its schema. The rejection reason
+  migration relies on every approval worker being able to deliver the reason
+  saved with a vote. Keep one active revision in multiple-revision mode.
 - Rebuild and push the new release, then rerun the app deployment with the
   new digest and the retained parameters. Check both probes, sign-in, data
   access and audit signing before ending maintenance.
@@ -459,7 +460,10 @@ An unavailable audit record blocks the change. Read-only use may be sampled.
   if its schema and file formats are compatible. Restore PostgreSQL and files
   to a coordinated point if the release made incompatible data changes.
   Preserve Key Vault key versions and trusted historical signing public keys
-  when planning key rotation.
+  when planning key rotation. Pending rejection reasons need the at-rest key
+  that protected them until their audit delivery finishes. If a workspace
+  stored reasons with encryption disabled, finish delivering those decisions
+  before enabling strict encryption reads.
 - Budget for the always-running Container App, PostgreSQL compute, storage
   and backups, Azure Files capacity, transactions and snapshots, registry
   storage, Key Vault operations, and Log Analytics ingestion and retention.

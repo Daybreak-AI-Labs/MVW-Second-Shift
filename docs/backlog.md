@@ -142,10 +142,10 @@ An access-gated item stays open until an authorized environment is available.
    **Approval**, enter that number, and select **Find approval**. Use **Open
    approval** to reach the original card. The four sample requests support
    **Review approval** and **Reject request** in Copilot. Review the ID,
-   target, effect and any required acknowledgement. Use **Cancel** to leave
-   the sample pending or confirm to record your decision. A request that
-   needs another approver stays pending. **Check decision** reconciles an
-   interrupted confirmation.
+   target, effect and any required acknowledgement. You can enter an optional
+   reason when rejecting. Use **Cancel** to leave the sample pending or confirm
+   to record your decision. A request that needs another approver stays pending.
+   **Check decision** reconciles an interrupted confirmation.
 5. In Copilot, choose **Platform discovery** and enter
    `foundry:demo/invoicing/invoice-helper` or
    `foundry:demo/invoicing-stage/invoice-helper`. Both are named **Demo invoice
@@ -165,7 +165,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
-| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons and additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
+| **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | Native **Limit** applies to one agent and tightens existing rules. Audit trail currently matches agent text, so navigation to the exact signed change still needs work. Current role-based browser and restart evidence is pending. [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
@@ -179,12 +179,13 @@ in its signed audit record. **Check decision** reads the matching receipt
 and may finish its audit delivery. An interrupted submission with no
 recorded vote requires a fresh review and confirmation.
 
-For SS-06, native Approvals offers an optional rejection reason and writes
-it as a separate audit note after delivering the signed rejection. Copilot
-still needs the same option. Verify that a reason saved with the first vote
-survives pending audit delivery and restart, and that a retry preserves the
-original reason. [Native rejection form](../maverick_dashboard/static/second-shift-approvals.js) ·
-[Rejection audit path](../maverick_dashboard/api.py).
+For SS-06, the optional rejection reason is saved with the accepted vote.
+Native Approvals and Copilot ask for it during exact-request confirmation.
+Cancellation sends no vote. A retry must preserve the first accepted reason,
+and an auditor can read it in the decision entry after delivery. The external
+status and Copilot receipt give the result without the reason. Additional
+request types stay open. [Native rejection form](../maverick_dashboard/static/second-shift-approvals.js) ·
+[Audit trail](home-and-audit-trail.md).
 
 For SS-05, the access key flow checks the same approval after a refresh.
 A viewer can open the guide and connection status. An administrator
@@ -999,6 +1000,32 @@ completed 16 signed pages, four live-agent workflows and one Teams decision.
 
 Each full PostgreSQL suite passed 5,036 tests with 63 skips. Ruff and the
 diff check passed.
+
+## Twenty-sixth local verification pass
+
+For SS-06, native Approvals and Copilot verified optional rejection reasons
+against the installed wheel in signed Chromium. Both cancellation paths
+sent zero decisions. Both forms accepted a blank reason. Same-title cards
+showed the exact request and target, and changing context cleared the draft.
+Viewer, responder and cross-origin submissions were refused.
+
+The same browser run restarted the server with a lost reply and a saved
+rejection awaiting audit delivery. Copilot's **Check decision** recovered
+both results. Retries preserved the original reasons and produced one signed
+entry per vote. A check for a submission that never arrived created no vote.
+The auditor opened the reason as escaped text and verified the signed trail.
+An approver without audit permission was refused.
+
+The clean wheel served both probes on SQLite and migrated a sample store
+from schema 58 to 59 with its saved records intact. The focused outbox and
+schema checks passed in default and secure PostgreSQL runs, including a key
+failure during audit delivery and a retry after restoring access.
+[Native tests](../tests/new/test_approvals_queue.py) ·
+[Copilot tests](../tests/new/test_workspace_copilot_reject.py) ·
+[Durability tests](../tests/core/test_approval_audit_outbox.py).
+
+Each full PostgreSQL suite passed 5,061 tests with 63 skips. Ruff, the
+browser script syntax checks and the diff check passed.
 
 ## Previous work carried forward
 

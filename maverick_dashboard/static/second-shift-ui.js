@@ -258,9 +258,9 @@
       };
       // Collect a small set of typed fields in a modal form (replaces per-value
       // window.prompt chains). fields: [{key,label,type,required,default,options,
-      // placeholder,help}] where type is text|number|date|bool|select. Resolves to
-      // a {key:value} object, or null if cancelled. Falls back to sequential
-      // prompts where <dialog> is unsupported.
+      // placeholder,help}] where type is text|textarea|number|date|bool|select.
+      // Resolves to a {key:value} object, or null if cancelled. Falls back to
+      // sequential prompts where <dialog> is unsupported.
       var fdlg = document.getElementById('mv-form');
       function productText(source, values) {
         return window.SecondShiftI18n ? window.SecondShiftI18n.text(source, values) : source;
@@ -324,7 +324,10 @@
         var titleElement = document.getElementById('mv-form-title');
         if (!title || opts.productCopy) productSet(titleElement, String(title || 'Details'));
         else { titleElement.textContent = String(title); titleElement.lang = 'und'; titleElement.dir = 'auto'; }
-        productSet(document.getElementById('mv-form-ok'), opts.okText || 'OK');
+        var submit = document.getElementById('mv-form-ok');
+        productSet(submit, opts.okText || 'OK');
+        submit.classList.toggle('btn--danger', !!opts.danger);
+        submit.classList.toggle('btn--primary', !opts.danger);
         body.textContent = ''; errEl.textContent = '';
         var controls = [];
         fields.forEach(function (f) {
@@ -350,12 +353,18 @@
               });
               if (f.default != null) ctl.value = String(f.default);
             } else {
-              ctl = document.createElement('input');
-              ctl.type = f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
-              if (f.type === 'number') ctl.step = 'any';
+              if (f.type === 'textarea') {
+                ctl = document.createElement('textarea'); ctl.rows = 3;
+              } else {
+                ctl = document.createElement('input');
+                ctl.type = f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
+                if (f.type === 'number') ctl.step = 'any';
+              }
               ctl.className = 'input';
               if (f.default != null) ctl.value = String(f.default);
               if (f.placeholder) ctl.placeholder = f.placeholder;
+              if (Number.isInteger(f.maxlength) && f.maxlength > 0) ctl.maxLength = f.maxlength;
+              if (f.autocomplete) ctl.autocomplete = f.autocomplete;
             }
             ctl.id = id;
             ctl.required = !!f.required;
@@ -395,6 +404,7 @@
             form.removeEventListener('submit', onSubmit);
             cancelBtn.removeEventListener('click', onCancel);
             fdlg.removeEventListener('cancel', onCancel);
+            body.textContent = '';
             if (fdlg.open) fdlg.close();
             if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
             resolve(val);
@@ -405,7 +415,7 @@
           cancelBtn.addEventListener('click', onCancel);
           fdlg.addEventListener('cancel', onCancel);   // Esc / backdrop
           fdlg.showModal();
-          var first = body.querySelector('input, select'); if (first) first.focus();
+          var first = body.querySelector('input, textarea, select'); if (first) first.focus();
         });
       };
       // Copy text to the clipboard with a toast; falls back for old browsers.
