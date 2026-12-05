@@ -640,6 +640,22 @@ def get(model: str) -> dict:
     return out
 
 
+def navigation_reference(name: str) -> tuple[str, str]:
+    """Read one canonical ID and name without syncing or preparing the full detail."""
+    requested = _model_name(name)
+    model = model_id(requested)
+    record = _load(model)
+    try:
+        saved = _model_name(record.get("name"))
+    except ModelRegisterError as exc:
+        raise ModelStoreError(_UNAVAILABLE) from exc
+    if record.get("id") != model or record.get("name") != saved or model_id(saved) != model:
+        raise ModelStoreError(_UNAVAILABLE)
+    if saved != requested:
+        raise ModelNotFound("There is no such model in the register.")
+    return model, saved
+
+
 def list_models() -> list[dict]:
     """Every model in the register, those with open findings first."""
     rows = [view(r) for r in _records()]

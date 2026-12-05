@@ -80,7 +80,8 @@
     var discovery = recordKind === "discovery";
     var audit = recordKind === "audit";
     var settings = recordKind === "settings";
-    selected = approval || discovery || audit || settings ? null : item;
+    var model = recordKind === "model";
+    selected = approval || discovery || audit || settings || model ? null : item;
     approvalRecord = approval ? item : null;
     pendingDecision = null;
     approve.hidden = !approvalRecord || !approvalRecord.approval;
@@ -115,11 +116,12 @@
       : (audit ? item.when : item.platform);
     element("identity").textContent = identity + (detail ? " · " + detail : "");
     element("identity").hidden = settings;
-    var description = discovery || audit || settings ? "" : approval ? item.target : item.description;
+    var description = discovery || audit || settings || model ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
     open.href = item.href;
-    open.textContent = settings ? "Open Settings" : audit ? "Open audit entry" : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
+    open.textContent = model ? "Open model" : settings ? "Open Settings" : audit ? "Open audit entry"
+      : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
     var state = element("agent-state");
     state.hidden = !endingIsolation && !control;
@@ -246,6 +248,23 @@
     return data;
   }
 
+  function parseModelName(name) {
+    var normalized = name.trim().replace(/\s+/gu, " ");
+    return /^[\p{L}\p{N}_][\p{L}\p{N}_ .:/@+\-]{0,119}$/u.test(normalized) ? normalized : null;
+  }
+
+  async function lookupModel(name) {
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/model?" + new URLSearchParams({name: name}), {
+      cache: "no-store", timeout: 8000, onAccess: invalidate,
+      messages: {404: "No model has that exact name. Check Models and try again."}
+    }, "find this model");
+    if (!data || typeof data.id !== "string" || !/^MDL-[0-9a-f]{20}$/.test(data.id) ||
+        data.label !== name || data.href !== "/models/" + data.id) {
+      throw new Error("Second Shift could not identify that exact model. Try again.");
+    }
+    return data;
+  }
+
   function hasReview(item, review) {
     return typeof item.target === "string" && !!item.target &&
       typeof review.summary === "string" && !!review.summary &&
@@ -279,6 +298,8 @@
       invalid: "Paste the exact entry link from Audit trail.", finding: "Finding audit entry…", found: "Audit entry found."},
     settings: {label: "Settings destination", button: "Find in Settings", length: 64, lookup: lookupSettings, parse: parseSettingTarget,
       invalid: "Choose a Settings section or platform.", finding: "Finding in Settings…", found: "Settings destination found."},
+    model: {label: "Model name", button: "Find model", length: 240, lookup: lookupModel, parse: parseModelName,
+      invalid: "Enter the exact name shown in Models.", finding: "Finding model…", found: "Model found."},
   };
 
   function recordKind() { return kind ? kind.value : find.dataset.defaultKind; }
@@ -303,11 +324,14 @@
     setBusy(busy);
     findButton.textContent = form.button;
     element("help-caption").textContent = choice === "audit" ? "Paste the entry link from"
-      : choice === "discovery" ? "Use the platform record shown in" : "Use the ID shown in";
+      : choice === "discovery" ? "Use the platform record shown in"
+      : choice === "model" ? "Use the exact name shown in" : "Use the ID shown in";
     var agentHelp = element("agent-help"), approvalHelp = element("approval-help"), auditHelp = element("audit-help");
+    var modelHelp = element("model-help");
     if (agentHelp) agentHelp.hidden = choice !== "agent" && choice !== "discovery";
     if (approvalHelp) approvalHelp.hidden = choice !== "approval";
     if (auditHelp) auditHelp.hidden = choice !== "audit";
+    if (modelHelp) modelHelp.hidden = choice !== "model";
     recordId.maxLength = form.length;
     recordId.inputMode = choice === "approval" ? "numeric" : "text";
     recordId.value = "";
@@ -347,7 +371,8 @@
     message(form.finding);
     try {
       var result = await form.lookup(target);
-      if (invalidated || (choice === "settings" && (recordKind() !== choice || setting.value !== target.id))) return;
+      if (invalidated || (choice === "settings" && (recordKind() !== choice || setting.value !== target.id)) ||
+          (choice === "model" && (recordKind() !== choice || parseModelName(recordId.value) !== target))) return;
       showRecord(result, choice);
       message(form.found);
     } catch (error) {

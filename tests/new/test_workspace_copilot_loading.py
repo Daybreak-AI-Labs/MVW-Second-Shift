@@ -55,7 +55,7 @@ def test_signed_pages_offer_a_versioned_lazy_controller_without_starting_it(pers
 def test_hidden_copilot_stays_off_the_shell_and_script_never_becomes_public(person):
     client = person("viewer")
     record_documents.at(ui_visibility.store_path()).write_text(json.dumps({
-        path: {"viewer": False} for path in ("/external-agents", "/approvals", "/audit")
+        path: {"viewer": False} for path in ("/external-agents", "/approvals", "/audit", "/models")
     }))
     answer = client.get("/")
     assert answer.status_code == 200

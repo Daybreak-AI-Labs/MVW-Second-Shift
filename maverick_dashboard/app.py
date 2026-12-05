@@ -79,7 +79,7 @@ log = logging.getLogger(__name__)
 
 
 class _CallbackAccessLogFilter(logging.Filter):
-    """Remove callback queries before Uvicorn handlers or formatters see them."""
+    """Remove sensitive queries before Uvicorn handlers or formatters see them."""
 
     _second_shift_callback_redaction = True
 
@@ -91,9 +91,10 @@ class _CallbackAccessLogFilter(logging.Filter):
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
             path, separator, _query = args[2].partition("?")
             # Suffix matching also covers an application mounted under a prefix.
-            # Login can carry a nested callback query in its return_to parameter.
+            # Login can carry a nested callback query. Free-form model names
+            # can contain unsaved text that the lookup has not yet validated.
             if separator and unquote(path).rstrip("/").endswith(
-                ("/connections", "/auth/login", "/auth/callback", "/flow/approve")
+                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model")
             ):
                 record.args = (*args[:2], f"{path}?[redacted]", *args[3:])
         return True

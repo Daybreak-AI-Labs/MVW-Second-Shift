@@ -610,7 +610,8 @@ def test_copilot_can_offer_audit_as_the_only_available_record_type(person):
     from maverick_dashboard import ui_visibility
 
     visibility = ui_visibility.store_path()
-    visibility.write_text('{"/external-agents":{"auditor":false},"/approvals":{"auditor":false}}', encoding="utf-8")
+    visibility.write_text('{"/external-agents":{"auditor":false},"/approvals":{"auditor":false},'
+                          '"/models":{"auditor":false}}', encoding="utf-8")
     visibility.chmod(0o600)
     page = person("auditor").get("/audit")
     assert page.status_code == 200

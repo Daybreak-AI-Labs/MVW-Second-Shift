@@ -17,6 +17,7 @@
     ('discovery', 'Platform discovery', 'Platform record', 'Find discovery', 541) if _copilot_discovery else none,
     ('audit', 'Audit entry', 'Audit entry link', 'Find audit entry', 512) if _copilot_audit else none,
     ('settings', 'Settings', 'Settings destination', 'Find in Settings', 64) if _copilot_settings else none,
+    ('model', 'Model', 'Model name', 'Find model', 240) if _copilot_models else none,
   ] | reject('none') | list %}
   {% set _kind, _name, _initial_label, _initial_button, _initial_length = _kinds[0] %}
   {% set _settings_first = _kind == 'settings' %}
@@ -46,10 +47,11 @@
       {% endif %}
       <button class="btn btn--primary" type="submit">{{ _initial_button }}</button>
     </div>
-    <small class="muted" id="workspace-copilot-id-help"{% if _settings_first %} hidden{% endif %}><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the ID shown in' }}</span>
+    <small class="muted" id="workspace-copilot-id-help"{% if _settings_first %} hidden{% endif %}><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the exact name shown in' if _kind == 'model' else 'Use the ID shown in' }}</span>
       {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents"{% if _kind not in ['agent', 'discovery'] %} hidden{% endif %}>Outside agents</a>{% endif %}
       {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _kind != 'approval' %} hidden{% endif %}>Approvals</a>{% endif %}
-      {% if _copilot_audit %}<a id="workspace-copilot-audit-help" href="/audit"{% if _kind != 'audit' %} hidden{% endif %}>Audit trail</a>{% endif %}.
+      {% if _copilot_audit %}<a id="workspace-copilot-audit-help" href="/audit"{% if _kind != 'audit' %} hidden{% endif %}>Audit trail</a>{% endif %}
+      {% if _copilot_models %}<a id="workspace-copilot-model-help" href="/models"{% if _kind != 'model' %} hidden{% endif %}>Models</a>{% endif %}.
     </small>
   </form>
   <p class="workspace-copilot__status muted" id="workspace-copilot-status" role="status" hidden></p>

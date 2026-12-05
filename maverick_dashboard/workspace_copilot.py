@@ -176,6 +176,48 @@ def exact_settings_target(request: Request, response: Response) -> dict[str, str
     raise HTTPException(404, "That Settings destination is not available.", headers=_PRIVATE)
 
 
+@router.get("/model")
+def exact_model(request: Request, response: Response) -> dict[str, str]:
+    """Offer the native link to one saved model, without syncing or returning details."""
+    from maverick import model_register
+    from maverick.client import ClientBindingError
+    from maverick.paths import TenantPolicyError
+
+    from .app import require_page_visible
+
+    unavailable = "The model register could not be read. Try again."
+    bad_name = "Enter one exact model name from Models."
+    with single_read(fresh=True):
+        try:
+            require_page_permission(request, "/models")
+            current_tenant_id_strict()
+            with display_visibility_reads(strict=True):
+                require_page_visible(request, "/models")
+        except VisibilityStoreError as exc:
+            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+        except (ClientBindingError, TenantPolicyError) as exc:
+            raise HTTPException(503, unavailable, headers=_PRIVATE) from exc
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
+
+        params = request.query_params
+        name = params.get("name", "")
+        if len(params.multi_items()) != 1 or set(params) != {"name"} or len(name) > 240:
+            raise HTTPException(422, bad_name, headers=_PRIVATE)
+        try:
+            model, label = model_register.navigation_reference(name)
+        except model_register.ModelNotFound as exc:
+            raise HTTPException(404, "No model has that exact name. Check Models and try again.", headers=_PRIVATE) from exc
+        except (model_register.ModelStoreError, ClientBindingError, TenantPolicyError) as exc:
+            raise HTTPException(503, unavailable, headers=_PRIVATE) from exc
+        except model_register.ModelRegisterError as exc:
+            raise HTTPException(422, bad_name, headers=_PRIVATE) from exc
+
+    response.headers.update(_PRIVATE)
+    return {"id": model, "label": label, "href": f"/models/{model}"}
+
+
 @router.get("/audit-entry")
 def exact_audit_entry(request: Request, response: Response) -> dict[str, str]:
     """Offer the native link to one audit entry without returning its contents."""
