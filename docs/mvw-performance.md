@@ -1290,3 +1290,50 @@ all 128 pairs. The narrower read was faster in 63 of 64 pairs on each
 transport. Median paired savings were 1.96 ms without added delay and
 6.06 ms with it. The old read decoded approval fields once per pair, and
 the new read decoded none.
+
+### Locked vote review without a bound tally
+
+The PostgreSQL vote writer locks the approval row and checks the reviewed card,
+actor, claim, owner and decision round. Native and Teams reviews do not promise
+a particular quorum snapshot. They no longer load a signoff list and pending
+audit count solely to compare that snapshot. Copilot reviews that bind a
+snapshot still load and compare both. The actual vote still enforces distinct
+reviewers and quorum, refuses a competing vote when finalization is pending,
+uses the same replay receipt and requires signed audit delivery.
+
+The local timing comparison uses the same four-worker native shared listener,
+20,000 synthetic people, 500 signed sessions and 100 agents as the previous
+Teams check. Each arm measures the same six serial operations and 24 fresh
+Teams decisions. The comparison counts the two specific reads inside the
+locked review and verifies both signed audit entries for each decision. A
+separate goal-backed control checks the owner lock. The app, database and
+driver share the four available CPUs. The added-delay arms use a synthetic
+1.5 ms per direction and are not a release-gate comparison.
+
+| Local PostgreSQL transport and run order | Locked review p95, base → updated | Teams response p95, base → updated | Teams response max, base → updated |
+| --- | ---: | ---: | ---: |
+| No added delay, base first | 5.63 → 3.54 ms | 196.33 → 166.40 ms | 217.70 → 187.78 ms |
+| No added delay, updated first | 3.61 → 1.74 ms | 102.92 → 148.50 ms | 124.44 → 181.51 ms |
+| Added delay, base first | 24.55 → 9.90 ms | 536.88 → 499.30 ms | 544.07 → 529.71 ms |
+| Added delay, updated first | 24.26 → 8.85 ms | 580.39 → 511.21 ms | 624.14 → 511.40 ms |
+
+The base was `3d4e0c4` and the updated build was `1d238d7`. The locked review
+used one statement instead of three for every timed vote and still decoded
+the exact card once. The goal-backed controls still read the owner under a
+share lock. All 1,152 serial calls succeeded. Each of the 192 timed votes and
+eight owner controls had a signed decision, separate signed Activity and
+delivered receipt. The locked phase got faster in all four comparisons, but
+the end-to-end Teams p95 moved in opposite directions without added delay.
+
+Without added delay, the base had 287 of 288 calls under 200 ms and the
+updated build had 288 of 288. The maximum across 48 calls per operation and
+build is shown below. These are shared-host results, not the hosted gate.
+
+| Serial operation | Base max | Updated max |
+| --- | ---: | ---: |
+| Home | 48.77 ms | 64.10 ms |
+| Outside agents | 119.97 ms | 91.84 ms |
+| Approvals | 103.76 ms | 65.44 ms |
+| Screen | 56.28 ms | 130.96 ms |
+| Report run | 174.35 ms | 156.06 ms |
+| Teams decision | 217.70 ms | 187.78 ms |

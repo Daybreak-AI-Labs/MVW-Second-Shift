@@ -2777,12 +2777,11 @@ class PostgresWorldModel:
 
     def _require_locked_approval_review(self, cur, approval_id: int, status: str,
                                         approver: str, event_id: str, review: dict, effect_guard=None) -> None:
-        """Read reviewed card, quorum and content owner under the held row lock."""
+        """Read the exact card, content owner and any bound quorum under the row lock."""
         from ..approval_vote_review import require_locked_vote_review
         from ..world_model import _single_approver
 
         approval_scope, approval_params = _mutation_tenant_scope()
-        outbox_scope, outbox_params = _approval_outbox_scope()
         sql = ("SELECT id, action, risk, scope, detail, provenance, status, requested_at, decided_at, claimed_by, claimed_at, decided_by, approvals_required, requested_by, goal_id, department, undo_hold FROM approvals WHERE id = %s")
         values = [int(approval_id)]
         if approval_scope:
@@ -2791,10 +2790,23 @@ class PostgresWorldModel:
         cur.execute(sql, tuple(values))
         locked = cur.fetchone()
         exact = self._decode_approval_rows((locked,))[0] if locked is not None else None
-        cur.execute("SELECT approver, decision FROM approval_signoffs WHERE approval_id = %s ORDER BY decided_at", (int(approval_id),))
-        approvers = _single_approver(exact, [row[0] for row in cur.fetchall() if row[1] == "approved"]) if exact is not None else []
-        cur.execute(f"SELECT COUNT(*) FROM approval_audit_outbox WHERE approval_id = %s AND delivered_at IS NULL AND {outbox_scope}", tuple([int(approval_id), *outbox_params]))
-        audit_pending = int(cur.fetchone()[0])
+        approvers: list[str] = []
+        audit_pending = 0
+        # Native queue and Teams reviews bind the card, not the tally. The
+        # vote still enforces quorum and audit delivery separately under lock.
+        if isinstance(review, dict) and review.get("state") is not None:
+            outbox_scope, outbox_params = _approval_outbox_scope()
+            cur.execute(
+                "SELECT approver, decision FROM approval_signoffs WHERE approval_id = %s ORDER BY decided_at",
+                (int(approval_id),),
+            )
+            if exact is not None:
+                approvers = _single_approver(exact, [row[0] for row in cur.fetchall() if row[1] == "approved"])
+            cur.execute(
+                f"SELECT COUNT(*) FROM approval_audit_outbox WHERE approval_id = %s AND delivered_at IS NULL AND {outbox_scope}",
+                (int(approval_id), *outbox_params),
+            )
+            audit_pending = int(cur.fetchone()[0])
         content_owner = (exact.requested_by or "") if exact is not None else None
         if exact is not None and exact.goal_id:
             owner_sql = "SELECT owner,domain FROM goals WHERE id = %s"
