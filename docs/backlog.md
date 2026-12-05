@@ -3208,6 +3208,33 @@ No provider was contacted, and no live agent run or Teams decision was
 part of the timed workload. The disposable app and database were removed,
 and the sample preview stayed ready.
 
+## Sixty-ninth local verification pass
+
+For SS-12, the untimed workflow check passed on frozen `65f7def` with a
+separate restricted PostgreSQL database and forced row-level security.
+Ten synthetic agents each started a live run, screened an allowed action,
+read the exact bound pending approval, sent a heartbeat, and finished
+successfully. No capacity retry was needed. Each had exactly one confirmed
+start, finish, successful episode, signed admission, signed finish, and
+$0.125 spend acknowledgment. The synthetic charges totaled $1.25.
+
+The real Teams verifier and decision handler accepted the independently
+signed local request from the scoped fixture approver. That rejection
+produced one terminal vote, one delivered receipt, and one primary signed
+Audit row. The other 25 approval records stayed unchanged.
+
+After the original app stopped, a fresh restricted PostgreSQL connection
+matched the exact durable records, spend and delivery receipts, and signed
+Audit bytes. A clean native app restart separately confirmed the original
+Teams rejection and exact remaining 25-card queue through signed read-only
+checks. No action was replayed and no provider was contacted. The disposable
+app and database were removed, and the sample preview remained ready.
+
+This verifies the workflow and receipt side of the planned local mixed
+comparison. It did not run the 200 signed page requests concurrently or
+measure latency. The fixed arrival schedule and frozen comparison with
+all three workloads, followed by the hosted Round 4 gates, remain open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
