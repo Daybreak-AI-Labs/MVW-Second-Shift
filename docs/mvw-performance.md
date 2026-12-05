@@ -1987,3 +1987,82 @@ for a slot. This does not pass the paired gate. Leave the experiment off the
 default runtime. Next, profile substantial card and Home projection work and
 rendering before testing another candidate. No hosted qualification or
 browser-paint improvement was measured.
+
+### Measure the actual signed Jinja row loops
+
+Frozen `ec6a447` used the same signed PostgreSQL page-only fixture. Before
+timing, 16 fixed inputs produced identical rendered bytes with and without
+instrumentation, including operator and administrator views. A separate
+24-pair same-worker check per row route met both instrumentation limits of
+0.75 ms and 10% median CPU. The measured differences were −0.047 ms on
+Approvals and +0.165 ms on Outside agents. The small negative control
+difference is variation, not a product improvement.
+
+Two probes tried to split approval-card preparation further. The broad
+probe added 1.717 ms of median CPU (29.78%), and the sparse scanner probe
+still added 1.148 ms (17.09%). Neither passed its overhead gate. No timed
+scanner breakdown was collected and these probes do not rank the scanner
+against validation or canonicalization.
+
+The unchanged coarse model timers remained useful. Approvals card preparation
+took 8.301 ms inclusive and 5.965 ms after subtracting instrumented children
+per median sample. The pending card read and vote progress read took 3.867 ms
+and 1.538 ms inclusive. Do not add nested spans or subtract route medians.
+
+All 500 signed pages in the row-only baseline succeeded. The sampled
+templates ran their original row loops once, without a second render.
+
+| Row loop | Samples | Rows per sample | Median CPU | Median wall time | Median share of Jinja CPU on the same response |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Approvals | 13 | 26 | 2.537 ms | 5.761 ms | 63.77% |
+| Outside agents | 13 | 25 | 1.657 ms | 14.096 ms | 45.74% |
+
+Home, Outside agents and Approvals had HTTP p95 of 5.689, 5.600 and
+5.687 seconds, respectively. The slowest Home requests spent at least
+95.6% of their own time waiting for a slot. Workers used 11.59 CPU-seconds
+with no shared-limit throttling periods observed. These are measurements
+of an unchanged release, not a before/after improvement or the hosted
+browser result. Row CPU sets an upper bound, not a savings estimate. Keep
+the same cards, controls, order and permissions in any rendering change.
+
+### Test one decode of a bound approval text envelope
+
+Frozen `8e5e39e` and scratch `434dd10` ran baseline, candidate, candidate,
+baseline. All 2,000 warmed signed pages succeeded at the same scaled
+CPU affinity and page-slot limits. No agent or Teams calls overlapped the
+timed pages. The candidate reuses the parsed bytes once per bound field,
+then still authenticates the original tenant and column. It leaves unbound
+fallback, withholding and decryption key lifetime unchanged.
+
+The 26-card fixture has two bound fields per card because its department
+scope was unset. Each sampled Home and Approvals warm request opened all
+52 fields with the real authenticated decoder. Across the 176 separately
+sampled warm requests (44 per arm), the 116 reads of that card batch cut
+structural parses from 208 to 52 with 52 successful authenticated opens on
+both arms. Outside agents did not read the batch. The sampled decoder CPU
+was 0.92–1.39 ms lower across paired orders and affected routes. That
+measurement includes probe calls, so it is not a direct production savings
+estimate. The structural parse probes were removed before the timed burst.
+
+| Local HTTP p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 6.457 s | 5.992 s | 5.901 s | 5.909 s |
+| Outside agents | 6.406 s | 6.004 s | 5.850 s | 5.899 s |
+| Approvals | 6.443 s | 5.996 s | 5.910 s | 5.863 s |
+| Slowest route | 6.457 s | 6.004 s | 5.910 s | 5.909 s |
+
+Worst-route HTTP p95 improved 7.0% in the first order and 0.02% in the
+reverse. Median Approvals slot hold was 16.2 ms lower and then 2.8 ms
+higher. At least 94.97% of the same slow requests was still spent waiting
+for a slot. The candidate proves the duplicate work is removable but
+misses the requirement to improve p95 by at least 5% in both orders. It
+was not promoted. The hosted result and Round 4 release gates remain open.
+
+For the next listener comparison, hold the upstream keep-alive pool and
+arrival schedule fixed, but measure worker assignment rather than pinning
+it. Earlier fresh connections benefited from per-worker listeners. These
+pinned diagnostics cannot establish whether that gain survives ingress
+reuse. Test the same one-replica image with the app and PostgreSQL at their
+separate deployment limits, and report proxy wait, pre-ASGI time, page-slot
+wait and the agent call timings separately. This workspace does not
+have the CPU headroom to reserve those separate budgets.

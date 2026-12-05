@@ -66,6 +66,13 @@ many days, and once when it has ended. The home page lists the same keys. A
 renewed key (a new end date) is warned about again. The starter rule sets give
 keys 30 or 90 days.
 
+An installation administrator can change the warning window in **Settings**
+under **Access keys**, or open that section in Copilot and select **Review
+warning days**. Both show the current window and the proposed window before
+saving. If another administrator saves while you have a review open, check
+the latest value and review again. The change applies across the installation
+and does not change when a key expires or rotate any key.
+
 ## Alerts
 
 ```toml
