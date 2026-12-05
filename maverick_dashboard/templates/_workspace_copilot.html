@@ -9,25 +9,30 @@
     <h2 id="workspace-copilot-title">Copilot</h2>
     <button type="button" class="btn btn--ghost" id="workspace-copilot-close" aria-label="Close Copilot">Close</button>
   </div>
-  {% set _kind = 'agent' if _copilot_agents else 'approval' %}
+  {% set _kinds = [
+    ('agent', 'Agent', 'Agent ID', 'Find agent', 64) if _copilot_agents else none,
+    ('approval', 'Approval', 'Approval ID', 'Find approval', 10) if _copilot_approvals else none,
+    ('discovery', 'Platform discovery', 'Platform record', 'Find discovery', 541) if _copilot_discovery else none,
+    ('audit', 'Audit entry', 'Audit entry link', 'Find audit entry', 512) if _copilot_audit else none,
+  ] | reject('none') | list %}
+  {% set _kind, _name, _initial_label, _initial_button, _initial_length = _kinds[0] %}
   <form id="workspace-copilot-find" autocomplete="off" data-default-kind="{{ _kind }}">
-    {% if (_copilot_agents and _copilot_approvals) or _copilot_discovery %}
+    {% if _kinds | length > 1 %}
     <label for="workspace-copilot-kind">Record type</label>
     <select class="select" id="workspace-copilot-kind">
-      <option value="agent">Agent</option>
-      {% if _copilot_approvals %}<option value="approval">Approval</option>{% endif %}
-      {% if _copilot_discovery %}<option value="discovery">Platform discovery</option>{% endif %}
+      {% for option in _kinds %}<option value="{{ option[0] }}">{{ option[1] }}</option>{% endfor %}
     </select>
     {% endif %}
-    <label for="workspace-copilot-id" id="workspace-copilot-id-label">{{ 'Agent ID' if _copilot_agents else 'Approval ID' }}</label>
+    <label for="workspace-copilot-id" id="workspace-copilot-id-label">{{ _initial_label }}</label>
     <div class="workspace-copilot__find">
-      <input class="input" id="workspace-copilot-id" maxlength="{{ 64 if _copilot_agents else 10 }}" required
-             {% if not _copilot_agents %}inputmode="numeric"{% endif %} spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
-      <button class="btn btn--primary" type="submit">{{ 'Find agent' if _copilot_agents else 'Find approval' }}</button>
+      <input class="input" id="workspace-copilot-id" maxlength="{{ _initial_length }}" required
+             {% if _kind == 'approval' %}inputmode="numeric"{% endif %} spellcheck="false" autocapitalize="none" aria-describedby="workspace-copilot-id-help">
+      <button class="btn btn--primary" type="submit">{{ _initial_button }}</button>
     </div>
-    <small class="muted" id="workspace-copilot-id-help"><span id="workspace-copilot-help-caption">Use the ID shown in</span>
+    <small class="muted" id="workspace-copilot-id-help"><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the ID shown in' }}</span>
       {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents">Outside agents</a>{% endif %}
-      {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _copilot_agents %} hidden{% endif %}>Approvals</a>{% endif %}.
+      {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _kind != 'approval' %} hidden{% endif %}>Approvals</a>{% endif %}
+      {% if _copilot_audit %}<a id="workspace-copilot-audit-help" href="/audit"{% if _kind != 'audit' %} hidden{% endif %}>Audit trail</a>{% endif %}.
     </small>
   </form>
   <p class="workspace-copilot__status muted" id="workspace-copilot-status" role="status" hidden></p>

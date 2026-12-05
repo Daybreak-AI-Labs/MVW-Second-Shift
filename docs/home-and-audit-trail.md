@@ -39,6 +39,10 @@ and changes nothing, except that an export is itself recorded.
   links in the saved day file. Exact links look within the newest 10,000
   rows for that day. A complete check can read up to 10,000 rows and 16 MiB.
   The page reports when the read or check could not finish.
+- **Find in Copilot** opens the same exact entry from a link copied from this
+  workspace. Choose **Audit entry**, paste the address, and select **Find
+  audit entry**. The card shows the agent and time. **Open audit entry**
+  takes you to the limits and the optional integrity check.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page

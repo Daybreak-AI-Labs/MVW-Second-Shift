@@ -19,6 +19,7 @@ from tests.new import signin_kit as kit
 from tests.new.signin_kit import ROLES
 
 MAY_READ = {"admin", "governance_lead", "auditor"}
+COPILOT_ENTRY = "/api/v1/workspace-copilot/audit-entry"
 
 
 @pytest.fixture(scope="module")
@@ -554,6 +555,110 @@ def _entry_url(path, row):
     return f"/audit/entry/{path.stem}/{row['hash']}"
 
 
+def _copilot_entry(client, path, row):
+    return client.get(COPILOT_ENTRY, params={"day": path.stem, "row_hash": row["hash"]})
+
+
+def test_copilot_audit_opens_two_exact_changes_with_only_navigation_fields(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    def must_not_verify(*_args, **_kwargs):
+        pytest.fail("Copilot lookup tried to verify a signed audit day.")
+
+    monkeypatch.setattr(signing, "verify_chain", must_not_verify)
+    path, rows = limit_entries
+    client = person("auditor")
+    before = path.read_bytes()
+    for row in rows[:2]:
+        result = _copilot_entry(client, path, row)
+        when = datetime.fromtimestamp(row["ts"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "private, no-store"
+        assert result.json() == {"label": "Limit change", "agent": "helpdesk", "when": when,
+                                 "href": _entry_url(path, row)}
+    assert _copilot_entry(client, path, rows[2]).status_code == 404
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", sorted(set(ROLES) - MAY_READ))
+def test_copilot_audit_refuses_non_audit_roles_before_accessing_the_log(person, limit_entries, monkeypatch, role):
+    from maverick_dashboard import audit_page
+
+    def must_not_read():
+        pytest.fail("An unauthorized Copilot request tried to read the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", must_not_read)
+    path, rows = limit_entries
+    response = _copilot_entry(person(role), path, rows[0])
+    assert response.status_code == 403 and "helpdesk" not in response.text
+
+
+@pytest.mark.parametrize("settings", ['{"/audit":{"auditor":false}}', "unreadable policy"])
+def test_copilot_audit_respects_hidden_and_unreadable_page_policy(person, limit_entries, settings):
+    from maverick_dashboard import ui_visibility
+
+    visibility = ui_visibility.store_path()
+    visibility.write_text(settings, encoding="utf-8")
+    visibility.chmod(0o600)
+    path, rows = limit_entries
+    answer = _copilot_entry(person("auditor"), path, rows[0])
+    assert answer.status_code == (403 if settings.startswith("{") else 503)
+    assert "helpdesk" not in answer.text
+
+
+def test_copilot_can_offer_audit_as_the_only_available_record_type(person):
+    from maverick_dashboard import ui_visibility
+
+    visibility = ui_visibility.store_path()
+    visibility.write_text('{"/external-agents":{"auditor":false},"/approvals":{"auditor":false}}', encoding="utf-8")
+    visibility.chmod(0o600)
+    page = person("auditor").get("/audit")
+    assert page.status_code == 200
+    assert 'id="workspace-copilot-launch"' in page.text
+    assert "Find audit entry" in page.text
+    assert 'id="workspace-copilot-kind"' not in page.text
+    assert 'id="workspace-copilot-agent-help"' not in page.text
+    assert 'id="workspace-copilot-approval-help"' not in page.text
+    viewer = person("viewer").get("/")
+    assert viewer.status_code == 200 and ">Audit entry</option>" not in viewer.text
+
+
+@pytest.mark.parametrize("params", [
+    {"day": "2026-02-30", "row_hash": "a" * 64},
+    {"day": "2026-02-03", "row_hash": "A" * 64},
+    {"day": "2026-02-03", "row_hash": "a" * 64, "verify": "1"},
+    {"day": ["2026-02-03", "2026-02-04"], "row_hash": "a" * 64},
+    {"day": "2026-02-03", "row_hash": ["a" * 64, "b" * 64]},
+    {"day": "2026-02-03"},
+])
+def test_copilot_audit_requires_one_valid_typed_locator_before_io(person, monkeypatch, params):
+    from maverick_dashboard import audit_page
+
+    def must_not_read():
+        pytest.fail("An invalid Copilot request tried to read the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", must_not_read)
+    assert person("auditor").get(COPILOT_ENTRY, params=params).status_code == 422
+
+
+def test_copilot_audit_fails_closed_when_audit_data_changes_and_recovers_exactly(person, limit_entries):
+    path, rows = limit_entries
+    client = person("auditor")
+    original = path.read_bytes()
+    absent = client.get(COPILOT_ENTRY, params={"day": path.stem, "row_hash": "a" * 64})
+    assert absent.status_code == 404
+    rows[0]["ceiling"]["max_dollars"] = 999
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    changed = _copilot_entry(client, path, rows[0])
+    assert changed.status_code == 409 and "999" not in changed.text and "href" not in changed.json()
+    path.write_bytes(original + b"private incomplete audit data")
+    unavailable = _copilot_entry(client, path, rows[0])
+    assert unavailable.status_code == 503 and "private incomplete audit data" not in unavailable.text
+    path.write_bytes(original)
+    retry = _copilot_entry(client, path, rows[0])
+    assert retry.status_code == 200 and retry.json()["href"] == _entry_url(path, rows[0])
+
+
 def test_two_same_agent_limits_open_exact_distinct_entries_without_verifying(person, limit_entries, monkeypatch):
     from maverick.audit import signing
 
@@ -630,14 +735,18 @@ def test_exact_entry_uses_the_retained_file_day_and_the_current_workspace(person
                                           "ceiling": {"max_dollars": 82.75}}))
     path = next(log.audit_dir.glob("????-??-??.ndjson"))
     assert path.stem != "2001-02-03"
-    url = _entry_url(path, json.loads(path.read_text(encoding="utf-8")))
+    row = json.loads(path.read_text(encoding="utf-8"))
+    url = _entry_url(path, row)
     client = person("auditor")
     assert f'href="{url}"' in client.get("/audit").text
     assert "$82.75" in client.get(url, params={"verify": 1}).text
+    assert _copilot_entry(client, path, row).json()["href"] == url
 
     monkeypatch.setenv("MAVERICK_TENANT", "audit-workspace-second")
     unavailable = client.get(url, params={"verify": 1})
     assert unavailable.status_code == 404 and "82.75" not in unavailable.text
+    copilot = _copilot_entry(client, path, row)
+    assert copilot.status_code == 404 and "helpdesk" not in copilot.text
 
 
 @pytest.mark.parametrize(("day", "row_hash"), [("2026-02-30", "a" * 64), ("2026-02-07", "x" * 64),

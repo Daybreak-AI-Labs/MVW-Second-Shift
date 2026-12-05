@@ -1,4 +1,4 @@
-"""Find an exact enrolled agent or saved platform discovery for Copilot."""
+"""Find enrolled agents, platform discoveries and audit entries by exact reference."""
 
 from __future__ import annotations
 
@@ -127,6 +127,38 @@ def exact_agent(request: Request, response: Response) -> dict:
                 return _lookup_agent(request, response)
         except VisibilityStoreError as exc:
             raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from exc
+
+
+@router.get("/audit-entry")
+def exact_audit_entry(request: Request, response: Response) -> dict[str, str]:
+    """Offer the native link to one audit entry without returning its contents."""
+    from . import audit_page
+
+    with single_read(fresh=True):
+        audit_page.require_exact_entry_access(request)
+        params = request.query_params
+        day, row_hash = params.get("day", ""), params.get("row_hash", "")
+        if (len(params.multi_items()) != 2 or set(params) != {"day", "row_hash"}
+                or not audit_page.is_exact_entry_locator(day, row_hash)):
+            raise HTTPException(422, "Enter one exact audit entry link.", headers=_PRIVATE)
+        row, state, href = audit_page.read_limit_entry(day, row_hash)
+    if row is None or href is None:
+        raise HTTPException(audit_page._ENTRY_FAILURE_STATUS[state], audit_page._ENTRY_MESSAGES[state], headers=_PRIVATE)
+
+    principal = row.get("principal")
+    agent_id = (principal.removeprefix(control_plane.EXTERNAL_PREFIX)
+                if isinstance(principal, str) and control_plane.is_external(principal) else "")
+    _, when = audit_page.entry_time(row)
+    if not agent_trust.valid_agent_id(agent_id) or not when or isinstance(row.get("ts"), bool):
+        raise HTTPException(404, audit_page._ENTRY_MESSAGES["missing"], headers=_PRIVATE)
+    try:
+        safe_id = redact(agent_id)[0] == agent_id
+    except Exception:  # noqa: BLE001 -- do not echo an ID when it cannot be checked
+        raise HTTPException(503, audit_page._ENTRY_MESSAGES["unreadable"], headers=_PRIVATE) from None
+    if not safe_id:
+        raise HTTPException(404, audit_page._ENTRY_MESSAGES["missing"], headers=_PRIVATE)
+    response.headers.update(_PRIVATE)
+    return {"label": "Limit change", "agent": agent_id, "when": when, "href": href}
 
 
 @router.get("/discovery")

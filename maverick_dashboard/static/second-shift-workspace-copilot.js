@@ -65,7 +65,8 @@
   function showRecord(item, recordKind) {
     var approval = recordKind === "approval";
     var discovery = recordKind === "discovery";
-    selected = approval || discovery ? null : item;
+    var audit = recordKind === "audit";
+    selected = approval || discovery || audit ? null : item;
     approvalRecord = approval ? item : null;
     pendingDecision = null;
     approve.hidden = !approvalRecord || !approvalRecord.approval;
@@ -86,16 +87,16 @@
       return;
     }
     element("name").textContent = item.label;
-    var identity = approval ? "Request #" + item.id : item.id;
+    var identity = audit ? item.agent : approval ? "Request #" + item.id : item.id;
     var detail = approval
       ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
-      : item.platform;
+      : (audit ? item.when : item.platform);
     element("identity").textContent = identity + (detail ? " · " + detail : "");
-    var description = discovery ? "" : approval ? item.target : item.description;
+    var description = discovery || audit ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
     open.href = item.href;
-    open.textContent = discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
+    open.textContent = audit ? "Open audit entry" : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
     var state = element("agent-state");
     state.hidden = !control;
@@ -169,6 +170,36 @@
     throw new Error("Second Shift could not identify that exact platform record. Try again.");
   }
 
+  function parseAuditEntryLink(link) {
+    var origin = window.location.origin;
+    var path = link.startsWith(origin + "/") ? link.slice(origin.length) : link;
+    // Check the pasted path as written. Parsing it as a URL could normalize a
+    // different path before the exact-entry check.
+    var match = /^(\/audit\/entry\/([0-9]{4}-[0-9]{2}-[0-9]{2})\/([0-9a-f]{64}))(?:\?verify=1)?$/.exec(path);
+    if (!match) return null;
+    var day = match[2];
+    var midnight = Date.parse(day + "T00:00:00Z");
+    if (day.startsWith("0000-") || !Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) {
+      return null;
+    }
+    return {href: match[1], day: day, row_hash: match[3]};
+  }
+
+  async function lookupAuditEntry(locator) {
+    var params = new URLSearchParams({day: locator.day, row_hash: locator.row_hash});
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/audit-entry?" + params, {
+      cache: "no-store", timeout: 8000, onAccess: invalidate,
+      messages: {404: "No available audit entry matches that link. Check Audit trail and try again."}
+    }, "find this audit entry");
+    if (!data || data.href !== locator.href || data.label !== "Limit change" ||
+        typeof data.agent !== "string" || data.agent !== data.agent.trim() || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(data.agent) ||
+        typeof data.when !== "string" || data.when !== data.when.trim() ||
+        !/^[0-9]{1,4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$/.test(data.when)) {
+      throw new Error("Second Shift could not identify that exact audit entry. Try again.");
+    }
+    return data;
+  }
+
   function hasReview(item, review) {
     return typeof item.target === "string" && !!item.target &&
       typeof review.summary === "string" && !!review.summary &&
@@ -198,6 +229,8 @@
     discovery: {label: "Platform record", button: "Find discovery", length: 541, lookup: lookupDiscovery,
       valid: function (ref) { return /^[a-z][a-z0-9_]{0,39}:[^\p{White_Space}\x00-\x1f\x7f]{1,250}$/u.test(ref); },
       invalid: "Enter the exact platform record shown in Outside agents.", finding: "Finding discovery…", found: "Platform record found."},
+    audit: {label: "Audit entry link", button: "Find audit entry", length: 512, lookup: lookupAuditEntry, parse: parseAuditEntryLink,
+      invalid: "Paste the exact entry link from Audit trail.", finding: "Finding audit entry…", found: "Audit entry found."},
   };
 
   function recordKind() { return kind ? kind.value : find.dataset.defaultKind; }
@@ -212,10 +245,12 @@
     var form = lookups[choice];
     element("id-label").textContent = form.label;
     findButton.textContent = form.button;
-    element("help-caption").textContent = choice === "discovery" ? "Use the platform record shown in" : "Use the ID shown in";
-    var agentHelp = element("agent-help"), approvalHelp = element("approval-help");
-    if (agentHelp) agentHelp.hidden = choice === "approval";
+    element("help-caption").textContent = choice === "audit" ? "Paste the entry link from"
+      : choice === "discovery" ? "Use the platform record shown in" : "Use the ID shown in";
+    var agentHelp = element("agent-help"), approvalHelp = element("approval-help"), auditHelp = element("audit-help");
+    if (agentHelp) agentHelp.hidden = choice !== "agent" && choice !== "discovery";
     if (approvalHelp) approvalHelp.hidden = choice !== "approval";
+    if (auditHelp) auditHelp.hidden = choice !== "audit";
     recordId.maxLength = form.length;
     recordId.inputMode = choice === "approval" ? "numeric" : "text";
     recordId.value = "";
@@ -231,14 +266,17 @@
     var form = lookups[choice];
     var id = choice === "discovery" ? recordId.value : recordId.value.trim();
     showRecord(null);
-    if (!form.valid(id)) {
+    var target = id;
+    if (form.parse) target = form.parse(id);
+    else if (!form.valid(id)) target = null;
+    if (target === null) {
       message(form.invalid, true);
       return;
     }
     setBusy(true);
     message(form.finding);
     try {
-      var result = await form.lookup(id);
+      var result = await form.lookup(target);
       if (invalidated) return;
       showRecord(result, choice);
       message(form.found);

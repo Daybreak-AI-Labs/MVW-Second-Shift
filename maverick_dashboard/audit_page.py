@@ -276,14 +276,19 @@ def describe(row: dict, *, day: str = "") -> dict:
     who, who_raw = _who(row)
     agent = _agent(row)
     group = group_of(row)
+    ts, when = entry_time(row, day=day)
+    return {"ts": ts, "when": when, "day": day, "kind": str(row.get("kind") or ""), "group": group,
+            "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
+            "what": _sentence(row, who, agent), "row": row}
+
+
+def entry_time(row: dict, *, day: str = "") -> tuple[float, str]:
     try:
         ts = float(row.get("ts"))
         when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (TypeError, ValueError, OverflowError, OSError):
         ts, when = 0.0, day
-    return {"ts": ts, "when": when, "day": day, "kind": str(row.get("kind") or ""), "group": group,
-            "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
-            "what": _sentence(row, who, agent), "row": row}
+    return ts, when
 
 
 def raw_text(row: dict) -> str:
@@ -539,6 +544,43 @@ _ENTRY_MESSAGES = {
                   "Try again or return to the audit trail.",
     "missing": "This entry is no longer available in this workspace's audit trail.",
 }
+_ENTRY_FAILURE_STATUS = {"missing": 404, "broken": 409, "unreadable": 503}
+
+
+def require_exact_entry_access(request: Request) -> None:
+    """Use the native audit permission and the current visibility rules."""
+    from .app import require_page_visible
+    from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+    try:
+        require_permission(request, "audit")
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/audit")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+
+
+def is_exact_entry_locator(day: str, row_hash: str) -> bool:
+    from maverick.audit.events import is_valid_day
+
+    return is_valid_day(day) and bool(_HASH.fullmatch(row_hash))
+
+
+def read_limit_entry(day: str, row_hash: str, *, verify: bool = False) -> tuple[dict | None, str, str | None]:
+    """Read one supported entry with the caller's already validated locator."""
+    from maverick.audit.reader import read_exact_event
+
+    try:
+        row, state = read_exact_event(audit_dir() / f"{day}.ndjson", row_hash, verify=verify)
+    except (OSError, RuntimeError, ValueError):
+        return None, "unreadable", None
+    if row is None:
+        return None, state, None
+    href = _limit_entry_href(row, day)
+    return (row, state, href) if href is not None else (None, "missing", None)
 
 
 def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
@@ -565,32 +607,18 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
 
     @router.get("/audit/entry/{day}/{row_hash}", response_class=HTMLResponse, include_in_schema=False)
     def audit_entry(request: Request, day: str, row_hash: str) -> HTMLResponse:
-        from maverick.audit.events import is_valid_day
-        from maverick.audit.reader import read_exact_event
-
-        from .app import require_page_visible
-        from .ui_visibility import VisibilityStoreError, display_visibility_reads
-
-        require_permission(request, "audit")
-        try:
-            with display_visibility_reads(strict=True):
-                require_page_visible(request, "/audit")
-        except VisibilityStoreError:
-            raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+        require_exact_entry_access(request)
         checks = request.query_params.getlist("verify")
-        if not is_valid_day(day) or not _HASH.fullmatch(row_hash) or checks not in ([], ["1"]):
+        if not is_exact_entry_locator(day, row_hash) or checks not in ([], ["1"]):
             raise HTTPException(400, "This audit entry link is invalid. Open the entry from the audit trail.",
                                 headers=_PRIVATE)
-        row, state = read_exact_event(audit_dir() / f"{day}.ndjson", row_hash, verify=bool(checks))
+        row, state, entry_href = read_limit_entry(day, row_hash, verify=bool(checks))
         entry = None
-        entry_href = _limit_entry_href(row, day) if row is not None else None
-        if entry_href:
+        if row is not None:
             entry = describe(row, day=day)
             entry["raw"] = raw_text(row)
             entry["limits"] = _limit_values(row)
-        elif row is not None:
-            state = "missing"
-        code = 200 if entry else {"missing": 404, "broken": 409, "unreadable": 503}[state]
+        code = 200 if entry else _ENTRY_FAILURE_STATUS[state]
         return templates.TemplateResponse(
             request, "audit_entry.html",
             {"entry": entry, "entry_href": entry_href, "state": state, "message": _ENTRY_MESSAGES[state]},

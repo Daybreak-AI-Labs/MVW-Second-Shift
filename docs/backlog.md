@@ -166,7 +166,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
-| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Verified native **Limit** and exact signed Audit entry navigation, including distinct changes to the same agent and restart. Pause and resume are tracked in SS-02. Contain, release and bulk control verification remain open. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | Signed Chromium checked operator, responder and auditor access, workspace isolation, the exact links and verification retry. [Twenty-seventh pass](#twenty-seventh-local-verification-pass) · [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
+| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Verified native **Limit** and exact signed Audit entry navigation, including distinct changes to the same agent and restart. Pause and resume are tracked in SS-02. Contain, release and bulk control verification remain open. | Verified exact signed Limit entry lookup and native navigation, including copied links and restart. Applying limits and other control changes remain open. Bulk and emergency actions require the exact affected scope before confirmation. | Signed Chromium checked operator, responder and auditor access, workspace isolation, the exact links and verification retry. [Native pass](#twenty-seventh-local-verification-pass) · [Copilot pass](#twenty-eighth-local-verification-pass) · [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
@@ -1055,6 +1055,35 @@ entries. Cancel sent no control change.
 
 Each full PostgreSQL suite passed 5,099 tests with 63 skips. Ruff and the
 diff check passed.
+
+## Twenty-eighth local verification pass
+
+For SS-07, Copilot accepts a copied **Audit entry** link for a signed Limit
+change. Its preview shows the agent and UTC time. **Open audit entry** opens
+the exact native record, where the auditor can review the limits and run the
+integrity check. The lookup uses the native workspace and Audit permissions,
+and auditors can use the panel when Audit is their only available record type.
+[Audit trail guide](home-and-audit-trail.md#audit-trail).
+
+The packaged app started cleanly on SQLite. Focused tests covered two Limit
+changes on one agent, strict page visibility, workspace isolation, malformed
+selectors, a changed row, and failure and retry without implicit signature
+verification. A local in-process timing check on a 10,000-row synthetic day
+measured 128 ms median for the Copilot lookup and 122 ms for the native entry
+read, with six warmed requests per route while the full suites were running.
+[Audit and Copilot lookup tests](../tests/new/test_audit_page.py).
+
+Signed Chromium exercised the installed wheel. The auditor found both
+same-day Limit entries from relative and absolute copies and reopened them
+after restart. The copied verification address opened the ordinary entry
+page. Only the explicit native check ran the verifier. A foreign or invalid
+paste sent no request. A mismatched response and an unavailable lookup
+cleared stale results before retry. The Audit-only panel worked, a previous
+agent or approval result left no actions on the Audit card, and the same
+link was unavailable in another workspace.
+
+Each full PostgreSQL suite passed 5,114 tests with 63 skips. Ruff, Node syntax
+validation and the diff check passed.
 
 ## Previous work carried forward
 
