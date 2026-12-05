@@ -4140,6 +4140,63 @@ writer's lock. Syntax, Ruff and whitespace passed. The new cases await
 the Resume guard and have not run. No writer was enabled and the local
 preview did not change.
 
+## Eighty-ninth local verification pass
+
+For SS-05 and SS-10, the dormant `bc89dc6` draft on
+`codex/factory-reservation-resume-orphan-guard` checks both stored
+records for a reservation inside the native individual Resume action.
+It compares the exact ordinary pause, or verifies that a capability
+pause is still absent, before changing the gateway generation, trust,
+or capability record. The shared effect fence stays held through
+publication. An enrollment conflict or stale pause refuses the action.
+Unreadable enrollment records return unavailable without exposing their
+contents. An already protected hold still requires protected Release.
+
+Source review of `edb2e4a` also caught an otherwise unnecessary write
+for a paused ordinary enrollment that has a roster row but no effective
+trust. That branch would have needed a third connection from the
+named-record pool. The follow-up leaves the roster alone and clears
+only the exact capability pause. Reservations are checked before
+looking up effective trust. Managed and config-backed trust still
+advance the existing control generation before restoring access.
+
+The exact candidate passed 233 focused SQLite tests with 12
+PostgreSQL-only skips in each posture. Cases included paired and partial
+reservations, a marker visible only inside the writer, ordinary Resume
+with and without a capability pause, and a successful retry after
+readable authority was restored. Existing control-plane, revocation,
+and reviewed Copilot controls were included as compatibility checks.
+Repository Ruff and whitespace checks passed.
+
+The exact candidate passed 11 signed cases in each posture against
+PostgreSQL 16 with the deployment kit's eight-connection pool. The
+late marker and corrupt record refusals changed no authority rows.
+The ordinary actions and retry still worked. The separate unmarked
+orphan case passed in both postures against a real two-connection pool.
+It left trust and roster records byte-for-byte unchanged, updated only
+the capability record, and kept the neighboring Factory pause. Fresh
+pool readback matched. This does not qualify a two-connection pool for
+controls that write managed or config-backed trust. The disposable
+database was removed.
+
+The installed SQLite wheel repeated eight signed reservation refusals
+across a clean restart. None changed the reservation or its pause.
+Viewer and Auditor could not perform Resume. The Responder canceled
+an ordinary review without a request and then confirmed one native
+Resume. The same native dialog cleared the ordinary orphan's pause
+without granting trust, changing its roster record, or creating a key.
+Both ordinary outcomes survived restart. The Auditor verified exactly
+two signed successes. Both process starts passed liveness and readiness,
+and the isolated browser fixture was removed.
+
+Protected Release, Fleet and scheduled controls, rollback, and the
+Factory staging writer are separate gates. `069d536` stages seven
+protected Release cases on top of this candidate. These include a late
+marker in the native writer, with a fake live registry that refuses any
+attempt to unseal before the marker check. Ruff and whitespace passed.
+The Release tests have not run. No writer was enabled and the local
+preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
