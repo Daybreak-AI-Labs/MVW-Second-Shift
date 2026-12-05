@@ -2463,3 +2463,76 @@ window.mvReveal = function (element, options) {
   document.addEventListener('keydown', function (event) { if (event.key === 'Tab' && event.shiftKey) tuck(false); }, true);
   if (typeof phone.addEventListener === 'function') phone.addEventListener('change', function () { if (!phone.matches) tuck(false); });
 })();
+
+// Workspace Copilot demand loader. The signed shell owns opening the panel;
+// the protected controller registers its toggle only for this script attempt.
+(function () {
+  'use strict';
+  var launch = document.getElementById('workspace-copilot-launch');
+  var src = launch && launch.dataset.workspaceCopilotSrc;
+  if (!src) return;
+  var label = launch.querySelector('.mv-copilot__fab-label');
+  var idleLabel = label && label.textContent;
+  var icon = launch.querySelector('use');
+  var idleIcon = icon && icon.getAttribute('href');
+  var pending = null, toggle = null, invalidated = false;
+
+  function busy(active) {
+    if (active) launch.setAttribute('aria-busy', 'true');
+    else launch.removeAttribute('aria-busy');
+    if (label) label.textContent = active ? 'Opening…' : idleLabel;
+    if (idleIcon) icon.setAttribute('href', active ? '#i-clock' : idleIcon);
+  }
+  function failure() {
+    window.mvToast('Copilot could not open. Select Copilot to try again.', {error: true});
+  }
+  function reopen() {
+    window.mvToast('Your access or workspace changed. Reopen the page to use Copilot.', {error: true});
+  }
+  function clear(attempt) {
+    if (pending !== attempt) return false;
+    pending = null;
+    clearTimeout(attempt.timer);
+    delete attempt.script.registerWorkspaceCopilot;
+    attempt.script.remove();
+    busy(false);
+    return true;
+  }
+  function invalidate() {
+    invalidated = true;
+    if (pending && clear(pending)) reopen();
+  }
+  document.addEventListener('second-shift:copilot-context-changed', invalidate);
+  window.addEventListener('second-shift:context-changed', invalidate);
+
+  launch.addEventListener('click', function (event) {
+    event.stopImmediatePropagation();
+    if (toggle && launch.getAttribute('aria-expanded') === 'true') { toggle(); return; }
+    if (invalidated) { reopen(); return; }
+    if (toggle) { toggle(); return; }
+    if (pending) return;
+    // Only the one bundled relative path (optionally fingerprinted) can load.
+    if (!/^\/static\/second-shift-workspace-copilot\.js(?:\?v=[0-9a-f]{8})?$/.test(src)) { failure(); return; }
+    var script = document.createElement('script');
+    var attempt = {script: script, timer: null, toggle: null};
+    pending = attempt;
+    busy(true);
+    script.registerWorkspaceCopilot = function (handler) {
+      if (pending !== attempt || invalidated || typeof handler !== 'function') return;
+      attempt.toggle = handler;
+      clearTimeout(attempt.timer);
+    };
+    function failed() { if (clear(attempt)) failure(); }
+    script.addEventListener('error', failed, {once: true});
+    script.addEventListener('load', function () {
+      if (!clear(attempt)) return;
+      if (invalidated) return;
+      if (!attempt.toggle) { failure(); return; }
+      toggle = attempt.toggle;
+      toggle();
+    }, {once: true});
+    attempt.timer = setTimeout(failed, 8000);
+    script.src = src;
+    document.head.appendChild(script);
+  }, true);
+})();

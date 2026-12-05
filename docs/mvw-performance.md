@@ -1337,3 +1337,52 @@ build is shown below. These are shared-host results, not the hosted gate.
 | Screen | 56.28 ms | 130.96 ms |
 | Report run | 174.35 ms | 156.06 ms |
 | Teams decision | 217.70 ms | 187.78 ms |
+
+### Workspace Copilot at first use
+
+The existing server gate still decides whether to render the glass launcher.
+The launcher loads the protected controller after the first click or
+keyboard activation. There is no background load and opening does not look
+up a record. The controller stays signed-only and no-store. A failed load
+offers an explicit retry, and an observed context or session change discards
+any pending open. Once loaded, the same document reuses the controller.
+
+The local comparison uses signed Chromium and PostgreSQL with Home, Outside
+agents, and Approvals. Each of four arms uses 48 navigations across desktop
+and an emulated mobile profile, first visits and normal same-session
+revisits. It measures what loads before people touch Copilot, and separately
+the time from a real activation to focus in the record field. Mobile adds
+35 ms of latency with an 8 Mbps link and a 2× renderer CPU slowdown. These
+single-worker browser measurements are distinct from the hosted HTTP burst
+and are not a test of the Round 4 release gates.
+
+Both run orders found the same load difference. In the base build `e6361ee`,
+the controller was requested on each of 96 navigations before anyone opened
+Copilot. In `cf465da`, none of the 96 closed pages requested it, including
+the extended idle checks. Each intentional open loaded the controller once
+and focused the record field. The old controller transferred 10,148 bytes
+and decoded to 42,332 bytes on every visit, even on a normal warm revisit.
+
+| Median transferred asset bytes with Copilot closed | Base | Demand load |
+| --- | ---: | ---: |
+| Cold visit | 148,701 | 139,346 |
+| Same-session revisit | 14,402 | 4,304 |
+
+| First open to input focus, p95 across the two separate arms | Base | Demand load |
+| --- | ---: | ---: |
+| Desktop, cold | 5.0–6.0 ms | 76.6–84.2 ms |
+| Desktop, revisit | 5.0–8.1 ms | 35.2–40.5 ms |
+| Emulated mobile, cold | 18.9–34.4 ms | 72.5–97.9 ms |
+| Emulated mobile, revisit | 14.7–15.8 ms | 75.5–78.4 ms |
+
+This moves a signed request from navigation to explicit use. The longest
+recorded wait from activation to the visible next-frame proxy was 137.9 ms
+with demand loading. Median post-document first paint improved on cold
+desktop and mobile in both run orders, and was slightly later on warm
+revisits. Tail first paint was mixed. Keep the credit to the reduction in
+unused requests and bytes, not a uniform paint gain or the hosted burst.
+
+The release follow-up, `987e19d`, handles an explicit sign-in refusal in the
+existing session check. It does not add a check or change when the controller
+is requested. The timing tables describe `cf465da`, measured before that
+refusal-handling correction.

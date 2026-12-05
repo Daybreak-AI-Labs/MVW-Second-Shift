@@ -4,6 +4,10 @@
   function element(part) { return document.getElementById("workspace-copilot-" + part); }
   var launch = element("launch");
   if (!launch) return;
+  var demand = Boolean(launch.dataset.workspaceCopilotSrc);
+  var register = document.currentScript && document.currentScript.registerWorkspaceCopilot;
+  // Do not install into a demand-loaded page after its attempt was cancelled.
+  if (demand && typeof register !== "function") return;
   var panel = element("panel");
   var close = element("close");
   var find = element("find");
@@ -62,7 +66,8 @@
     else launch.focus();
   }
 
-  launch.addEventListener("click", function () { toggle(panel.hidden); });
+  function togglePanel() { toggle(panel.hidden); }
+  if (!demand) launch.addEventListener("click", togglePanel);
   close.addEventListener("click", function () { toggle(false); });
   panel.addEventListener("keydown", function (event) {
     if (event.key === "Escape") toggle(false);
@@ -892,4 +897,5 @@
   checkDecision.addEventListener("click", function () {
     if (pendingDecision) decideApproval(pendingDecision.action, true);
   });
+  if (demand) register(togglePanel);
 })();

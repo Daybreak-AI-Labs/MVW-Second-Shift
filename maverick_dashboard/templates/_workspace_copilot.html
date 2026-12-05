@@ -1,4 +1,6 @@
+{% from "_assets.html" import asset -%}
 <button type="button" class="mv-copilot__fab" id="workspace-copilot-launch"
+        data-workspace-copilot-src="{{ asset('second-shift-workspace-copilot.js') }}"
         aria-label="Copilot" aria-expanded="false" aria-controls="workspace-copilot-panel">
   <svg aria-hidden="true"><use href="#i-chat"></use></svg>
   <span class="mv-copilot__fab-label">Copilot</span>

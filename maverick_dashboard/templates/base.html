@@ -105,9 +105,6 @@
   {% set _can_use_copilot = _copilot_agents or _copilot_approvals or _copilot_audit %}
   {% if _can_use_copilot %}{% include "_workspace_copilot.html" %}{% endif %}
   <script src="{{ asset('second-shift-ui.js') }}"></script>
-  {% if _can_use_copilot %}
-  <script defer src="{{ asset('second-shift-workspace-copilot.js') }}"></script>
-  {% endif %}
   {% if _session %}<script src="{{ asset('second-shift-session.js') }}" defer></script>{% endif %}
   {% block scripts_extra %}{% endblock %}
 </body>
