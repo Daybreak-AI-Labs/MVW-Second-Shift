@@ -319,6 +319,13 @@ and file locking before putting data on it. Ekko is off by default. Qualify
 its local SQLite-backed workflows on your storage before enabling them.
 Second Shift strips callback queries from its Uvicorn access log. Apply
 the same rule to any ingress or proxy logs and restrict log access.
+Home opens a known approval with its request number in the query. Forward
+the query to the app, but log only the path, method, and status for requests
+to `/approvals` and sign-in. Omit the query and referrer before logs are
+stored or exported, including sign-in return URLs that may carry the request
+number.
+Do not export an unredacted URL field for these requests. Do not cache
+authenticated pages at a shared proxy or override `private, no-store`.
 
 ### Settings fixed by the deployment
 

@@ -149,6 +149,8 @@ An access-gated item stays open until an authorized environment is available.
    reason when rejecting. Use **Cancel** to leave the sample pending or confirm
    to record your decision. A request that needs another approver stays pending.
    **Check decision** reconciles an interrupted confirmation.
+   For a one-card review, select an item under **Waiting for your decision** on
+   **Home**. Use **See all waiting approvals** to return to the whole queue.
 5. In Copilot, choose **Platform discovery** and enter
    `foundry:demo/invoicing/invoice-helper` or
    `foundry:demo/invoicing-stage/invoice-helper`. Both are named **Demo invoice
@@ -2662,6 +2664,48 @@ and verified Tab, Cancel, the full-queue link, Back, and the viewer and private
 request refusals. No vote was sent. The full combined suites and rollout are
 open. The sample preview still serves the previous build with its original
 six agents and four pending approvals, and both probes passed.
+
+## Fifty-eighth local verification pass
+
+For SS-06 and SS-12, the native dashboard completed the direct-review
+comparison without in-app timing hooks. All 1,024 signed PostgreSQL documents
+passed. In the 26-card fixture, HTTP p95 fell from 46.85 to 28.30 ms in the
+first order and from 53.82 to 37.57 ms in reverse. Mean whole-worker CPU
+fell by 11.11 and 13.26 ms. Both latency and CPU gates passed. The one-card
+case stayed within both nonregression limits. These results cover only
+opening an already known request. The earlier offload measurement, mixed
+traffic qualification, and hosted 5.19-second result stay open.
+[Uninstrumented signed comparison](mvw-performance.md#open-a-known-approval-without-loading-the-queue).
+
+The selected consumer is one already authorized waiting request on Home.
+The full queue, the existing native card and decision, and Copilot and
+Teams links stay unchanged. The Azure guide explains how to keep the
+new query out of proxy logs without dropping it from the forwarded request.
+[Native review walkthrough](home-and-audit-trail.md#review-a-request) ·
+[Azure post-deployment checks](deploy-azure.md).
+
+The signed installed `d717ba0` browser pass checked the real Home link,
+exact card, Cancel, Back, and the full queue. A separate signed run checked
+loss of a decision reply and recovered one recorded vote after restart.
+Both full PostgreSQL postures passed 5,760 tests with 63 skips each. Ruff
+and whitespace checks passed. The integrated preview serves the same
+application and test files as that frozen source. It restarted with six
+sample agents, all four pending requests, the original SQLite rows and
+settings, and eight audit history files. Both probes passed. All four Home
+links opened only their exact card, the full queue still showed all four,
+and an unknown request returned no card.
+
+For SS-07, **P1 · Open the signed evidence for an ordinary isolation**.
+When Agent controls asks an operator to check Audit after an uncertain
+result, an auditor should be able to tell two successful isolations of the
+same agent apart. Open only the selected signed event under the existing
+Audit and workspace rules. Show the agent and recording time without
+exposing the reason or implying current containment. Do not guess which
+historical events were scheduled. Verify integrity on request and after
+restart, and leave Copilot out until it recognizes this event separately.
+Isolated candidate `e979238` passed 245 focused SQLite tests in each
+posture after two expected baseline failures. PostgreSQL, installed-browser
+and restart verification remain open. It did not change the sample preview.
 
 ## Previous work carried forward
 

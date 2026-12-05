@@ -10,7 +10,7 @@ newest first. Each line opens the place where it is dealt with.
 
 | Section | Who sees it | What it lists |
 | --- | --- | --- |
-| Waiting for your decision | people who can decide approvals | requests waiting for a decision, linking to the request on the Approvals page |
+| Waiting for your decision | people who can decide approvals | requests waiting for a decision, each opening only that request |
 | Agents behaving differently | everyone who can view | drift findings nobody has acknowledged, linking to the agent |
 | Agents that are blocked, over budget or paused | everyone who can view | agents blocked for rule breaks, over their budget, or paused |
 | Found on your platforms | everyone who can view | platform checks that failed or need settings attention, agents added here that left their platform, and agents found on a platform that nobody added |
@@ -26,7 +26,11 @@ saying so, the rest still show, and Home does not say "all clear".
 
 ## Review a request
 
-Open the exact request on **Approvals** and choose **Approve** or **Reject**.
+Choose a waiting request on **Home** to open its current review without
+loading the whole queue. Choose **See all waiting approvals** or open
+**Approvals** from the sidebar when you want the full list.
+
+Open the exact request and choose **Approve** or **Reject**.
 Check the request number and what the action applies to before confirming.
 High-risk and critical approvals still have their additional acknowledgement
 steps. Cancel to leave the request unchanged.

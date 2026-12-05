@@ -2191,3 +2191,28 @@ The lean observer still added 2.01 ms in one full-queue control comparison,
 which exceeded the 0.75 ms limit. The formal offloaded timing blocks did
 not run and no PostgreSQL HTTP p95 was accepted. The untraced CPU and
 browser changes are promising local evidence, not release qualification.
+
+The follow-up ran the unmodified native dashboard from `238fd4f`. It used
+client clocks through the full HTTP body and worker CPU counters from the
+kernel. There were no in-app timing hooks. Each mode used the same four
+native workers and signed, warmed connections. Each of eight batches had
+128 documents, evenly spread across workers, for 1,024 in total. Both
+populations used encrypted PostgreSQL with row-level security. Response
+checks confirmed the same authorized card. The full queue preserved its
+counts, and no request failed or overlapped with agent or Teams traffic.
+
+| Local measure | Full queue A | Exact review A | Full queue B | Exact review B |
+| --- | ---: | ---: | ---: | ---: |
+| 26 cards, HTTP p95 | 46.85 ms | 28.30 ms | 53.82 ms | 37.57 ms |
+| 26 cards, mean whole-worker CPU per document | 26.17 ms | 15.06 ms | 30.65 ms | 17.39 ms |
+| One card, HTTP p95 | 68.25 ms | 32.08 ms | 33.31 ms | 29.99 ms |
+| One card, mean whole-worker CPU per document | 22.42 ms | 16.79 ms | 17.67 ms | 15.91 ms |
+
+With 26 cards, direct review lowered HTTP p95 by 30–40% and used 11.11–13.26
+ms less whole-worker CPU per document. It passed both orders' predeclared
+latency and CPU gates. With one card it stayed within both nonregression
+limits. The wider variation in the sparse full queue is not evidence of a
+general small-queue speedup. No shared CPU throttling was observed. This
+qualifies opening a known request in the local setup. It does not measure
+ordinary queue visits, mixed traffic, the earlier request-offload metric,
+or the hosted 5.19-second result.
