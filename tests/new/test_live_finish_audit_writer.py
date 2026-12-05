@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from maverick.audit import writer
+from maverick.audit import signing, writer
 from maverick.audit.events import AuditEvent, EventKind
 from maverick.audit.signing import verify_chain
 
@@ -154,3 +154,67 @@ def test_live_finish_reflushes_a_matching_row_after_an_uncertain_flush(
         assert _rows(second) == []
     if signed:
         assert verify_chain(first_day) == []
+
+
+@pytest.fixture
+def signature_cache():
+    cache = signing._verify_live_finish_signature
+    cache.cache_clear()
+    try:
+        yield cache
+    finally:
+        cache.cache_clear()
+
+
+def test_strict_writer_reuses_signatures_on_append_and_receipt_check(
+    tmp_path, monkeypatch, signature_cache,
+):
+    path = tmp_path / "2026-08-29.ndjson"
+    record = _sink(path, monkeypatch, signed=True)
+    assert record(_event(101.0)) is True
+    assert record(_event(102.0, live_finish_event_id="a2" * 32)) is True
+    assert record(_event(103.0, live_finish_event_id="a3" * 32)) is True
+    assert signature_cache.cache_info().hits == 1
+    assert signature_cache.cache_info().misses == 2
+
+    assert record(_event(104.0)) is True
+    assert signature_cache.cache_info().hits == 3
+    assert signature_cache.cache_info().misses == 3
+    assert len(_rows(path)) == 3
+    assert verify_chain(path) == []
+    assert signature_cache.cache_info().hits == 3  # Normal forensic reads are untouched.
+
+
+def test_reused_signature_cannot_bypass_fresh_hash_chain_or_key_checks(
+    tmp_path, monkeypatch, signature_cache,
+):
+    path = tmp_path / "2026-08-29.ndjson"
+    record = _sink(path, monkeypatch, signed=True)
+    assert record(_event(101.0)) is True
+    assert record(_event(102.0, live_finish_event_id="a2" * 32)) is True
+    assert verify_chain(path, _reuse_live_finish_signatures=True) == []
+    assert signature_cache.cache_info().currsize == 2
+    first, second = _rows(path)
+
+    def check(rows):
+        snapshot = "\n".join(json.dumps(row) for row in rows)
+        return {b.reason for b in verify_chain(
+            path, segment=snapshot, _reuse_live_finish_signatures=True,
+        )}
+
+    assert check([{**first, "outcome": "failure"}, second]) == {"bad_hash"}
+    assert check([second]) == {"chain_mismatch"}
+
+    corrupt = [{**first, "sig": "0" * 128}, second]
+    misses = signature_cache.cache_info().misses
+    assert check(corrupt) == {"bad_signature"}
+    assert check(corrupt) == {"bad_signature"}
+    assert signature_cache.cache_info().misses == misses + 2
+    assert signature_cache.cache_info().currsize == 2  # Failed checks are not cached.
+
+    monkeypatch.setattr(signing, "trusted_audit_public_keys", lambda: {})
+    assert check([first, second]) == {"no_pubkey"}
+    wrong_public = "f1" * 32
+    monkeypatch.setattr(signing, "trusted_audit_public_keys", lambda: {first["key_id"]: wrong_public})
+    assert check([first, second]) == {"bad_signature"}
+    assert signature_cache.cache_info().currsize == 2

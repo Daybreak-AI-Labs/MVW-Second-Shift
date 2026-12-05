@@ -51,6 +51,7 @@ from collections.abc import Iterable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from ..file_lock import (
@@ -1029,6 +1030,14 @@ def _segment_text(path: Path) -> str:
     return segment_text(path, fail_soft=False)
 
 
+@lru_cache(maxsize=32_768)
+def _verify_live_finish_signature(public_key: bytes, signature: bytes, signed_hash: bytes) -> None:
+    """Memoize only this pure Ed25519 check. A raised failure is never cached."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    Ed25519PublicKey.from_public_bytes(public_key).verify(signature, signed_hash)
+
+
 def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     path: Path,
     pubkey_hex: str | None = None,
@@ -1036,6 +1045,7 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     segment: str | None = None,
     lines: Iterable[str] | None = None,
     max_breaks: int | None = None,
+    _reuse_live_finish_signatures: bool = False,
 ) -> list[ChainBreak]:
     """Walk every line; verify chain links + signatures.
 
@@ -1048,6 +1058,10 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     the exact same immutable bytes rather than reading the file twice. ``lines``
     supports bounded caller-owned snapshot iteration; its read failures propagate
     so the caller cannot turn a partial scan into an intact-chain result.
+
+    The strict live-finish writer may reuse a successful signature check on the
+    same public key and signed bytes. The file, chain and key trust are never
+    cached across verification calls.
     """
     if max_breaks is not None and (type(max_breaks) is not int or not 1 <= max_breaks <= 1000):
         raise ValueError("max_breaks must be an integer from 1 to 1000")
@@ -1066,7 +1080,7 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     if not path.exists():
         return [ChainBreak(0, "missing_file", str(path))]
     prev = ""
-    pubkey_cache: dict[str, ed25519.Ed25519PublicKey] = {}
+    pubkey_cache: dict[str, tuple[bytes, ed25519.Ed25519PublicKey]] = {}
     registry: dict[str, str] | None = None
 
     def _load_pubkey(key_id: str):
@@ -1088,8 +1102,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
             obj = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
         except (OSError, ValueError):
             return None
-        pubkey_cache[key_id] = obj
-        return obj
+        pubkey_cache[key_id] = raw_pub, obj
+        return pubkey_cache[key_id]
 
     if lines is not None and segment is not None:
         raise ValueError("supply audit segment or lines, not both")
@@ -1177,7 +1191,13 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                 breaks.append(ChainBreak(n, "no_pubkey", f"key_id {key_id!r}"))
             else:
                 try:
-                    pub.verify(bytes.fromhex(sig), bytes.fromhex(row_hash))
+                    public_key, verifier = pub
+                    signature_bytes, signed_hash = bytes.fromhex(sig), bytes.fromhex(row_hash)
+                    if (_reuse_live_finish_signatures and row_prev == prev and expected_hash == row_hash
+                            and len(signature_bytes) == 64 and len(signed_hash) == 32):
+                        _verify_live_finish_signature(public_key, signature_bytes, signed_hash)
+                    else:
+                        verifier.verify(signature_bytes, signed_hash)
                 except InvalidSignature:
                     breaks.append(ChainBreak(n, "bad_signature", "Ed25519 verify failed"))
                 except ValueError as e:

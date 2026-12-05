@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import math
 import time
 from typing import Any
@@ -11,7 +10,6 @@ from . import external_agents as xa
 from .approval_cards import digest
 from .goal_mutations import LIVE_FINISH_RECOVERY_OPERATION
 
-log = logging.getLogger(__name__)
 _PREPARED_FIELDS = {"state", "cost", "cap", "over_wall", "contained", "outcome",
                     "steps", "occurred_at", "signing_required"}
 
@@ -67,7 +65,7 @@ def deliver_live_finish(
 ) -> dict:
     """Advance a v2 receipt. A failed phase remains recoverable on the same request."""
     from .audit import AuditRefused, EventKind, audit_event, default_audit_log
-    from .live_finish_spend import prune_confirmed_live_spend, settle_live_finish
+    from .live_finish_spend import settle_live_finish
 
     address = {"agent_id": agent_id, "request_hash": request_hash, "operation_id": LIVE_FINISH_RECOVERY_OPERATION}
     effect_id = digest(["external-live-finish-effect/v2", request_hash])
@@ -87,10 +85,18 @@ def deliver_live_finish(
         saved = read()
         return None if saved is None else decode_current(saved)
 
+    def read_prior(prior_goal: int, prior_hash: str) -> dict | None:
+        saved = world._get_live_finish_receipt(
+            prior_goal, agent_id=agent_id, request_hash=prior_hash,
+            operation_id=LIVE_FINISH_RECOVERY_OPERATION,
+        )
+        return None if saved is None else _decode(saved, prior_goal)
+
     if entry["state"] == "prepared":
         try:
             over_budget = settle_live_finish(
                 agent_id=agent_id, goal_id=goal_id, enrollment=enrollment, receipt_id=effect_id,
+                request_hash=request_hash, read_prior=read_prior,
                 cost=entry["cost"], idem=str(run.get("idempotency_key") or "").strip()[:128],
                 over_wall=entry["over_wall"], cap=entry["cap"], read_current=read_current,
             )
@@ -134,11 +140,6 @@ def deliver_live_finish(
     except (AuditRefused, xa.ExternalAgentsDependencyError, OSError) as exc:
         raise xa.ExternalLiveFinishPending from exc
 
-    try:
-        prune_confirmed_live_spend(agent_id=agent_id, enrollment=enrollment, receipt_id=effect_id,
-                                   read_current=read_current)
-    except Exception:  # noqa: BLE001 - a retained marker cannot undo a confirmed finish
-        log.warning("Could not release a confirmed live-finish spend marker")
     if not entry["contained"]:
         xa._observe_drift_run(agent_id, run, outcome=entry["outcome"], cost=entry["cost"])
     return result

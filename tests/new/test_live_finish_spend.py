@@ -15,6 +15,10 @@ _AGENT = "outside-helpdesk"
 _GOAL = 17
 _RECEIPT = "1" * 64
 _OTHER_RECEIPT = "2" * 64
+_THIRD_RECEIPT = "3" * 64
+_REQUEST = "4" * 64
+_OTHER_REQUEST = "5" * 64
+_THIRD_REQUEST = "6" * 64
 _BINDING = ("generation", "a" * 32)
 _LEDGER = "live_finish_spend_acks"
 
@@ -24,6 +28,7 @@ def settlement(monkeypatch):
     store = SimpleNamespace(
         sidecar={_AGENT: {"enrollment_generation": _BINDING[1], "period": "monthly"}},
         locked=False, reads=0, saves=[], current={"state": "prepared"},
+        prior={}, prior_reads=[],
     )
 
     @contextmanager
@@ -56,6 +61,15 @@ def settlement(monkeypatch):
         store.reads += 1
         return deepcopy(store.current)
 
+    def prior(goal_id, request_hash):
+        assert store.locked
+        key = (goal_id, request_hash)
+        store.prior_reads.append(key)
+        saved = store.prior.get(key)
+        if isinstance(saved, Exception):
+            raise saved
+        return deepcopy(saved)
+
     def enrollment(meta):
         return ("generation", meta["enrollment_generation"])
 
@@ -67,21 +81,16 @@ def settlement(monkeypatch):
     monkeypatch.setattr(record_documents, "using_postgres", lambda: False)
 
     store.read_current = current
+    store.read_prior = prior
     store.module = import_module("maverick.live_finish_spend")
     return store
 
 
 def _settle(store, **changes):
-    args = dict(agent_id=_AGENT, goal_id=_GOAL, enrollment=_BINDING, receipt_id=_RECEIPT,
+    args = dict(agent_id=_AGENT, goal_id=_GOAL, enrollment=_BINDING, receipt_id=_RECEIPT, request_hash=_REQUEST,
                 cost=12.50, idem="legacy-run-key", over_wall=True, cap=10.0,
-                read_current=store.read_current)
+                read_current=store.read_current, read_prior=store.read_prior)
     return store.module.settle_live_finish(**(args | changes))
-
-
-def _prune(store, *, receipt_id=_RECEIPT):
-    store.module.prune_confirmed_live_spend(
-        agent_id=_AGENT, enrollment=_BINDING, receipt_id=receipt_id, read_current=store.read_current,
-    )
 
 
 def _state(state, *, goal_id=_GOAL, over_wall=True, over_budget=True):
@@ -98,30 +107,50 @@ def test_first_spend_and_ack_commit_together_and_retry_preserves_a_reset(settlem
     assert meta["spent_dollars"] == meta["period_spent"] == 12.50
     assert meta["runs"] == meta["wall_violations"] == 1
     assert meta["run_keys"] == {"legacy-run-key": _GOAL}
-    assert meta[_LEDGER][_RECEIPT] == {"goal_id": _GOAL, "over_budget": True, "over_wall": True}
+    assert meta[_LEDGER][_RECEIPT] == {
+        "goal_id": _GOAL, "request_hash": _REQUEST, "over_budget": True, "over_wall": True,
+    }
 
     meta.update(period_spent=0, over_budget=False)
     saved = deepcopy(meta)
     assert _settle(store) is True
     assert store.sidecar[_AGENT] == saved
-    assert len(store.saves) == 1 and store.reads == 2
+    assert len(store.saves) == 1 and store.reads == 2 and not store.prior_reads
 
 
-def test_only_fresh_confirmation_prunes_and_a_stale_retry_does_not_reapply(settlement):
+@pytest.mark.parametrize("delivered_state", ["spent", "confirmed"])
+def test_only_fresh_durable_spend_prunes_on_new_charge_and_stale_retry_does_not_reapply(settlement, delivered_state):
     store = settlement
     assert _settle(store) is True
-    assert _settle(store, goal_id=18, receipt_id=_OTHER_RECEIPT, idem="") is True
-    store.current = _state("spent")
-    _prune(store)
+    assert _settle(store, goal_id=18, receipt_id=_OTHER_RECEIPT, request_hash=_OTHER_REQUEST, idem="") is True
     assert set(store.sidecar[_AGENT][_LEDGER]) == {_RECEIPT, _OTHER_RECEIPT}
 
-    store.current = _state("confirmed")
-    _prune(store)
-    assert set(store.sidecar[_AGENT][_LEDGER]) == {_OTHER_RECEIPT}
+    store.prior[(18, _OTHER_REQUEST)] = _state(delivered_state, goal_id=18)
+    assert _settle(store, goal_id=19, receipt_id=_THIRD_RECEIPT, request_hash=_THIRD_REQUEST, idem="") is True
+    assert set(store.sidecar[_AGENT][_LEDGER]) == {_RECEIPT, _THIRD_RECEIPT}
+    assert store.sidecar[_AGENT]["runs"] == 3
+    assert store.sidecar[_AGENT]["spent_dollars"] == 37.50
+    assert store.prior_reads == [(_GOAL, _REQUEST), (18, _OTHER_REQUEST)]
+
+    store.current = store.prior[(18, _OTHER_REQUEST)]
     before = deepcopy(store.sidecar)
-    assert _settle(store) is True
+    assert _settle(store, goal_id=18, receipt_id=_OTHER_RECEIPT, request_hash=_OTHER_REQUEST, idem="") is True
     assert store.sidecar == before
-    assert len(store.saves) == 3 and store.reads == 5
+    assert len(store.saves) == 3 and store.reads == 4 and len(store.prior_reads) == 2
+
+
+@pytest.mark.parametrize("prior_phase", [
+    OSError("fixture prior phase unreadable"), {"state": "prepared"},
+    _state("confirmed", over_budget=False), _state("spent", goal_id=99),
+])
+def test_unavailable_or_unproven_prior_marker_does_not_block_new_charge(settlement, prior_phase):
+    store = settlement
+    assert _settle(store) is True
+    store.prior[(_GOAL, _REQUEST)] = prior_phase
+    assert _settle(store, goal_id=18, receipt_id=_OTHER_RECEIPT, request_hash=_OTHER_REQUEST, idem="") is True
+    assert set(store.sidecar[_AGENT][_LEDGER]) == {_RECEIPT, _OTHER_RECEIPT}
+    assert store.sidecar[_AGENT]["runs"] == 2
+    assert store.prior_reads == [(_GOAL, _REQUEST)]
 
 
 @pytest.mark.parametrize("update", [
@@ -153,5 +182,5 @@ def test_missing_receipt_enrollment_or_conflicting_confirmation_never_writes(set
     assert _settle(store) is True
     store.current = _state("confirmed", over_budget=False)
     with pytest.raises(xa.ExternalLiveFinishPending):
-        _prune(store)
+        _settle(store)
     assert len(store.saves) == 1 and _RECEIPT in store.sidecar[_AGENT][_LEDGER]

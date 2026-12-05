@@ -367,7 +367,10 @@ def _strict_signed_identity_exists(
                 )
             if not exists:
                 continue
-            breaks = verify_chain(path, segment=text) if live_finish else verify_chain(path)
+            breaks = (
+                verify_chain(path, segment=text, _reuse_live_finish_signatures=True)
+                if live_finish else verify_chain(path)
+            )
             if breaks:
                 first = breaks[0]
                 raise ValueError(
@@ -618,7 +621,9 @@ class AuditLog:
                 return True
             return self._append_payload(path, payload, identity)
 
-    def _strict_append(self, path: Path, signer: Any, payload: dict[str, Any]) -> bool:
+    def _strict_append(
+        self, path: Path, signer: Any, payload: dict[str, Any], *, live_finish: bool,
+    ) -> bool:
         """Verify ``path``'s chain and append under one strict rewrite lock.
 
         ``AuditSigner.write`` re-enters this path lock safely, then takes its
@@ -631,7 +636,10 @@ class AuditLog:
         from .signing import verify_chain
 
         with cross_process_lock(path, strict=True):
-            breaks = verify_chain(path)
+            breaks = (
+                verify_chain(path, _reuse_live_finish_signatures=True)
+                if live_finish else verify_chain(path)
+            )
             if breaks:
                 first = breaks[0]
                 raise ValueError(
@@ -686,13 +694,14 @@ class AuditLog:
 
             try:
                 with _governed_identity_lock(self.audit_dir, identity):
+                    live_finish = _is_live_finish_identity(identity)
                     if identity is not None and _strict_signed_identity_exists(
                         self.audit_dir,
                         payload,
                         identity,
                     ):
                         return True
-                    if self._strict_append(path, signer, payload):
+                    if self._strict_append(path, signer, payload, live_finish=live_finish):
                         return True
                     # The day ended under this write: the signer refuses a day
                     # the tip ledger has anchored, so use today's file.
@@ -700,7 +709,9 @@ class AuditLog:
                     if rolled is None or rolled == path:
                         return False
                     signer = self._signer_for(rolled)
-                    return signer is not None and self._strict_append(rolled, signer, payload)
+                    return signer is not None and self._strict_append(
+                        rolled, signer, payload, live_finish=live_finish,
+                    )
             except AuditRefused:
                 raise
             except (OSError, TypeError, ValueError) as error:

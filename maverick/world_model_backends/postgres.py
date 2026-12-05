@@ -2108,7 +2108,8 @@ class PostgresWorldModel:
         """Read the receipt only while its exact finished goal is still owned."""
         owner = f"agent:{agent_id}"
         scope, params = _mutation_tenant_scope("g.tenant_id")
-        with self._tx() as cur:
+        # Only the receipt metadata is selected, not sealed goal fields.
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
             cur.execute(
                 "SELECT r.receipt FROM goals g JOIN goal_mutation_receipts r ON r.goal_id=g.id "
                 "WHERE g.id=%s AND g.owner=%s AND g.status IN ('done', 'blocked') "
@@ -2126,7 +2127,7 @@ class PostgresWorldModel:
         """Advance only the exact receipt for the same owned terminal version."""
         owner = f"agent:{agent_id}"
         scope, params = _mutation_tenant_scope("g.tenant_id")
-        with self._tx() as cur:
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
             # Lock the current goal before the child, in the same order as finish.
             cur.execute(
                 "WITH owned_terminal AS ("
