@@ -166,7 +166,7 @@ def signature_cache():
         cache.cache_clear()
 
 
-def test_strict_writer_reuses_signatures_on_append_and_receipt_check(
+def test_strict_writer_only_verifies_new_rows_on_append_and_receipt_check(
     tmp_path, monkeypatch, signature_cache,
 ):
     path = tmp_path / "2026-08-29.ndjson"
@@ -174,15 +174,15 @@ def test_strict_writer_reuses_signatures_on_append_and_receipt_check(
     assert record(_event(101.0)) is True
     assert record(_event(102.0, live_finish_event_id="a2" * 32)) is True
     assert record(_event(103.0, live_finish_event_id="a3" * 32)) is True
-    assert signature_cache.cache_info().hits == 1
+    assert signature_cache.cache_info().hits == 0
     assert signature_cache.cache_info().misses == 2
 
     assert record(_event(104.0)) is True
-    assert signature_cache.cache_info().hits == 3
+    assert signature_cache.cache_info().hits == 0
     assert signature_cache.cache_info().misses == 3
     assert len(_rows(path)) == 3
     assert verify_chain(path) == []
-    assert signature_cache.cache_info().hits == 3  # Normal forensic reads are untouched.
+    assert signature_cache.cache_info().hits == 0  # Normal forensic reads are untouched.
 
 
 def test_reused_signature_cannot_bypass_fresh_hash_chain_or_key_checks(
@@ -218,3 +218,100 @@ def test_reused_signature_cannot_bypass_fresh_hash_chain_or_key_checks(
     monkeypatch.setattr(signing, "trusted_audit_public_keys", lambda: {first["key_id"]: wrong_public})
     assert check([first, second]) == {"bad_signature"}
     assert signature_cache.cache_info().currsize == 2
+
+
+def test_prefix_requires_exact_bytes_and_rechecks_current_trust_and_source(tmp_path, monkeypatch):
+    path = tmp_path / "2026-08-29.ndjson"
+    record = _sink(path, monkeypatch, signed=True)
+    assert record(_event(101.0, description="Caf\u00e9")) is True
+    assert record(_event(102.0, live_finish_event_id="a2" * 32)) is True
+    rows = _rows(path)
+    # Valid JSON with multibyte UTF-8 and a blank line before the second row.
+    first, second = [json.dumps(row, ensure_ascii=False).encode() + b"\n" for row in rows]
+    exact = first + b"\n" + second
+    path.write_bytes(exact)
+
+    rehashed = []
+    reads = []
+    trust_reads = []
+    canonical_hash = signing.canonical_row_hash
+    segment_text = signing._segment_text
+    trusted_keys = signing.trusted_audit_public_keys()
+
+    def observe_hash(row):
+        rehashed.append(row["ts"])
+        return canonical_hash(row)
+
+    def observe_read(target):
+        reads.append(target)
+        return segment_text(target)
+
+    def observe_trust():
+        trust_reads.append(True)
+        return trusted_keys.copy()
+
+    monkeypatch.setattr(signing, "canonical_row_hash", observe_hash)
+    monkeypatch.setattr(signing, "_segment_text", observe_read)
+    monkeypatch.setattr(signing, "trusted_audit_public_keys", observe_trust)
+
+    def verify():
+        return verify_chain(path, _reuse_live_finish_prefix=True)
+
+    assert verify() == []
+    assert rehashed == [101.0, 102.0]
+    assert verify() == []
+    assert rehashed == [101.0, 102.0]
+    assert reads == [path, path] and len(trust_reads) == 2
+
+    original_stat = path.stat()
+    rewritten = exact.replace(b"success", b"failure", 1)
+    assert len(rewritten) == len(exact)
+    path.write_bytes(rewritten)
+    os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    assert [(b.line_no, b.reason) for b in verify()] == [(1, "bad_hash")]
+    assert rehashed[-2:] == [101.0, 102.0]
+
+    path.write_bytes(exact)
+    trusted_keys["0" * 16] = "f1" * 32  # Even an unused key changes the trust snapshot.
+    rehashed.clear()
+    assert verify() == []
+    assert rehashed == [101.0, 102.0]
+    trusted_keys.pop(rows[0]["key_id"])
+    assert {b.reason for b in verify()} == {"no_pubkey"}
+
+
+def test_prefix_checks_suffix_from_tip_and_never_attests_a_partial_line(tmp_path, monkeypatch):
+    original = tmp_path / "2026-08-29.ndjson"
+    record = _sink(original, monkeypatch, signed=True)
+    assert record(_event(101.0)) is True
+    assert record(_event(102.0, live_finish_event_id="a2" * 32)) is True
+    first, suffix = original.read_bytes().splitlines(keepends=True)
+    path = tmp_path / "2026-08-30.ndjson"
+    path.write_bytes(first)
+
+    rehashed = []
+    canonical_hash = signing.canonical_row_hash
+
+    def observe_hash(row):
+        rehashed.append(row["ts"])
+        return canonical_hash(row)
+
+    monkeypatch.setattr(signing, "canonical_row_hash", observe_hash)
+
+    def verify():
+        return verify_chain(path, _reuse_live_finish_prefix=True)
+
+    assert verify() == []
+    assert rehashed == [101.0]
+    path.write_bytes(first + b"\n" + suffix)
+    assert verify() == []  # Exact prefix plus a valid next row.
+    assert rehashed == [101.0, 102.0]
+
+    path.write_bytes(first + b"\n" + suffix + b"{\"partial\"")
+    assert [(b.line_no, b.reason) for b in verify()] == [(4, "malformed")]
+    assert rehashed[-2:] == [101.0, 102.0]
+
+    path.write_bytes(first)
+    rehashed.clear()
+    assert verify() == []  # Truncation requires a fresh full scan.
+    assert rehashed == [101.0]

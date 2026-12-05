@@ -47,9 +47,10 @@ import logging
 import os
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -1038,6 +1039,43 @@ def _verify_live_finish_signature(public_key: bytes, signature: bytes, signed_ha
     Ed25519PublicKey.from_public_bytes(public_key).verify(signature, signed_hash)
 
 
+@dataclass(frozen=True, slots=True)
+class _VerifiedLiveFinishPrefix:
+    byte_length: int
+    text_length: int
+    digest: bytes
+    trust: bytes
+    line_no: int = 0
+    tip: str = ""
+
+
+_LIVE_FINISH_PREFIX_LIMIT = 128
+_live_finish_prefixes: OrderedDict[Path, _VerifiedLiveFinishPrefix] = OrderedDict()
+_live_finish_prefix_lock = threading.Lock()
+
+
+def _match_live_finish_prefix(
+    path: Path, text: str, trust: bytes,
+) -> tuple[str, str, int, _VerifiedLiveFinishPrefix]:
+    """Retain no bytes or file metadata. Hash the actual newline-ended snapshot."""
+    encoded = memoryview(text.encode("utf-8"))
+    with _live_finish_prefix_lock:
+        saved = _live_finish_prefixes.get(path)
+    hasher = hashlib.sha256()
+    offset, line_no, tip = 0, 0, ""
+    if saved is not None and saved.trust == trust and saved.byte_length <= len(encoded):
+        hasher.update(encoded[:saved.byte_length])
+        if hasher.digest() == saved.digest:
+            offset, line_no, tip = saved.text_length, saved.line_no, saved.tip
+            hasher.update(encoded[saved.byte_length:])
+        else:
+            hasher = hashlib.sha256(encoded)
+    else:
+        hasher.update(encoded)
+    observed = _VerifiedLiveFinishPrefix(len(encoded), len(text), hasher.digest(), trust)
+    return text[offset:], tip, line_no, observed
+
+
 def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     path: Path,
     pubkey_hex: str | None = None,
@@ -1046,6 +1084,7 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     lines: Iterable[str] | None = None,
     max_breaks: int | None = None,
     _reuse_live_finish_signatures: bool = False,
+    _reuse_live_finish_prefix: bool = False,
 ) -> list[ChainBreak]:
     """Walk every line; verify chain links + signatures.
 
@@ -1059,9 +1098,9 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     supports bounded caller-owned snapshot iteration; its read failures propagate
     so the caller cannot turn a partial scan into an intact-chain result.
 
-    The strict live-finish writer may reuse a successful signature check on the
-    same public key and signed bytes. The file, chain and key trust are never
-    cached across verification calls.
+    The strict live-finish writer may reuse completed proof of an exact
+    newline-ended prefix under its segment lock. Each verification still
+    reads the source bytes and independently resolves present key trust.
     """
     if max_breaks is not None and (type(max_breaks) is not int or not 1 <= max_breaks <= 1000):
         raise ValueError("max_breaks must be an integer from 1 to 1000")
@@ -1116,8 +1155,28 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     else:
         text = segment
 
+    start_line = 0
+    observed_prefix: _VerifiedLiveFinishPrefix | None = None
+    if _reuse_live_finish_prefix and lines is None and max_breaks is None and text.endswith("\n"):
+        try:
+            if pubkey_hex is None:
+                current_registry = dict(trusted_audit_public_keys())
+                keys = json.dumps(current_registry, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                trust = hashlib.sha256(b"registry\0" + keys).digest()
+                registry = current_registry
+            else:
+                trust = hashlib.sha256(b"explicit\0" + bytes.fromhex(pubkey_hex)).digest()
+            path_key = path.absolute()
+            text, prev, start_line, observed_prefix = _match_live_finish_prefix(path_key, text, trust)
+        except (OSError, ValueError, TypeError):
+            # No current attestation available. The ordinary validation below
+            # still determines whether the segment and its keys are readable.
+            pass
+
+    line_no = start_line
     with (nullcontext(lines) if lines is not None else io.StringIO(text)) as f:
-        for n, line in enumerate(f, start=1):
+        for n, line in enumerate(f, start=start_line + 1):
+            line_no = n
             if max_breaks is not None and len(breaks) >= max_breaks:
                 break  # nonempty failure result; never claim the remaining scan passed
             if not line.strip():
@@ -1193,7 +1252,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                 try:
                     public_key, verifier = pub
                     signature_bytes, signed_hash = bytes.fromhex(sig), bytes.fromhex(row_hash)
-                    if (_reuse_live_finish_signatures and row_prev == prev and expected_hash == row_hash
+                    if ((_reuse_live_finish_signatures or _reuse_live_finish_prefix)
+                            and row_prev == prev and expected_hash == row_hash
                             and len(signature_bytes) == 64 and len(signed_hash) == 32):
                         _verify_live_finish_signature(public_key, signature_bytes, signed_hash)
                     else:
@@ -1207,6 +1267,12 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                     # a tamper-evidence tool should do).
                     breaks.append(ChainBreak(n, "bad_signature", f"malformed sig/hash: {e}"))
             prev = row_hash
+    if observed_prefix is not None and not breaks:
+        with _live_finish_prefix_lock:
+            _live_finish_prefixes[path_key] = replace(observed_prefix, line_no=line_no, tip=prev)
+            _live_finish_prefixes.move_to_end(path_key)
+            if len(_live_finish_prefixes) > _LIVE_FINISH_PREFIX_LIMIT:
+                _live_finish_prefixes.popitem(last=False)
     return breaks
 
 

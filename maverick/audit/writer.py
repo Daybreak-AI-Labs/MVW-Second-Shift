@@ -368,7 +368,7 @@ def _strict_signed_identity_exists(
             if not exists:
                 continue
             breaks = (
-                verify_chain(path, segment=text, _reuse_live_finish_signatures=True)
+                verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
                 if live_finish else verify_chain(path)
             )
             if breaks:
@@ -637,7 +637,7 @@ class AuditLog:
 
         with cross_process_lock(path, strict=True):
             breaks = (
-                verify_chain(path, _reuse_live_finish_signatures=True)
+                verify_chain(path, _reuse_live_finish_prefix=True)
                 if live_finish else verify_chain(path)
             )
             if breaks:
