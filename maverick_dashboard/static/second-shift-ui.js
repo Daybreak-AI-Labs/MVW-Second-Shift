@@ -1085,6 +1085,7 @@
       let haltScope = null;
       let reviewing = false;
       let pending = false;
+      let statusRevision = 0;
       // Every status read owns a generation.  A later-started poll or the
       // post-mutation verification supersedes every older in-flight read, so a
       // slow interval request cannot repaint stale state over newer evidence.
@@ -1111,6 +1112,7 @@
         if (resume) resume.addEventListener('click', function (ev) { ev.preventDefault(); pill.click(); });
       }
       function render(state, detail) {
+        if (state !== haltState) statusRevision += 1;
         haltState = state;
         const armed = state === 'armed';
         const known = state === 'armed' || state === 'clear';
@@ -1218,6 +1220,7 @@
         }
         const wasArmed = haltState === 'armed';
         const reviewedScope = haltScope;
+        const reviewedRevision = statusRevision;
         const consequence = wasArmed
           ? reviewedScope === 'cluster'
             ? 'Resume work across connected workers? This turns off the emergency stop, and agents allowed by policy can start working again.'
@@ -1238,7 +1241,7 @@
             mvToast(productText('Second Shift could not verify the emergency stop. No change was sent. Check its status and try again.'), { error: true });
             return;
           }
-          if (haltScope !== reviewedScope || (haltState === 'armed') !== wasArmed) {
+          if (statusRevision !== reviewedRevision || haltScope !== reviewedScope) {
             mvToast(productText('The emergency stop changed during review. No change was sent. Check its status and review again.'), { error: true });
             return;
           }
