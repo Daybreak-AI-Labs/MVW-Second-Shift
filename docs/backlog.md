@@ -2054,6 +2054,66 @@ The start path does not check a false append result, and the healthy
 restart check does not cover that case. Keep signed expiry delivery and
 the hosted speed gates open.
 
+## Forty-eighth local verification pass
+
+For SS-07 and SS-12, a strict live finish now selects its file and signer
+under the local audit sink lock, then releases that lock before taking the
+shared identity guard. An unrelated signed start can proceed while a finish
+waits there. Signed appends take the day, signer and append locks in
+the same order. Exact receipt checks, signed-chain verification and the
+durable append still run under their existing file and identity guards.
+Other strict audit kinds keep their existing sink-lock scope.
+
+At a day boundary a live finish releases the identity guard before selecting
+a new writer, then repeats exact retained-event verification under a fresh
+guard. This matters when the first append is visible after a failed flush
+or when an authorized retry wins the gap. The old code could append the
+same finish to the next day's file. The new tests prove the original row is
+re-flushed, not copied, and the chain still verifies. A same-day
+unconfirmed append still gets no successful acknowledgment on that attempt.
+[Writer lock and rollover regressions](../tests/new/test_live_finish_audit_lock_scope.py) ·
+[Signer lock order and durability](../tests/new/test_audit_signer_lock_order.py).
+The focused audit group passed 90 tests in both security postures. Its
+baseline controls reproduced the held sink, the old signer lock order,
+and the extra rollover row when a flush acknowledgment was lost.
+The full PostgreSQL suites on frozen `a4289d3` each passed 5,565 tests with
+63 skips in the default and secure-default postures. Ruff and whitespace
+checks also passed.
+
+In the matched signed local burst, finish p95 moved from 4.950 to 3.456
+seconds and from 4.494 to 3.773 seconds. Starts and slowest-page p95 also
+improved in both run orders. Finish wait on the local sink fell from
+921–1,399 ms to under 0.01 ms p95, while wait on the shared identity guard
+grew. The local comparison does not establish a hosted speed pass.
+[Matched audit lock timings](mvw-performance.md#let-live-starts-pass-a-waiting-finish).
+
+On the installed `a4289d3` wheel, a fixture withheld the acknowledgment
+after a real signed finish append. The first request returned HTTP 503.
+After restart the same authenticated request returned HTTP 200 twice.
+A changed result, changed request key and another agent were refused.
+SQLite and encrypted PostgreSQL each kept one original signed start, one
+original signed finish, one episode and one $0.37 charge. The exact audit
+rows and chain verified after both restarts. PostgreSQL kept row-level
+security active and goal text encrypted, and the same-name neighbor's
+$0.11 run was unchanged.
+
+After the second restart the signed viewer could look up the exact agent
+in Copilot and open its native scorecard to see the same single result as
+the operator. No write or management control was offered to the viewer.
+Approval access and wrong-origin refusal were also unchanged.
+
+The same build restarted the loopback sample and passed both health
+probes. The original SQLite rows, settings, eight audit history files,
+six agents, and four pending approvals were preserved.
+
+Next, measure the cost of each worker's first signed-chain verification
+under the shared identity guard. Test whether warming an exact prefix
+outside that guard can shorten the critical section. The authoritative
+check must still reread current bytes and trusted keys under the existing
+locks, verify the suffix or fall back to a full scan, and flush the signed row
+before success. Keep failed live-start audit acknowledgment, signed expiry
+delivery and the hosted page gates open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

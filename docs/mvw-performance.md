@@ -1735,3 +1735,46 @@ heartbeat also makes five synchronous worker hops. The response-validation
 worker did less than 0.11 ms of measured work at p95 while dispatch and
 resume waited tens of milliseconds. Measure a shorter response path
 separately without changing the validated response or permission checks.
+
+### Let live starts pass a waiting finish
+
+Frozen `a330343` and `a4289d3` ran in baseline, candidate, candidate,
+baseline order. The same primed fixture used four native workers and 500
+pinned signed page reads, 25 measured live workflows and one signed Teams
+decision per arm. All 2,000 documents, 100 workflows and four decisions
+succeeded. Each measured finish still exercised prior spend cleanup.
+
+The new live-finish writer pins its segment and signer under the local
+sink lock. It releases that lock before acquiring the identity guard.
+Signed append always takes a day lock before the signer mutex and append
+handle. An anchored-day fallback releases the identity guard before
+selecting a fresh signer, then reacquires the guard and repeats exact
+receipt proof. This keeps chain verification and flushing in place.
+
+| Local p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Live start, full HTTP | 2.094 s | 1.625 s | 2.227 s | 1.622 s |
+| Heartbeat, full HTTP | 539 ms | 491 ms | 527 ms | 601 ms |
+| Live finish, full HTTP | 4.950 s | 3.456 s | 4.494 s | 3.773 s |
+| Slowest signed burst document | 10.100 s | 7.278 s | 9.303 s | 8.175 s |
+| Start wait for local sink lock | 849 ms | 781 ms | 884 ms | 603 ms |
+| Finish wait for local sink lock | 921 ms | <0.01 ms | 1,399 ms | <0.01 ms |
+| Finish wait for shared identity guard | 843 ms | 1,531 ms | 1,400 ms | 1,649 ms |
+
+The local sink queue for finishes nearly disappeared. Finishes can reach
+the shared guard without that queue and waited longer there in both orders.
+Starts, finishes and the slowest document were faster in the two
+matched runs. Heartbeats did not improve consistently. Shared CPU usage
+and throttling varied, and the nested wait spans overlap. Do not ascribe
+the entire HTTP improvement to the lock change or treat this as a hosted
+speed-gate result. The shared identity guard and same-day serialization
+are the next places to measure. Do not weaken the exact retained proof or
+durable flush to reduce those waits.
+
+In the candidate arms, the exact lookup in this one-day fixture was
+59 and 68 ms p95. The proof inside the strict day section was 699 and
+411 ms p95, and each worker's first observed finish had its largest proof
+span. That suggests a cold verification cost, but the trace did not count
+prefix hits or verified suffix rows. Measure those directly in a separate
+cold-versus-warmed test before changing the shared guard. A warm result
+cannot acknowledge a receipt by itself.
