@@ -384,6 +384,12 @@ If the required locks cannot be obtained, refuse before staging trust.
 Native Factory release is the path to verify first. Check that a rollback
 build cannot treat a private staged receipt as active trust or expose it
 through ordinary enrollment recovery.
+Before a writer can stage either record, administrator and responder
+actions to restore access, reset spending, or remove an enrollment must
+leave private reservations untouched, even when only one of the records
+was saved. Confirm the refusal before any trust, gateway, revocation,
+quarantine, or audit change, and confirm those actions still work on an
+ordinary enrollment with the right permissions.
 Retirement and export-time key creation also need that ownership check
 before changing an enrollment. Verify those separately. In-panel release
 remains open.
@@ -4044,6 +4050,47 @@ restart. The browser made no external requests. The fixture and
 listener were removed. This verifies the read and generic recovery
 boundary, not authorized control mutations, rollback or a Factory
 release.
+
+## Eighty-seventh local verification pass
+
+For SS-05 and SS-10, the dormant draft `252f052` (local branch
+`codex/factory-reservation-admin-guard`) adds two refusal checks for
+ordinary gateway release and budget reset. Each reads the exact stored
+sidecar entry under its existing lock and treats a marked reservation
+as missing before changing it, recording an event, or resolving an
+incident. The existing security-containment and role checks still apply.
+An authorized administrator can release or reset an ordinary enrollment
+without changing the neighboring reservation. The candidate passed 24
+focused tests with one PostgreSQL-only skip in each SQLite posture.
+The protected ordinary release, spending meters, and reviewed recovery
+checks are included. Ruff and whitespace checks passed.
+
+The exact candidate also passed six tests per posture against a
+disposable PostgreSQL 16 instance with a restricted login. The signed
+refusals left raw record revisions unchanged. Successful ordinary
+release and reset wrote exactly two signed events, kept the other
+records unchanged, and persisted through a fresh database connection.
+The fixture used the actual PostgreSQL record store, not path files.
+
+An offline-installed wheel of `252f052` passed signed Chromium and
+SQLite checks on both sides of a clean restart. The Administrator's
+two reserved actions returned the same refusal as a missing enrollment,
+before and after restart, with no writes, audit entries, or incident
+changes for the reservation. Viewer and Auditor could not perform the
+actions. Canceling each native ordinary action sent no request. The
+Administrator released the ordinary agent before restart and reset
+its spending after restart. The reset preserved lifetime spend. The
+Auditor verified exactly the two signed actions. Both process starts
+passed readiness and liveness, and the disposable fixture was removed.
+
+This draft does not change trust restore, responder Resume or Release,
+or removal of a split reservation. Verify refusal before their first
+durable effect, including when the managed entry or the sidecar is the
+only record that was saved. The tests-only draft `c607ec8` covers Trust
+restore and unregister with six signed refusal cases and two ordinary
+controls. Syntax, Ruff and whitespace passed. The new cases await the
+write guards. The Factory writer and rollback proof are still open.
+The local preview did not change.
 
 ## Previous work carried forward
 
