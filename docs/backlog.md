@@ -3980,6 +3980,36 @@ change raw enrollment storage. Ruff and whitespace checks passed.
 Its 12 regression cases, installed restart and rollback compatibility
 remain unverified.
 
+## Eighty-fifth local verification pass
+
+For SS-12, one real ordered comparison ran the existing 211-request
+driver and the separate preparation overlay against the same frozen
+`65f7def` application. The control put 200 originals inside the
+200 ms client submission window. The overlay put 145 inside it.
+All 11 cold workflows missed the window in both arms, and the latest
+original moved from 203.60 to 214.37 ms. Both arms verified all 200
+original native page connections, ten live workflows and one Teams
+decision, including exact signed receipts and persisted outcomes after
+restart. An earlier overlay invocation was refused at the port check
+before dispatching anything. The fresh equivalent copy ran after
+the port cleared. No measured work was retried. Both owned fixtures
+were cleaned, the overlay was not promoted and the preview was unchanged.
+This does not qualify any Round 4 speed target.
+[Client submission comparison](mvw-performance.md#place-the-same-211-original-requests-in-one-release-window).
+
+For SS-05 and SS-10, the corrected, integrated Factory guard draft
+(`5396acd`) explicitly refuses a marked exact Studio reference instead
+of routing it through the policy for an agent that is not enrolled.
+It also keeps the marker out of ordinary enrollment views and
+recovery. In each posture, 14 focused SQLite cases and four real
+PostgreSQL cases passed. The ordinary compatibility run passed 90
+tests with eight skips per posture. The PostgreSQL test proved
+application workspace-key scope under a restricted login and ordinary
+signed recovery. This
+record table does not use row-level security. The disposable fixture
+was cleaned. An installed role and restart check, rollback, and the
+Factory staging writer remain open. The draft is not in the preview.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

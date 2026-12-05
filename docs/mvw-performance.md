@@ -2622,3 +2622,47 @@ ports and private fixture inputs were cleaned up. This is a bounded local
 diagnostic, not a current Round 4 or hosted result. Keep the draft off the
 preview. Improve placement and tail measurement before considering a
 new candidate, without weakening the existing stop and expiry behavior.
+
+### Place the same 211 original requests in one release window
+
+One ordered local comparison ran the original warmed-page driver and
+the prepared-workflow overlay against the same frozen application
+revision (`65f7def`). Both released the same 200 signed page requests
+on their original warm connections, ten live starts and one signed
+Teams decision. The eleven workflow connections stayed cold. The
+overlay prepared their request objects and parked each continuation
+before the common release. The original 200 ms first-write requirement
+was unchanged. App, database and driver shared the workspace's
+four-effective-CPU cap on separately pinned cores.
+
+| Original first writes within 200 ms | Control | Prepared workflow requests |
+| --- | ---: | ---: |
+| Home | 56 / 56 | 41 / 56 |
+| Outside agents | 56 / 56 | 40 / 56 |
+| Approvals | 56 / 56 | 40 / 56 |
+| Audit | 32 / 32 | 24 / 32 |
+| Live starts and Teams | 0 / 11 | 0 / 11 |
+| Total | 200 / 211 | 145 / 211 |
+
+Both arms recorded all 211 original HTTP/1.1 header writes. The last
+completed at 203.60 ms in the control and 214.37 ms with the overlay.
+For the ten live starts, the median client interval from task offer
+to the TCP-start callback moved from 80.78 to 75.34 ms. The median
+from TCP-start to TCP-complete moved from 37.80 to 51.65 ms. Those
+callbacks include driver scheduling and are not network handshake or
+server processing times. One ordered pair does not identify the cause
+of the variation. Neither arm passed, and the overlay was not adopted.
+
+Both arms verified the 200 complete signed pages on their original
+native worker connections, the ten live terminals and the Teams
+decision. Each produced the expected signed start, finish, episode,
+charge and decision receipts. Fresh restricted PostgreSQL reads and
+clean native restart confirmed the persisted outcomes. The first
+overlay invocation stopped at the port check before launching work.
+The fresh byte-identical copy ran after the ports cleared. No measured
+arm was retried, and the original fixture data and ports were cleared.
+
+This was a client submission diagnostic, not a page or browser
+latency comparison. Neither the control nor the overlay qualifies
+Round 4. A reliable next mixed comparison needs separate load-driver
+capacity alongside the documented app and PostgreSQL resource budgets.
