@@ -4010,6 +4010,41 @@ record table does not use row-level security. The disposable fixture
 was cleaned. An installed role and restart check, rollback, and the
 Factory staging writer remain open. The draft is not in the preview.
 
+## Eighty-sixth local verification pass
+
+For SS-12, the current workspace has four effective CPUs and 16 GiB
+shared by the app, database, driver and operating system. The Azure
+kit's app budget is 4 vCPU and 8 GiB, and PostgreSQL's is 2 vCPU and
+8 GiB. The extra affinity ID does not increase the CPU quota. A
+standalone local smoke can still check workflows, but the original
+Round 4 speed targets need an approved runner with those separate
+budgets and spare capacity for the load driver. Do not rerun the
+held 211-request overlay to qualify release latency.
+
+For SS-05 and SS-10, source review confirmed that `5396acd` is a
+dormant read and recovery guard. Some existing administrator write
+paths still act on raw stored reservations, including budget reset
+and trust restore. The guard is not a safe rollback build for a
+live Factory staging writer. Focused release and budget-reset
+refusal tests are staged in `f187b4c`. Their sentinels prevent
+changes or audit effects in the test if a guard is missing. They
+have not run, and no writer has been enabled.
+
+The offline-installed `5396acd` wheel passed signed Chromium
+checks on a disposable SQLite fixture. Viewer, Administrator and
+Auditor sessions survived a clean process restart. Outside agents,
+exact detail, Copilot, Home, Drift and switching showed the ordinary
+enrollment while keeping the Factory reservation hidden. The
+Administrator could recover their own ordinary reviewed enrollment
+once. Generic recovery of the Factory reservation was refused
+before and after restart. Its managed and roster records stayed
+unchanged, with no Factory audit event, activation or key. The
+Auditor verified the one ordinary signed enrollment event after
+restart. The browser made no external requests. The fixture and
+listener were removed. This verifies the read and generic recovery
+boundary, not authorized control mutations, rollback or a Factory
+release.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
