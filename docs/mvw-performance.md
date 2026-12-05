@@ -1632,3 +1632,59 @@ finish before the measured burst and keep the same agent keys. For the
 sustained variant, run successive start, heartbeat and finish cycles per
 enrollment. The one-call report loop does not exercise marker cleanup and
 should not stand in for this test.
+
+### Live-run expiry and scorecard store reuse
+
+The first matched comparison used frozen `dacd333` and `caf16ae` in
+baseline, candidate, candidate, baseline order. Each arm sent 500 signed
+document requests to the same four worker slots, ran 25 live agent
+workflows, and decided one signed Teams card. An untimed finish for each of
+the same 25 enrollments left a prior spend acknowledgment. The measured
+finishes proved their normal prior-marker cleanup, and all requests
+completed in both orders. A separate serial read of 25 exact signed
+scorecards followed the burst. This is a prepared mixed burst, not the
+Round 4 steady test or a hosted browser check.
+
+The first expiry build increased slowest document p95 from 7.375 to 8.058
+seconds and from 7.488 to 8.248 seconds in the matched orders. It opened
+a new PostgreSQL world on each expiry scan. The four observed natural
+ticks each ran 79 driver statements. The two that overlapped the mixed
+bursts took 1.627 and 1.941 seconds of wall time. Those spans include
+contention and scheduling, not just database execution. The separate
+scorecard reads also opened a world, using 106 driver statements per
+request compared with 104 before the new status projection.
+
+The follow-up uses the already initialized dashboard store for the timer
+and scorecard. The timer still binds the deployment workspace before the
+lookup. Scorecards still validate page permission and retain scoped goal,
+expiry, and accounting reads. The change removes redundant backend
+initialization. It does not cache permissions, deadlines, or status results.
+
+The exact `e3c5845` build repeated both orders against `dacd333`. Its four
+natural timer ticks ran two driver statements each. The two overlapping
+ticks took 52.669 and 52.623 ms of wall time. Each scorecard used 29 driver
+statements instead of 104 before the expiry change or 106 before store
+reuse. All 2,000 documents, 100 measured live workflows and four Teams
+decisions succeeded in the final comparison.
+
+| Local p95 | Baseline A | Store reuse A | Baseline B | Store reuse B |
+| --- | ---: | ---: | ---: | ---: |
+| Exact signed scorecard, separate serial reads | 226 ms | 94 ms | 228 ms | 164 ms |
+| Live start | 1.668 s | 1.903 s | 1.430 s | 1.654 s |
+| Heartbeat | 439 ms | 525 ms | 466 ms | 661 ms |
+| Live finish | 3.787 s | 3.215 s | 4.107 s | 3.606 s |
+| Slowest signed burst document | 7.058 s | 7.267 s | 7.764 s | 7.662 s |
+
+The signed scorecard improved in both orders, and the timer no longer
+pays for backend initialization. Start and heartbeat still lost time in
+both pairs. Finish improved in these pairs, but this does not establish a
+serial or steady speed pass. The slowest document improved in only one
+order. The ordinary timer sample does not test a deployment with a large
+backlog of overdue runs. The nested heartbeat store span moved from 114 to
+96 ms p95 in one pair and from 121 to 197 ms in the other, even though the
+typical driver statement count was unchanged. Do not attribute the whole
+heartbeat regression to its row lock. The candidate's three slowest start
+replies by server arrival-to-headers in each order spent 728–997 ms in the
+signed audit sink. Separate audit contention, authorization, and worker
+scheduling before changing locks.
+The hosted page gate remains open.

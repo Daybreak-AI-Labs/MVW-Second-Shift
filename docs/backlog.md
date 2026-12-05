@@ -264,19 +264,22 @@ or edited, still require review. No new approval or client key is needed.
 [.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
 
-For SS-05 and SS-07, **P1 · Expire live runs that stop checking in** is open.
-A forgotten run should stop authorizing work when its heartbeat window
-elapses, and its owner should see the resulting state. A local SQLite app
-with a one-second window still showed the run as active and accepted its
-heartbeat after more than two seconds idle. Startup does not schedule a
-live-run expiry job. Verify that fresh heartbeats extend only the owned live
-run, a late heartbeat cannot revive an expired one, a disabled window keeps
-its documented behavior, and expiry and finish cannot overwrite each other.
-Do not expire other work merely because it is owned by an agent. Check
-exact scoped records and audit evidence across restart. Copilot can show
-the saved state only through its existing read permissions.
+For SS-05 and SS-07, **P1 · Expire live runs that stop checking in**. A
+forgotten run should stop authorizing work when its heartbeat window elapses,
+and its owner should see the resulting state. The baseline accepted a late
+heartbeat after more than two seconds idle with a one-second window. The
+new path accepts check-ins only for explicitly marked live runs and checks
+the exact deadline before updating a heartbeat or completing a first finish.
+The dashboard's timer persists the stop without an incoming request. The
+scorecard shows the saved state and last check-in, also reachable through the
+same exact agent lookup in Copilot. Other work with the same owner is not
+inferred to be live, including work started before this marker existed.
+Keep unmarked rows out of automatic expiry. Track delivery of the expiry
+history to the signed Audit surface separately from the Operating Record.
 [Startup and timers](../maverick_dashboard/app.py) ·
-[Outside agent lifecycle](../maverick/external_agents.py).
+[Outside agent lifecycle](../maverick/external_agents.py) ·
+[Idle-run behavior](connect-an-agent.md#live-runs-and-check-ins) ·
+[Expiry verification](#forty-sixth-local-verification-pass).
 
 ## Release, load and external verification
 
@@ -1927,13 +1930,74 @@ Copilot navigation, use the exact enrolled ID shown on the scorecard.
 These are read-only checks. The interruption tests use disposable local
 accounts and stores, not the sample agents.
 
-Next, stop overdue heartbeats from extending work. Use an explicit live-run
-marker so a sweep cannot block unrelated work that happens to have an
-agent owner. Keep old unknown receipts out of automatic replay. For
-performance, reduce waits under the spend fence and audit identity lock
-without weakening replay proof or authorization. Test repeated finishes by
-the same agents so the sustained workload includes marker cleanup. Recheck
-the hosted page gates on the target resources.
+The next pass stops overdue heartbeats from extending work. It keeps old
+unknown finish receipts out of automatic replay. Reducing waits under the
+spend fence and audit identity lock remains open.
+
+## Forty-sixth local verification pass
+
+For SS-05 and SS-07, a live start saves an exact agent-owned origin and the
+initial heartbeat in one transaction. The first heartbeat starts after
+storage admission, not while the start is waiting for a write lock. A late
+heartbeat or first finish refuses to continue, saves one blocked result and
+one evidence event in the Operating Record, and does not fabricate a
+completed episode or billable charge. A successful earlier finish can still
+return its original receipt. The leased timer checks only the deployment
+workspace and saves a bounded batch without agent traffic.
+
+The stop and its evidence event commit together. The tests cover SQLite and
+PostgreSQL, including forced row-level security with a separate workspace,
+zero and unreadable windows, the exact deadline, blocked and reopened runs,
+fresh review state, failure rollback, a finish racing the timer, and
+unrelated work sharing the same owner. The scorecard reports unavailable
+status if an actual marked run has an unreadable last check-in. It does not
+silently drop that run. A live stop is recorded in the Operating Record.
+It does not yet have a separate signed Audit entry.
+[Idle-run regressions](../tests/new/test_live_external_idle_expiry.py) ·
+[Timer and leader tests](../tests/new/test_live_run_expiry_timer.py) ·
+[Scorecard and Copilot role tests](../tests/new/test_external_agent_live_scorecard.py).
+On frozen `e3c5845`, the complete default and secure-default suites each
+reported 5,522 passed and 63 skipped against separate disposable PostgreSQL
+instances. Ruff and whitespace checks passed.
+
+The installed `e3c5845` wheel passed on SQLite and on encrypted PostgreSQL
+with forced row-level security and two native dashboard workers. A read-only
+database witness saw one expiry without another agent or browser request.
+With the fixture window set to two seconds, it observed the stop after
+2.192 seconds on SQLite and 2.950 seconds on PostgreSQL. The last check-in
+did not change. A late heartbeat said to stop, the first late finish was
+refused, and the run had no episode or charge. Another same-name agent's
+$0.11 completed run and unrelated pending work with the same owner were
+unchanged.
+
+After clean restart, the signed operator and viewer could find the correct
+scorecards. The viewer could use Copilot's exact ID lookup to open the same
+one and see the saved expiry. Hiding Outside agents blocked native page and
+Copilot navigation. The backing JSON still follows the existing view
+permission and does not allow an unauthenticated request. The scorecard
+adds no Copilot write or new permission.
+
+For SS-12, the first expiry build reopened PostgreSQL on each timer tick,
+and the signed scorecard repeated backend initialization on each read.
+The follow-up reuses the dashboard store without reusing role decisions,
+deadlines, or status. Routine ticks went from 79 driver statements to two.
+The exact scorecard went from 104 statements before expiry to 29 with
+expiry and store reuse. Its serial p95 fell from 226–228 to 94–164 ms in
+the final matched local orders. The primed 500-arrival burst had no
+repeatable slowest-page win. Live start and heartbeat still need work.
+[Matched performance evidence](mvw-performance.md#live-run-expiry-and-scorecard-store-reuse).
+
+The sample preview restarted on the same build, with both health probes
+returning success. Its original SQLite rows, configuration and eight audit
+history files were preserved. The six agents and four pending approvals
+remain available on the loopback preview. To check the interface, open
+**Outside agents** and select an exact agent ID. A connected agent with a
+new live run shows **Live run status** above **Recent tasks**.
+
+Next, make the durable expiry evidence deliver a signed Audit entry without
+letting a pending audit reopen or repeat the stop. Keep unknown legacy runs
+out of automatic expiry. Improve start and heartbeat latency measured at
+each phase, and recheck the hosted speed gates on target resources.
 
 ## Previous work carried forward
 
