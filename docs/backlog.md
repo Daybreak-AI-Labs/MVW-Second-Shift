@@ -4397,6 +4397,59 @@ REST admission cases, with refusal before body admission or downstream
 work and a separate eligible control. Syntax, Ruff and whitespace
 checks passed. The tests have not run. The local preview did not change.
 
+## Ninety-fourth local verification pass
+
+For SS-05 and SS-10, the dormant `c81876a` draft on
+`codex/factory-reservation-rest-admission-guard` checks the exact stored
+roster for a reservation after the existing REST bearer verifier has
+resolved an identity. It checks before publishing the identity or
+taking a body slot. Marked or unreadable records return the same
+generic unauthorized response as an invalid credential. The full
+effective trust registry remains visible to the credential matcher,
+so the check cannot turn an ambiguous match into a unique one. An
+ordinary unmarked trust entry with no roster row keeps its existing
+admission behavior. This applies to opaque REST bearers and the
+platform JWT branch, not signed-body authentication or other transports.
+
+The PostgreSQL path requests the managed trust and roster documents
+together, feeds the saved trust through the same strict config and
+registry validation, and checks the roster only after a successful
+credential match. The SQLite path keeps its existing private-file
+trust checks. Admission also refuses duplicate fields in the roster
+instead of choosing one value. This is not a latency benchmark.
+
+The exact build passed 290 focused SQLite tests with three skips in
+each posture. The label-only cases checked all six routes before body,
+rate or business work, including a null marker, unreadable or duplicate
+roster, an ambiguous matcher, the JWT verifier branch, and eligible
+ordinary controls. Repository Ruff and whitespace checks passed.
+
+The exact candidate passed thirteen cases per posture against
+restricted PostgreSQL 16. Across 22 requests in each posture, the warm
+authentication step used one pool checkout and one combined select for
+the two workspace records, with no other named-record query in that
+step. Scoped and neighboring records stayed unchanged after the
+requests and a fresh pool. The fixture used verifier stand-ins, not
+issued credentials. It did not measure downstream, cold-start, or
+end-to-end performance. The disposable database was removed.
+
+On the exact installed SQLite wheel, guarded loopback requests repeated
+the resolver-label checks across a clean restart. Sixteen resolved
+marked or null-marker requests, including the JWT-shaped stand-in,
+matched the generic private response for unknown labels. None reached
+application body receive, body-slot, rate or business work. The ordinary
+control reached the normal body and rate gates and a mocked screen
+handler on both starts. The authority records stayed unchanged. This
+was an installed REST check, not a test with an issued access key or a
+live platform issuer.
+
+The proof covers the first admission decision, not a marker appearing
+after admission or later writer effects. A fresh post-body check and
+last-seen write recheck are specified in the tests-only `5f813a0`
+draft. Its eight cases passed static checks but have not run. Later
+writer effects, no-key export, a Factory writer and rollback remain
+open. The local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
