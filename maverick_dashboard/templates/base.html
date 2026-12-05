@@ -104,7 +104,8 @@
   {% set _copilot_discovery = _copilot_agents and (viewer_admin | default(false)) %}
   {% set _copilot_settings = (viewer_admin | default(false)) and can_open_page is defined and can_open_page('/settings') %}
   {% set _copilot_models = can_open_page is defined and can_open_page('/models') %}
-  {% set _can_use_copilot = _copilot_agents or _copilot_approvals or _copilot_audit or _copilot_settings or _copilot_models %}
+  {% set _copilot_owned_agents = copilot_owned_agents | default(false) %}
+  {% set _can_use_copilot = _copilot_agents or _copilot_approvals or _copilot_audit or _copilot_settings or _copilot_models or _copilot_owned_agents %}
   {% if _can_use_copilot %}{% include "_workspace_copilot.html" %}{% endif %}
   <script src="{{ asset('second-shift-ui.js') }}"></script>
   {% if _session %}<script src="{{ asset('second-shift-session.js') }}" defer></script>{% endif %}

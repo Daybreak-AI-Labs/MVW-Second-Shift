@@ -13,6 +13,7 @@
   </div>
   {% set _kinds = [
     ('agent', 'Agent', 'Agent ID', 'Find agent', 64) if _copilot_agents else none,
+    ('owned-agent', 'Agent I own', 'Agent ID', 'Find my agent', 64) if _copilot_owned_agents else none,
     ('approval', 'Approval', 'Approval ID', 'Find approval', 10) if _copilot_approvals else none,
     ('discovery', 'Platform discovery', 'Platform record', 'Find discovery', 541) if _copilot_discovery else none,
     ('audit', 'Audit entry', 'Audit entry link', 'Find audit entry', 512) if _copilot_audit else none,
@@ -49,6 +50,7 @@
     </div>
     <small class="muted" id="workspace-copilot-id-help"{% if _settings_first %} hidden{% endif %}><span id="workspace-copilot-help-caption">{{ 'Paste the entry link from' if _kind == 'audit' else 'Use the exact name shown in' if _kind == 'model' else 'Use the ID shown in' }}</span>
       {% if _copilot_agents %}<a id="workspace-copilot-agent-help" href="/external-agents"{% if _kind not in ['agent', 'discovery'] %} hidden{% endif %}>Outside agents</a>{% endif %}
+      {% if _copilot_owned_agents %}<a id="workspace-copilot-owned-agent-help" href="/my-agents"{% if _kind != 'owned-agent' %} hidden{% endif %}>My agents</a>{% endif %}
       {% if _copilot_approvals %}<a id="workspace-copilot-approval-help" href="/approvals"{% if _kind != 'approval' %} hidden{% endif %}>Approvals</a>{% endif %}
       {% if _copilot_audit %}<a id="workspace-copilot-audit-help" href="/audit"{% if _kind != 'audit' %} hidden{% endif %}>Audit trail</a>{% endif %}
       {% if _copilot_models %}<a id="workspace-copilot-model-help" href="/models"{% if _kind != 'model' %} hidden{% endif %}>Models</a>{% endif %}.

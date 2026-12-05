@@ -92,10 +92,11 @@ class _CallbackAccessLogFilter(logging.Filter):
             path, separator, _query = args[2].partition("?")
             # Suffix matching also covers an application mounted under a prefix.
             # Login can carry a nested callback query. Free-form model names
-            # can contain unsaved text that the lookup has not yet validated.
+            # and unvalidated owned-agent IDs can contain private pasted text.
             # Exact approval review IDs can identify private employee work.
             if separator and unquote(path).rstrip("/").endswith(
-                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model", "/approvals")
+                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model",
+                 "/api/v1/workspace-copilot/owned-agent", "/approvals")
             ):
                 record.args = (*args[:2], f"{path}?[redacted]", *args[3:])
         return True
@@ -242,6 +243,7 @@ def _nav_context(request: Request) -> dict:
 def _nav_context_now(request: Request) -> dict:
     from . import ui_visibility
     from .halt_policy import shared_halt_backend as _shared_halt_backend
+    from .my_agents_page import request_identity
 
     role = _page_role(request)
     scope_roles = {"global": _page_role(request, global_scope=True)}
@@ -252,6 +254,15 @@ def _nav_context_now(request: Request) -> dict:
         """In-page links to another screen appear only for people that screen admits."""
         page = ui_visibility.page_for(path.split("#")[0].split("?")[0])
         return page is not None and page["path"] in finder_hrefs
+
+    # Offer the lookup only when native My agents can use a verified identity.
+    # Record ownership is read only if the person later submits a lookup.
+    copilot_owned_agents = False
+    if can_open_page("/my-agents") and request_identity(request):
+        from maverick.external_agents import enabled as outside_agents_enabled
+
+        copilot_owned_agents = outside_agents_enabled()
+
     # The emergency stop follows the API's own rule, so the shell never offers
     # a control the API would refuse.
     try:
@@ -282,6 +293,7 @@ def _nav_context_now(request: Request) -> dict:
         "nav_groups": groups,
         "finder_pages": finder,
         "can_open_page": can_open_page,
+        "copilot_owned_agents": copilot_owned_agents,
         "can_halt": can_halt,
         "show_logout": show_logout,
         "nav_where": _nav_where(request, groups, finder),

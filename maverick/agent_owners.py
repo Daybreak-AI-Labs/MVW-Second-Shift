@@ -141,6 +141,10 @@ def navigation_label(who: Identity, agent_id: str) -> str | None:
     description = row.get("description")
     try:
         if isinstance(description, str):
+            # Remove display controls that Copilot will not render. A stored
+            # optional title must not prevent finding the verified agent ID.
+            description = re.sub(r"[\x80-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]",
+                                 "", description)
             return _label(redact(description)[0]) or "Owned agent"
     except Exception:  # noqa: BLE001 -- the label is optional, never show unchecked text
         pass

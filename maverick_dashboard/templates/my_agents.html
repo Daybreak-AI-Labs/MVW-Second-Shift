@@ -49,6 +49,8 @@
       {% for kind in a.needs %}<span class="badge failure">{{ _NEEDS[kind] }}</span>{% endfor %}
     </p>
     <dl class="mv-facts" style="margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4);">
+      <dt>Agent ID</dt>
+      <dd data-fact="agent-id" style="overflow-wrap: anywhere;"><code>{{ a.id }}</code></dd>
       <dt>Connection</dt>
       <dd>{{ a.level_label }}{% if a.heard_at %}, last heard from {{ a.heard_at | datetime }}{% elif a.level == 'added' %}, not heard from yet{% endif %}</dd>
       <dt>Behaviour and set-up</dt>

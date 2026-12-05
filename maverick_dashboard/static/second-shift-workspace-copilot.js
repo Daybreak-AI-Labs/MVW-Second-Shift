@@ -30,6 +30,9 @@
   var reject = element("reject");
   var checkDecision = element("check-decision");
   var selected = null;
+  var ownedRecord = null;
+  var ownedLookup = null;
+  var ownedRevision = 0;
   var warningDaysTarget = null;
   var approvalRecord = null;
   var pendingDecision = null;
@@ -81,11 +84,13 @@
 
   function showRecord(item, recordKind) {
     var approval = recordKind === "approval";
+    var owned = recordKind === "owned-agent";
     var discovery = recordKind === "discovery";
     var audit = recordKind === "audit";
     var settings = recordKind === "settings";
     var model = recordKind === "model";
-    selected = approval || discovery || audit || settings || model ? null : item;
+    selected = owned || approval || discovery || audit || settings || model ? null : item;
+    ownedRecord = owned ? item : null;
     warningDaysTarget = warningDays && settings && item && item.id === "keys" ? item : null;
     if (warningDays) warningDays.hidden = !warningDaysTarget;
     approvalRecord = approval ? item : null;
@@ -120,15 +125,15 @@
     var auditTime = item.label === "Run expired" ? "Expired " : item.label === "Agent isolated" ? "Recorded " : "";
     var detail = approval
       ? (item.risk ? item.risk.charAt(0).toUpperCase() + item.risk.slice(1) + " risk" : "")
-      : (audit ? auditTime + item.when : item.platform);
+      : (owned ? "" : audit ? auditTime + item.when : item.platform);
     element("identity").textContent = identity + (detail ? " · " + detail : "");
     element("identity").hidden = settings;
-    var description = discovery || audit || settings || model ? "" : approval ? item.target : item.description;
+    var description = owned || discovery || audit || settings || model ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
     // Approval lookup has already checked this exact ID and the legacy API link.
     open.href = approval ? "/approvals?review=" + item.id + "#approval-" + item.id : item.href;
-    open.textContent = model ? "Open model" : settings ? "Open Settings" : audit ? "Open audit entry"
+    open.textContent = owned ? "Open in My agents" : model ? "Open model" : settings ? "Open Settings" : audit ? "Open audit entry"
       : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
     var state = element("agent-state");
@@ -142,6 +147,7 @@
 
   function invalidate() {
     invalidated = true;
+    ownedLookup = null;
     if (reviewDialog && reviewDialog.open) {
       reviewDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
     }
@@ -169,6 +175,21 @@
         data.connect_href !== "/external-agents?connect=" + encodedId ||
         typeof data.label !== "string" || typeof data.revision !== "string" ||
         (data.control && data.control.principal !== "agent:" + id)) {
+      throw new Error("Second Shift could not identify that exact agent. Try again.");
+    }
+    return data;
+  }
+
+  function validAgentId(id) { return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id); }
+
+  async function lookupOwnedAgent(id, stillCurrent) {
+    var data = await window.mvFetchJSON("/api/v1/workspace-copilot/owned-agent?" + new URLSearchParams({agent_id: id}), {
+      cache: "no-store", timeout: 8000, onAccess: function () { if (stillCurrent()) invalidate(); },
+      messages: {404: "No agent you own has that exact ID. Check My agents and try again."}
+    }, "find this agent in My agents");
+    if (!data || typeof data !== "object" || Object.keys(data).sort().join(",") !== "href,id,label" ||
+        data.id !== id || data.href !== "/my-agents#agent-" + id || typeof data.label !== "string" ||
+        !data.label.trim() || Array.from(data.label).length > 80 || /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(data.label)) {
       throw new Error("Second Shift could not identify that exact agent. Try again.");
     }
     return data;
@@ -295,8 +316,9 @@
 
   var lookups = {
     agent: {label: "Agent ID", button: "Find agent", length: 64, lookup: lookup,
-      valid: function (id) { return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id); },
-      invalid: "Enter the exact ID shown in Outside agents.", finding: "Finding agent…", found: "Agent found."},
+      valid: validAgentId, invalid: "Enter the exact ID shown in Outside agents.", finding: "Finding agent…", found: "Agent found."},
+    "owned-agent": {label: "Agent ID", button: "Find my agent", length: 64, lookup: lookupOwnedAgent,
+      valid: validAgentId, invalid: "Enter the exact ID shown in My agents.", finding: "Finding your agent…", found: "Agent found."},
     approval: {label: "Approval ID", button: "Find approval", length: 10, lookup: lookupApproval,
       valid: function (id) { return /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647; },
       invalid: "Enter the request number shown in Approvals.", finding: "Finding approval…", found: "Approval found."},
@@ -315,12 +337,26 @@
   function recordField() { return recordKind() === "settings" && setting ? setting : recordId; }
 
   function clearResult() {
+    ownedRevision++;
     showRecord(null);
     message("");
   }
 
   recordId.addEventListener("input", clearResult);
   if (setting) setting.addEventListener("change", clearResult);
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pageshow", function (event) {
+      if (!event.persisted || invalidated) return;
+      if (ownedRecord || recordKind() === "owned-agent") clearResult();
+      if (ownedLookup) {
+        // The restored page may have an older owner context. Let people look
+        // again explicitly, and ignore the old request if it replies later.
+        ownedLookup = null;
+        setBusy(false);
+      }
+    });
+  }
 
   if (kind) kind.addEventListener("change", function () {
     var choice = recordKind();
@@ -336,11 +372,12 @@
       : choice === "discovery" ? "Use the platform record shown in"
       : choice === "model" ? "Use the exact name shown in" : "Use the ID shown in";
     var agentHelp = element("agent-help"), approvalHelp = element("approval-help"), auditHelp = element("audit-help");
-    var modelHelp = element("model-help");
+    var modelHelp = element("model-help"), ownedHelp = element("owned-agent-help");
     if (agentHelp) agentHelp.hidden = choice !== "agent" && choice !== "discovery";
     if (approvalHelp) approvalHelp.hidden = choice !== "approval";
     if (auditHelp) auditHelp.hidden = choice !== "audit";
     if (modelHelp) modelHelp.hidden = choice !== "model";
+    if (ownedHelp) ownedHelp.hidden = choice !== "owned-agent";
     recordId.maxLength = form.length;
     recordId.inputMode = choice === "approval" ? "numeric" : "text";
     recordId.value = "";
@@ -350,6 +387,27 @@
   });
 
   open.addEventListener("click", function (event) {
+    if (recordKind() === "owned-agent" && window.location.pathname === "/my-agents") {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+          (open.target && open.target.toLowerCase() !== "_self") || !open.hasAttribute("href")) return;
+      event.preventDefault();
+      if (invalidated || !ownedRecord || recordId.value.trim() !== ownedRecord.id ||
+          open.getAttribute("href") !== ownedRecord.href) return;
+      // A fragment-only navigation would use the old owner cards. Keep the
+      // exact destination and let the native GET check ownership again.
+      var hash = "#agent-" + ownedRecord.id;
+      try {
+        if (window.location.hash !== hash || window.location.search) {
+          window.history.replaceState(window.history.state, "", ownedRecord.href);
+        }
+      } catch (_) {
+        message("My agents could not be opened. Open the page and try again.", true);
+        return;
+      }
+      toggle(false);
+      window.location.reload();
+      return;
+    }
     if (recordKind() !== "settings" || window.location.pathname !== "/settings" || invalidated ||
         event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !open.hasAttribute("href")) return;
     toggle(false);
@@ -376,18 +434,31 @@
       message(form.invalid, true);
       return;
     }
+    var attempt = choice === "owned-agent" ? {} : null;
+    var revision = ownedRevision;
+    if (attempt) ownedLookup = attempt;
+    function stillCurrent() {
+      return !invalidated && (!attempt || (ownedLookup === attempt && ownedRevision === revision &&
+        recordKind() === choice && recordId.value.trim() === target));
+    }
     setBusy(true);
     message(form.finding);
     try {
-      var result = await form.lookup(target);
-      if (invalidated || (choice === "settings" && (recordKind() !== choice || setting.value !== target.id)) ||
+      var result = await form.lookup(target, stillCurrent);
+      if (!stillCurrent() || (choice === "settings" && (recordKind() !== choice || setting.value !== target.id)) ||
           (choice === "model" && (recordKind() !== choice || parseModelName(recordId.value) !== target))) return;
       showRecord(result, choice);
       message(form.found);
     } catch (error) {
-      if (!invalidated) message(error.message || "The record could not be read. Try again.", true);
+      if (stillCurrent()) message(error.message || "The record could not be read. Try again.", true);
     } finally {
-      setBusy(false);
+      if (!attempt || ownedLookup === attempt) {
+        if (attempt) {
+          if (ownedRevision === revision && !stillCurrent()) clearResult();
+          ownedLookup = null;
+        }
+        setBusy(false);
+      }
     }
   });
 
