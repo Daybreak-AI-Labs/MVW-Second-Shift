@@ -2311,20 +2311,24 @@ def _deny_and_count(agent_id: str, tool: str, rule: str, reason: str) -> dict:
     return _screen_verdict(agent_id, tool, False, rule, reason)
 
 
-def advance_control_generation(agent_id: str) -> None:
+def advance_control_generation(agent_id: str) -> str | None:
     """Invalidate prior previews under the caller's principal authority.
 
     Persist the new generation before applying the control. If a later step
-    fails, a retry must read the current state. Do not create an enrollment.
+    fails, a retry must read the current state. Return the saved generation,
+    or ``None`` when there is no enrollment to change.
     """
     if agent_id not in _load_sidecar(strict=True):
-        return
+        return None
     with _sidecar_locked():
         sidecar = _load_sidecar(strict=True)
         enrollment = sidecar.get(agent_id)
         if enrollment is not None:
-            enrollment["control_generation"] = secrets.token_hex(16)
+            generation = secrets.token_hex(16)
+            enrollment["control_generation"] = generation
             _save_sidecar(sidecar)
+            return generation
+    return None
 
 
 def containment_state(agent_id: str) -> bool | None:

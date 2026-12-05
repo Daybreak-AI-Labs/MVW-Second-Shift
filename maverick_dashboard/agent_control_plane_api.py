@@ -40,7 +40,14 @@ _REVIEWED_PG_ADMISSION = Lock()
 _ISOLATION_STALE = "The agent or its isolation changed. Review the current record before trying again."
 _ISOLATION_UNAVAILABLE = "The isolation could not be checked. Try again."
 _ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and Audit trail before reviewing again."
-_FLEET_RELEASE_STALE = "The group or its isolations changed. Review the group again."
+_FLEET_STALE = {
+    "release": "The group or its isolations changed. Review the group again.",
+    "resume": "The group or its pauses changed. Review the group again.",
+}
+_FLEET_EMPTY = {
+    "release": "No protected isolations match this group.",
+    "resume": "No paused agents or people match this group.",
+}
 
 
 def reviewed_control_admission():
@@ -148,6 +155,7 @@ SnapshotDigest = Annotated[
     str,
     StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$"),
 ]
+FleetReviewVerb = Literal["release", "resume"]
 IdempotencyKey = Annotated[
     str,
     StringConstraints(
@@ -164,7 +172,7 @@ class BulkSelectIn(_StrictModel):
 
     tenant: SelectionText | None = None
     platform: SelectionText | None = None
-    verb: Literal["release"] | None = None
+    verb: FleetReviewVerb | None = None
 
     @model_validator(mode="after")
     def require_tenant_or_platform(self):
@@ -189,7 +197,7 @@ class BulkSelectionIn(_StrictModel):
     principals: list[OpaquePrincipal] = Field(min_length=1, max_length=500)
     snapshot_sha256: SnapshotDigest
     captured_at: float = Field(gt=0)
-    verb: Literal["release"] | None = None
+    verb: FleetReviewVerb | None = None
 
     @model_validator(mode="after")
     def require_canonical_selection(self):
@@ -512,75 +520,85 @@ def _admitted_schedule(request: Request, function, *args, **kwargs):
         return function(*args, **kwargs)
 
 
-def _review_fleet_release(request: Request, body: BulkSelectIn) -> acp.BulkSelection:
+def _fleet_permission(verb: FleetReviewVerb) -> str:
+    return "admin" if verb == "release" else "respond"
+
+
+def _review_fleet_action(request: Request, body: BulkSelectIn, verb: FleetReviewVerb) -> acp.BulkSelection:
     with single_read(fresh=True):
-        _require_control_page_access(request, "admin", write=True)
+        _require_control_page_access(request, _fleet_permission(verb), write=True)
         if not acp.enabled(strict=True):
             raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
         try:
-            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb="release", actor=_actor(request))
+            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb=verb, actor=_actor(request))
         except LookupError:
-            raise HTTPException(404, "No protected isolations match this group.", headers=_PRIVATE) from None
+            raise HTTPException(404, _FLEET_EMPTY[verb], headers=_PRIVATE) from None
 
 
-def _run_fleet_release(request: Request, selection: acp.BulkSelection) -> acp.BulkControlResult:
-    # A queued apply must recheck the operator before it can end any isolation.
-    with reviewed_control_admission(), single_read(fresh=True):
-        _require_control_page_access(request, "admin", write=True)
-        if not acp.enabled(strict=True):
-            raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
-        return acp.bulk_action(selection, verb="release", actor=_actor(request))
+def _run_fleet_action(request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb) -> acp.BulkControlResult:
+    # A queued apply must recheck the operator before it can restore any work.
+    with reviewed_control_admission():
+        with single_read(fresh=True):
+            _require_control_page_access(request, _fleet_permission(verb), write=True)
+            if not acp.enabled(strict=True):
+                raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
+            actor = _actor(request)
+        # Don't pin configuration across effects. A later target must see a
+        # deployment pin added after an earlier target was processed.
+        return acp.bulk_action(selection, verb=verb, actor=actor)
 
 
-def _fleet_release_uncertain(selection: acp.BulkSelection) -> HTTPException:
+def _fleet_action_uncertain(selection: acp.BulkSelection, verb: FleetReviewVerb) -> HTTPException:
+    targets = "isolations" if verb == "release" else "pauses"
     return HTTPException(503, {
-        "code": "bulk_release_needs_review",
-        "message": "Some isolations may have changed. Check Agent controls and the Audit trail before reviewing again.",
-        "operation": "bulk-release",
+        "code": f"bulk_{verb}_needs_review",
+        "message": f"Some {targets} may have changed. Check Agent controls and the Audit trail before reviewing again.",
+        "operation": f"bulk-{verb}",
         "selection_sha256": selection.snapshot_sha256,
         "target_count": len(selection.principals),
         "applied": "unknown",
     }, headers=_PRIVATE)
 
 
-def _fleet_release_receipt(result: acp.BulkControlResult, selection: acp.BulkSelection) -> JSONResponse:
-    if (result.verb != "release" or result.selection != selection or result.audit_written is not True
+def _fleet_action_receipt(result: acp.BulkControlResult, selection: acp.BulkSelection, verb: FleetReviewVerb) -> JSONResponse:
+    if (result.verb != verb or result.selection != selection or result.audit_written is not True
             or tuple(item.principal for item in result.results) != selection.principals):
-        raise _fleet_release_uncertain(selection)
+        raise _fleet_action_uncertain(selection, verb)
+    ended = "Isolation ended." if verb == "release" else "Pause ended."
     items = []
     for item in result.results:
-        if (item.verb != "release" or item.audit_written is not True
+        if (item.verb != verb or item.audit_written is not True
                 or (item.ok is not True and (item.ok is not False or item.code != "stale_selection"))):
-            raise _fleet_release_uncertain(selection)
+            raise _fleet_action_uncertain(selection, verb)
         items.append({
-            "verb": "release", "principal": item.principal, "ok": item.ok,
+            "verb": verb, "principal": item.principal, "ok": item.ok,
             "code": None if item.ok else "stale_selection",
             "audit_written": True, "notes": [],
-            "detail": "Isolation ended." if item.ok else "This target changed. No release was applied to it.",
+            "detail": ended if item.ok else f"This target changed. No {verb} was applied to it.",
         })
     ok = all(item["ok"] for item in items)
     if result.ok is not ok:
-        raise _fleet_release_uncertain(selection)
+        raise _fleet_action_uncertain(selection, verb)
     return JSONResponse(status_code=200 if ok else 409, content={
-        "verb": "release", "selection": selection.to_dict(), "results": items,
+        "verb": verb, "selection": selection.to_dict(), "results": items,
         "ok": ok, "audit_written": True, "notes": [],
     }, headers=_PRIVATE)
 
 
-async def _apply_fleet_release(request: Request, selection: acp.BulkSelection) -> JSONResponse:
-    await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
-    if selection.verb != "release":
-        raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE)
+async def _apply_fleet_action(request: Request, selection: acp.BulkSelection, verb: FleetReviewVerb) -> JSONResponse:
+    await run_in_threadpool(_require_control_page_access, request, _fleet_permission(verb), write=True)
+    if selection.verb != verb:
+        raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE)
     try:
-        result = await run_in_threadpool(_run_fleet_release, request, selection)
+        result = await run_in_threadpool(_run_fleet_action, request, selection, verb)
     except acp.ControlPlaneStaleSelection:
-        raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE) from None
+        raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), **_PRIVATE}
         raise
     except Exception:  # noqa: BLE001 -- a dependency or audit failure can follow an applied row
-        raise _fleet_release_uncertain(selection) from None
-    return _fleet_release_receipt(result, selection)
+        raise _fleet_action_uncertain(selection, verb) from None
+    return _fleet_action_receipt(result, selection, verb)
 
 
 def _release_check_uncertain(code: str) -> dict:
@@ -840,10 +858,10 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def bulk_select(request: Request, response: Response, body: BulkSelectIn):
         """Materialize an exact roster snapshot before any fleet mutation."""
 
-        if body.verb == "release":
+        if body.verb is not None:
             response.headers.update(_PRIVATE)
             try:
-                selection = await _call(_review_fleet_release, request, body)
+                selection = await _call(_review_fleet_action, request, body, body.verb)
             except HTTPException as exc:
                 exc.headers = {**(exc.headers or {}), **_PRIVATE}
                 raise
@@ -861,10 +879,10 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         """Apply one verb only to an exact, still-current reviewed selection."""
 
         selection = body.selection.to_core()
-        if body.verb == "release":
-            return await _apply_fleet_release(request, selection)
+        if body.verb in {"release", "resume"}:
+            return await _apply_fleet_action(request, selection, body.verb)
         if selection.verb is not None:
-            raise HTTPException(409, _FLEET_RELEASE_STALE, headers=_PRIVATE)
+            raise HTTPException(409, _FLEET_STALE[selection.verb], headers=_PRIVATE)
         scheduled = body.release_after_seconds is not None
         if scheduled:
             await run_in_threadpool(_require_control_page_access, request, "admin", write=True)

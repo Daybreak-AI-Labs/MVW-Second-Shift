@@ -64,8 +64,9 @@
   var fleetSelection = null;
   var fleetFormVersion = 0;
   var fleetContextChanged = false;
-  var fleetReleaseDialog = null;
+  var reviewedFleetDialog = null;
   var fleetReleaseStale = "The group or its isolations changed. Review the group again.";
+  var fleetResumeStale = "The group or its pauses changed. Review the group again.";
 
   var planeRequested = 0;
   var planeApplied = 0;
@@ -295,6 +296,10 @@
     return requestAt(apiBase + path, options);
   }
 
+  function isReviewedFleetVerb(verb) {
+    return verb === "release" || verb === "resume";
+  }
+
   function summaryLines(payload) {
     var lines = [];
     if (!payload || typeof payload !== "object") { return lines; }
@@ -316,12 +321,16 @@
           lines.push(item.principal + " · " + (item.ok ? "Isolation ended" : "Not released"));
           return;
         }
+        if (payload.verb === "resume") {
+          lines.push(item.principal + " · " + (item.ok ? "Resumed" : "Not resumed"));
+          return;
+        }
         lines.push(nameOf(item.principal) + ": " + (item.ok ? "done" :
           "not done" + (RESULT_CODES[item.code] ? " — " + RESULT_CODES[item.code] : "")));
       });
     }
     if (Array.isArray(payload.principals) && !Array.isArray(payload.results)) {
-      payload.principals.forEach(function (principal) { lines.push(payload.verb === "release" ? principal : nameOf(principal)); });
+      payload.principals.forEach(function (principal) { lines.push(isReviewedFleetVerb(payload.verb) ? principal : nameOf(principal)); });
     }
     return lines;
   }
@@ -529,7 +538,7 @@
       fleetControls.disabled = !fleetAllowed || !controlPlaneReady;
       fleetControls.setAttribute("aria-disabled", String(fleetControls.disabled));
     }
-    var contextUnavailable = fleetContextChanged && fleetVerb && fleetVerb.value === "release";
+    var contextUnavailable = fleetContextChanged && fleetVerb && isReviewedFleetVerb(fleetVerb.value);
     fleetReview.disabled = !fleetAllowed || !controlPlaneReady || contextUnavailable;
     fleetApply.disabled = !fleetAllowed || !controlPlaneReady || !fleetSelection || contextUnavailable;
   }
@@ -595,7 +604,7 @@
         !payload.principals.length || payload.principals.length > 500) {
       throw failServer("The group review reply was incomplete.");
     }
-    var expectedVerb = requestedVerb === "release" ? "release" : null;
+    var expectedVerb = isReviewedFleetVerb(requestedVerb) ? requestedVerb : null;
     if ((payload.verb ?? null) !== expectedVerb) {
       throw failServer("The group review reply was for a different action. Review the group again.");
     }
@@ -610,7 +619,7 @@
         new Set(principals).size !== principals.length) {
       throw failServer("The group review reply was not in the expected order.");
     }
-    var expectedTenant = expectedVerb === "release" && requestedScope.tenant === null && workspaceScopeKnown
+    var expectedTenant = expectedVerb !== null && requestedScope.tenant === null && workspaceScopeKnown
       ? workspaceScopeValue : requestedScope.tenant;
     if (expectedTenant !== null && payload.tenant !== expectedTenant) {
       throw failServer("The group review reply was for a different workspace.");
@@ -683,8 +692,11 @@
       throw fail("Second Shift has not confirmed the current state of your agents yet, so nothing was sent. Refresh and try again.");
     }
     var requestedVerb = fleetVerb ? String(fleetVerb.value || "") : "";
-    if (requestedVerb === "release" && (!canAdmin || fleetContextChanged)) {
-      throw fail("Reopen Agent controls with administrator access to review a group release.");
+    var reviewed = isReviewedFleetVerb(requestedVerb);
+    if (reviewed && (fleetContextChanged || !(requestedVerb === "release" ? canAdmin : canOperate))) {
+      throw fail(requestedVerb === "release"
+        ? "Reopen Agent controls with administrator access to review a group release."
+        : "Reopen Agent controls with responder access to review a group resume.");
     }
     var requestedScope = fleetScopeFromForm();
     var version = fleetFormVersion;
@@ -692,20 +704,29 @@
     var payload = {};
     if (requestedScope.tenant !== null) { payload.tenant = requestedScope.tenant; }
     if (requestedScope.platform) { payload.platform = requestedScope.platform; }
-    if (requestedVerb === "release") { payload.verb = "release"; }
+    if (reviewed) { payload.verb = requestedVerb; }
     var returned;
     try {
       returned = await request("/bulk/select", {method: "POST", body: JSON.stringify(payload)});
     } catch (error) {
-      var empty = requestedVerb === "release" && error.status === 404 && error.payload &&
-        error.payload.detail === "No protected isolations match this group.";
+      if (reviewed && fleetContextChanged) {
+        showChangedFleetContext(ticket);
+        return null;
+      }
+      var emptyMessage = requestedVerb === "release" ? "No protected isolations match this group." :
+        "No paused agents or people match this group.";
+      var empty = reviewed && error.status === 404 && error.payload && error.payload.detail === emptyMessage;
       invalidateFleetSelection(empty ? error.payload.detail : "The group could not be reviewed. Check the selection and review again.");
       if (!empty) throw error;
       show(error.payload.detail, null, ticket);
       return null;
     }
+    if (reviewed && fleetContextChanged) {
+      showChangedFleetContext(ticket);
+      return null;
+    }
     if (version !== fleetFormVersion || !fleetVerb || fleetVerb.value !== requestedVerb ||
-        !sameFleetScope(requestedScope, fleetScopeFromForm()) || (requestedVerb === "release" && fleetContextChanged)) {
+        !sameFleetScope(requestedScope, fleetScopeFromForm())) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       return null;
     }
@@ -732,11 +753,11 @@
       snapshot_sha256: selection.snapshot_sha256,
       captured_at: selection.captured_at
     };
-    if (selection.verb === "release") body.verb = "release";
+    if (isReviewedFleetVerb(selection.verb)) body.verb = selection.verb;
     return body;
   }
 
-  async function confirmFleetRelease(selection) {
+  async function confirmReviewedFleetAction(selection) {
     var dialog = document.getElementById("mv-confirm");
     var heading = document.getElementById("mv-confirm-msg");
     if (!dialog || typeof dialog.showModal !== "function" || !heading) {
@@ -744,7 +765,8 @@
     }
     if (dialog.open) return false;
     var region = document.createElement("div");
-    region.id = "acp-fleet-release-targets";
+    var resume = selection.verb === "resume";
+    region.id = resume ? "acp-fleet-resume-targets" : "acp-fleet-release-targets";
     region.tabIndex = 0;
     region.setAttribute("role", "region");
     region.setAttribute("aria-label", "Reviewed targets");
@@ -759,65 +781,80 @@
     });
     region.appendChild(targets);
     heading.insertAdjacentElement("afterend", region);
-    fleetReleaseDialog = dialog;
+    reviewedFleetDialog = dialog;
     var count = selection.principals.length;
+    var group = count + (count === 1 ? " reviewed agent or person" : " reviewed agents or people");
     try {
-      return await confirmAction("End isolation for " + count + (count === 1 ? " reviewed agent or person" : " reviewed agents or people") +
+      if (resume) {
+        return await confirmAction("Resume " + group + "? This removes the reviewed pauses. Other restrictions still apply, and some targets can remain paused even when others resume.", "Resume group");
+      }
+      return await confirmAction("End isolation for " + group +
         "? Each target is checked before release. Some can stay isolated even when others are released.", "End isolation for group");
     } finally {
-      fleetReleaseDialog = null;
+      reviewedFleetDialog = null;
       region.remove();
     }
   }
 
-  function validateFleetReleaseReceipt(receipt, selection, partial) {
-    if (!receipt || receipt.verb !== "release" || receipt.audit_written !== true || receipt.ok !== !partial ||
+  function validateReviewedFleetReceipt(receipt, selection, partial) {
+    if (!receipt || receipt.verb !== selection.verb || receipt.audit_written !== true || receipt.ok !== !partial ||
         !Array.isArray(receipt.results) || receipt.results.length !== selection.principals.length) {
-      throw failServer("The group release outcome could not be confirmed.");
+      throw failServer("The group outcome could not be confirmed.");
     }
-    var returned = validateFleetSelection(receipt.selection, selection.requested_scope, "release");
+    var returned = validateFleetSelection(receipt.selection, selection.requested_scope, selection.verb);
     if (returned.tenant !== selection.tenant || returned.platform !== selection.platform ||
         returned.snapshot_sha256 !== selection.snapshot_sha256 || returned.captured_at !== selection.captured_at ||
         returned.principals.length !== selection.principals.length || returned.principals.some(function (id, index) {
           return id !== selection.principals[index];
         })) {
-      throw failServer("The group release reply did not identify the exact reviewed targets.");
+      throw failServer("The group reply did not identify the exact reviewed targets.");
     }
     var outcomes = receipt.results.map(function (item, index) {
-      if (!item || item.principal !== selection.principals[index] || item.verb !== "release" || item.audit_written !== true ||
+      if (!item || item.principal !== selection.principals[index] || item.verb !== selection.verb || item.audit_written !== true ||
           (item.ok !== true && !(partial && item.ok === false && item.code === "stale_selection"))) {
-        throw failServer("A reviewed target's release outcome could not be confirmed.");
+        throw failServer("A reviewed target's outcome could not be confirmed.");
       }
       return {principal: item.principal, ok: item.ok};
     });
     if (partial && outcomes.every(function (item) { return item.ok; })) {
-      throw failServer("The group release outcome could not be confirmed.");
+      throw failServer("The group outcome could not be confirmed.");
     }
     return outcomes;
   }
 
-  function showFleetReleaseResult(result, requestError, selection, refreshed, ticket) {
+  function showReviewedFleetResult(result, requestError, selection, refreshed, ticket) {
     var partial = requestError && requestError.status === 409;
     var receipt = partial ? requestError.payload : result;
+    var resume = selection.verb === "resume";
+    var staleMessage = resume ? fleetResumeStale : fleetReleaseStale;
     var rosterNote = refreshed.planeOk ? "" : " Reload the agent list to check current state.";
-    if (partial && receipt && receipt.detail === fleetReleaseStale && !Object.prototype.hasOwnProperty.call(receipt, "results")) {
-      show(fleetReleaseStale + rosterNote, null, ticket);
+    if (partial && receipt && receipt.detail === staleMessage && !Object.prototype.hasOwnProperty.call(receipt, "results")) {
+      show(staleMessage + rosterNote, null, ticket);
       return null;
     }
     if (requestError && (requestError.status === 401 || requestError.status === 403)) {
-      show("Second Shift refused the group release because access could not be confirmed. Reopen Agent controls before reviewing again", null, ticket);
+      show("Second Shift refused the group " + (resume ? "resume" : "release") +
+        " because access could not be confirmed. Reopen Agent controls before reviewing again", null, ticket);
       return null;
     }
     try {
-      var outcomes = validateFleetReleaseReceipt(receipt, selection, Boolean(partial));
-      var released = outcomes.filter(function (item) { return item.ok; }).length;
-      var summary = partial
-        ? "Isolation ended for " + released + " of " + outcomes.length + " reviewed targets. Review the group again before another release."
-        : "Isolation ended for all " + outcomes.length + " reviewed targets.";
-      show(summary + rosterNote, {verb: "release", selection: fleetSelectionBody(selection), results: outcomes, audit_written: true}, ticket);
+      var outcomes = validateReviewedFleetReceipt(receipt, selection, Boolean(partial));
+      var changed = outcomes.filter(function (item) { return item.ok; }).length;
+      var summary;
+      if (resume) {
+        summary = partial
+          ? "Resumed " + changed + " of " + outcomes.length + " reviewed targets. Review the group again before resuming others."
+          : "Resumed all " + outcomes.length + " reviewed targets.";
+      } else {
+        summary = partial
+          ? "Isolation ended for " + changed + " of " + outcomes.length + " reviewed targets. Review the group again before another release."
+          : "Isolation ended for all " + outcomes.length + " reviewed targets.";
+      }
+      show(summary + rosterNote, {verb: selection.verb, selection: fleetSelectionBody(selection), results: outcomes, audit_written: true}, ticket);
       return receipt;
     } catch (_) {
-      show("Some isolations may have changed. Check Agent controls and the Audit trail before reviewing again." + rosterNote, null, ticket);
+      show((resume ? "Some agents or people may have resumed." : "Some isolations may have changed.") +
+        " Check Agent controls and the Audit trail before reviewing again." + rosterNote, null, ticket);
       return null;
     }
   }
@@ -833,9 +870,9 @@
     var selection = fleetSelection;
     var requestedScope = fleetScopeFromForm();
     var action = fleetActionFromForm();
-    var release = action.verb === "release";
+    var reviewed = isReviewedFleetVerb(action.verb);
     if (!sameFleetScope(requestedScope, selection.requested_scope) || selection.requested_verb !== action.verb ||
-        (release && (selection.verb !== "release" || fleetContextChanged))) {
+        (reviewed && (selection.verb !== action.verb || fleetContextChanged))) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       throw fail("The group or action changed. Press Review group again.");
     }
@@ -843,13 +880,13 @@
     var version = fleetFormVersion;
     var timing = action.release_after_seconds === null ? "" : " The releases become eligible after " +
       duration(action.release_after_seconds) + ". An administrator can then run due releases.";
-    var confirmed = release ? await confirmFleetRelease(selection) : await confirmAction(
+    var confirmed = reviewed ? await confirmReviewedFleetAction(selection) : await confirmAction(
       VERB_LABELS[action.verb] + " " + count + (count === 1 ? " agent or person" : " agents and people") +
         "? If anyone's status changed since you reviewed the group, nothing will be changed." + timing,
       VERB_LABELS[action.verb] + " group"
     );
     if (confirmed !== true) return null;
-    if (release && (fleetContextChanged || !controlPlaneReady || selection !== fleetSelection || version !== fleetFormVersion ||
+    if (reviewed && (fleetContextChanged || !controlPlaneReady || selection !== fleetSelection || version !== fleetFormVersion ||
         fleetVerb.value !== action.verb || !sameFleetScope(requestedScope, fleetScopeFromForm()))) {
       invalidateFleetSelection("The group or action changed. Press Review group again.");
       return null;
@@ -870,17 +907,17 @@
       requestError = error;
     }
     invalidateFleetSelection("Review the group again before another group action.");
-    if (release && fleetContextChanged) {
+    if (reviewed && fleetContextChanged) {
       showChangedFleetContext(ticket);
       return null;
     }
-    var refreshed = release ? await refresh().catch(function () { return {planeOk: false}; }) : await refresh();
-    if (release) {
+    var refreshed = reviewed ? await refresh().catch(function () { return {planeOk: false}; }) : await refresh();
+    if (reviewed) {
       if (fleetContextChanged) {
         showChangedFleetContext(ticket);
         return null;
       }
-      return showFleetReleaseResult(result, requestError, selection, refreshed, ticket);
+      return showReviewedFleetResult(result, requestError, selection, refreshed, ticket);
     }
     if (requestError) {
       if (requestError.payload && typeof requestError.payload === "object") {
@@ -1865,12 +1902,12 @@
     if (typeof window.addEventListener === "function") {
       window.addEventListener("second-shift:context-changed", function () {
         fleetContextChanged = true;
-        if (fleetVerb && fleetVerb.value === "release") {
-          invalidateFleetSelection("Your access or workspace changed. Reopen Agent controls to review group releases.");
+        if (fleetVerb && isReviewedFleetVerb(fleetVerb.value)) {
+          invalidateFleetSelection("Your access or workspace changed. Reopen Agent controls to review this group again.");
           showChangedFleetContext();
         }
-        if (fleetReleaseDialog && fleetReleaseDialog.open) {
-          fleetReleaseDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
+        if (reviewedFleetDialog && reviewedFleetDialog.open) {
+          reviewedFleetDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
         }
       });
     }

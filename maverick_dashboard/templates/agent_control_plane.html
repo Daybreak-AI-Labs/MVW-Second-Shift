@@ -52,7 +52,7 @@
     </ul>
     <details>
       <summary>About this page's safeguards</summary>
-      <p class="muted">After every change Second Shift re-reads the real state of each agent and shows you what it found. A change is only reported as done once it has been confirmed. Group actions use the exact list you reviewed. When ending isolation, Second Shift checks each target again before release, so outcomes can differ. The emergency stop is reported as active only after Second Shift has checked it took effect. Each action is written to the agent's history. If that record could not be written, the result says so.</p>
+      <p class="muted">After every change Second Shift re-reads the real state of each agent and shows you what it found. A change is only reported as done once it has been confirmed. Group actions use the exact list you reviewed. When resuming agents or ending isolation, Second Shift checks each target again, so outcomes can differ. The emergency stop is reported as active only after Second Shift has checked it took effect. Each action is written to the agent's history. If that record could not be written, the result says so.</p>
     </details>
   </section>
 
@@ -75,7 +75,7 @@
 
   <section class="panel" aria-labelledby="acp-fleet-title">
     <div class="section-head"><h2 id="acp-fleet-title">Act on a group</h2><span class="muted" id="acp-fleet-selection-state" role="status" aria-live="polite" aria-atomic="true">Choose a group and press Review group first.</span></div>
-    <p class="muted">Review the exact group before applying a change. When ending isolation, some reviewed agents or people may stay isolated even when others are released.</p>
+    <p class="muted">Review the exact group before applying a change. When resuming or ending isolation, some reviewed agents or people may stay paused or isolated even when the action succeeds for others.</p>
     <form class="acp-form" id="acp-fleet-form" autocomplete="off"><fieldset id="acp-fleet-controls" disabled aria-disabled="true"{% if not (acp_can_operate or acp_can_admin) %} data-role-disabled="true"{% endif %}><div class="acp-fields"><label>Group<select class="select" name="scope" id="acp-fleet-scope"><option value="">Loading…</option></select></label><label>Action<select class="select" name="verb" id="acp-fleet-verb">{% if acp_can_operate %}<option value="suspend">Pause</option><option value="resume">Resume</option>{% endif %}{% if acp_can_admin %}<option value="contain">Isolate</option><option value="release">End isolation</option>{% endif %}</select></label><label>Reason (needed to pause or isolate)<input class="input" name="reason" maxlength="500"></label><label>Release eligible after (Isolate only)<select class="select" name="release_after_seconds"><option value="">No scheduled release</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option><option value="2678400">31 days</option></select></label><input data-auto-reference type="hidden" name="idempotency_key"></div><div class="acp-actions"><button class="btn" id="acp-fleet-review" type="button">Review group</button><button class="btn btn--primary" id="acp-fleet-apply" type="button" disabled>Apply to reviewed group</button></div></fieldset></form>
   </section>
 

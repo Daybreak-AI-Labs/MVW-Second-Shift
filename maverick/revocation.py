@@ -33,6 +33,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import stat
 import threading
@@ -100,6 +101,9 @@ class Revocation:
     # cannot delete a concurrently-published incident B. Legacy records omit
     # the field and use the empty generation until they are re-contained.
     generation: str = ""
+    # Ordinary pauses also need an identity for a reviewed resume. Keep this
+    # separate from protected generations and accept old rows without one.
+    pause_revision: str = ""
 
 
 class RevocationStoreError(RuntimeError):
@@ -115,7 +119,7 @@ class RevocationGenerationMismatch(ProtectedRevocationError):
 
 
 class RevocationSelectionMismatch(ProtectedRevocationError):
-    """The exact revocation row changed after a reviewed containment."""
+    """The exact revocation row changed after a reviewed control action."""
 
 
 class _RevocationDefault(Enum):
@@ -147,6 +151,10 @@ def _new_generation() -> str:
     return secrets.token_hex(16)
 
 
+def _valid_pause_revision(value: object) -> bool:
+    return isinstance(value, str) and (not value or re.fullmatch(r"[0-9a-f]{32}", value) is not None)
+
+
 def _parse_revocation_record(principal: object, record: object) -> Revocation:
     if not _valid_principal(principal):
         raise RevocationStoreError("revocation store corrupt: invalid principal")
@@ -159,6 +167,7 @@ def _parse_revocation_record(principal: object, record: object) -> Revocation:
     reason = record.get("reason", "")
     protected = record.get("protected", False)
     generation = record.get("generation", "")
+    pause_revision = record.get("pause_revision", "")
     if isinstance(revoked_at, bool) or not isinstance(revoked_at, (int, float)):
         raise RevocationStoreError(
             f"revocation store corrupt: timestamp for {principal!r} must be numeric"
@@ -187,8 +196,10 @@ def _parse_revocation_record(principal: object, record: object) -> Revocation:
             f"revocation store corrupt: generation for {principal!r} "
             "must be a bounded protected-containment token"
         )
+    if not _valid_pause_revision(pause_revision) or (pause_revision and protected):
+        raise RevocationStoreError("revocation store corrupt: invalid ordinary pause revision")
     return Revocation(
-        principal, timestamp, reason, protected=protected, generation=generation,
+        principal, timestamp, reason, protected=protected, generation=generation, pause_revision=pause_revision,
     )
 
 
@@ -360,6 +371,8 @@ class RevocationRegistry:
                 or (revocation.generation and not revocation.protected)
             ):
                 raise ValueError("revocation generation is invalid")
+            if not _valid_pause_revision(revocation.pause_revision) or (revocation.pause_revision and revocation.protected):
+                raise ValueError("ordinary pause revision is invalid")
         payload = {}
         for principal, revocation in data.items():
             record = {
@@ -369,6 +382,8 @@ class RevocationRegistry:
             }
             if revocation.generation:
                 record["generation"] = revocation.generation
+            if revocation.pause_revision:
+                record["pause_revision"] = revocation.pause_revision
             payload[principal] = record
         encoded = json.dumps(payload, allow_nan=False, sort_keys=True)
         if len(encoded.encode("utf-8")) > _MAX_STORE_BYTES:
@@ -388,11 +403,14 @@ class RevocationRegistry:
         now: float | None = None,
         protected: bool = False,
         durable_apply: Callable[[], None] | None = None,
+        pause_revision: str | None = None,
     ) -> Revocation:
         if not _valid_principal(principal):
             raise ValueError("invalid revocation principal")
         if not _valid_reason(reason):
             raise ValueError("revocation reason is too long or not a string")
+        if pause_revision is not None and (protected or not pause_revision or not _valid_pause_revision(pause_revision)):
+            raise ValueError("ordinary pause revision is invalid")
         ts = float(now if now is not None else time.time())
         if not math.isfinite(ts) or ts <= 0:
             raise ValueError("revocation timestamp must be finite and positive")
@@ -421,6 +439,7 @@ class RevocationRegistry:
                     rev = Revocation(
                         principal, ts, reason, protected=keep_protected,
                         generation=_new_generation() if protected else "",
+                        pause_revision="" if keep_protected else (pause_revision or _new_generation()),
                     )
                     data[principal] = rev
                     self._write(data)
@@ -436,6 +455,7 @@ class RevocationRegistry:
         expected_generation: str | None = None,
         require_protected: bool = False,
         durable_clear: Callable[[], None] | None = None,
+        expected_revocation: Revocation | None = None,
     ) -> bool:
         """Remove an ordinary revocation.
 
@@ -447,6 +467,7 @@ class RevocationRegistry:
         containment writer; if it fails, the protected row is retained.
         A reviewed release sets ``require_protected`` to reject absence or an
         ordinary pause at the same comparison, before clearing dependents.
+        A reviewed resume passes the exact ordinary ``expected_revocation``.
         """
         if not _valid_principal(principal):
             raise ValueError("invalid revocation principal")
@@ -458,6 +479,8 @@ class RevocationRegistry:
                     self._loaded = False
                     self._load_if_changed()
                     current = self._cache.get(principal)
+                    if expected_revocation is not None and (current != expected_revocation or expected_revocation.protected):
+                        raise RevocationSelectionMismatch("the reviewed ordinary pause changed")
                     if require_protected and (
                         not expected_generation or current is None or not current.protected
                     ):
@@ -563,6 +586,7 @@ class RevocationRegistry:
                         data[pr] = Revocation(
                             pr, ts, reason, protected=keep_protected,
                             generation=_new_generation() if protected else "",
+                            pause_revision="" if keep_protected else _new_generation(),
                         )
                         changed = True
                     if changed:

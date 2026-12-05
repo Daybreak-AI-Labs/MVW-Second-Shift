@@ -49,6 +49,7 @@ from typing import Any
 from .revocation import (
     Revocation,
     RevocationGenerationMismatch,
+    RevocationRegistry,
     RevocationSelectionMismatch,
     _RevocationDefault,
 )
@@ -78,6 +79,7 @@ _MAX_TIMEBOX_STATE_BYTES = 2 * 1024 * 1024
 _TIMEBOX_LEASE_SECONDS = 60.0
 _TIMEBOX_SCHEMA = "second-shift.agent-control-plane-timeboxes.v1"
 _SELECTION_SCHEMA = "second-shift.agent-control-plane-selection.v1"
+_FLEET_WIDEN_VERBS = frozenset({"release", "resume"})
 
 
 class ControlPlaneError(RuntimeError):
@@ -207,10 +209,10 @@ class BulkSelection:
 
 
 @dataclass(frozen=True)
-class _FleetReleaseTarget:
-    """Private, freshly recomputed authority behind an exact release review."""
+class _FleetWidenTarget:
+    """Private, freshly recomputed authority for a reviewed release or resume."""
 
-    generation: str
+    revocation: Revocation
     external_identity: str | None = None
 
 
@@ -629,7 +631,7 @@ def _snapshot_sha256(view: ControlPlaneSnapshot, *, tenant: str) -> str:
     })
 
 
-def _read_fleet_release_authorities() -> tuple[dict, dict, frozenset[str]]:
+def _read_fleet_widen_authorities(*, verb: str) -> tuple[dict, dict, frozenset[str], frozenset[str]]:
     """Read effective trust, enrollments and pending IDs without UI projections."""
     from . import agent_trust, external_agents
     from .config import single_read
@@ -639,16 +641,30 @@ def _read_fleet_release_authorities() -> tuple[dict, dict, frozenset[str]]:
         with single_read(fresh=True):
             managed_text, sidecar_text = read_texts(agent_trust.managed_path(), external_agents.registry_path())
             managed = agent_trust._decode_managed(managed_text)
-            trust = agent_trust._registry(None, strict=True, read_managed=lambda: managed)
+            cfg = agent_trust._registry_config(None, strict=True)
+            trust = agent_trust._registry(cfg, strict=True, read_managed=lambda: managed)
             sidecar = external_agents._decode_sidecar(sidecar_text, strict=True)
             pending = frozenset(entry["id"] for entry in managed if agent_trust._enrollment_is_pending(entry))
+            pinned = frozenset(
+                str(entry.get("id") or entry.get("origin") or "").strip()
+                for entry in ((cfg or {}).get("agent_trust") or {}).get("agents", [])
+                if isinstance(entry, dict) and entry.get("revoked") is True
+            ) if verb == "resume" else frozenset()
     except Exception:
-        raise ControlPlaneDependencyError("fleet release identity") from None
-    return trust, sidecar, pending
+        raise ControlPlaneDependencyError("fleet agent identity") from None
+    return trust, sidecar, pending, pinned
 
 
-def _fleet_release_identity(
-    agent_id: str, trust: dict, sidecar: dict, pending: frozenset[str],
+def _owned_enrolled_pause(pause: Revocation | None, enrollment: dict | None) -> bool:
+    return bool(
+        pause is not None and not pause.protected and pause.pause_revision
+        and enrollment is not None and enrollment.get("control_generation") == pause.pause_revision
+    )
+
+
+def _fleet_widen_identity(
+    agent_id: str, trust: dict, sidecar: dict, pending: frozenset[str], pinned: frozenset[str], *, verb: str,
+    pause: Revocation | None = None,
 ) -> str | None:
     """Bind exact enrolled, trust-only, and genuinely orphaned identities."""
     from .agent_trust import _entry_from_agent, valid_agent_id
@@ -658,6 +674,10 @@ def _fleet_release_identity(
         return None
     agent = trust.get(agent_id)
     enrollment = sidecar.get(agent_id)
+    if verb == "resume":
+        if (agent_id in pinned or agent is None or enrollment is None
+                or enrollment.get("contained", False) is not False or not _owned_enrolled_pause(pause, enrollment)):
+            return None
     if agent is None:
         # A leftover enrollment with no trust (including a split enrollment)
         # cannot authorize releasing the surviving capability revocation.
@@ -681,29 +701,30 @@ def _fleet_release_identity(
     ])
 
 
-def _select_fleet_release(
-    tenant: str, platform: str | None, actor: str,
-) -> tuple[BulkSelection, dict[str, _FleetReleaseTarget]]:
+def _select_fleet_widen(
+    tenant: str, platform: str | None, actor: str, *, verb: str,
+) -> tuple[BulkSelection, dict[str, _FleetWidenTarget]]:
     from .external_agents import PLATFORMS
 
     revoked = _revocations()
-    protected = {
+    eligible = {
         principal: row for principal, row in revoked.items()
-        if row.protected and re.fullmatch(r"[0-9a-f]{32}", row.generation)
+        if (not row.protected if verb == "resume" else row.protected and re.fullmatch(r"[0-9a-f]{32}", row.generation))
     }
-    trust, sidecar, pending = (
-        _read_fleet_release_authorities()
-        if any(is_external(principal) for principal in protected) else ({}, {}, frozenset())
+    authorities = (
+        _read_fleet_widen_authorities(verb=verb)
+        if any(is_external(principal) for principal in eligible) else ({}, {}, frozenset(), frozenset())
     )
+    sidecar = authorities[1]
     targets = {}
     needle = platform.casefold() if platform is not None else None
-    for principal, incident in sorted(protected.items()):
+    for principal, incident in sorted(eligible.items()):
         if not is_external(principal):
             if needle is None:
-                targets[principal] = _FleetReleaseTarget(incident.generation)
+                targets[principal] = _FleetWidenTarget(incident)
             continue
         agent_id = _external_id(principal)
-        identity = _fleet_release_identity(agent_id, trust, sidecar, pending)
+        identity = _fleet_widen_identity(agent_id, *authorities, verb=verb, pause=incident)
         if identity is None:
             continue
         if needle is not None:
@@ -713,14 +734,18 @@ def _select_fleet_release(
             slug = enrollment.get("platform", "custom")
             if needle not in (slug.casefold(), PLATFORMS[slug].casefold()):
                 continue
-        targets[principal] = _FleetReleaseTarget(incident.generation, identity)
+        targets[principal] = _FleetWidenTarget(incident, identity)
     principals = tuple(targets)
     _require_bulk_target_count(principals)
     selection = BulkSelection(
-        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb="release",
+        tenant=tenant, platform=platform, principals=principals, captured_at=time.time(), verb=verb,
         snapshot_sha256=_sha256_payload([
-            "second-shift.fleet-release.v1", tenant, platform, actor,
-            [(principal, target.generation, target.external_identity) for principal, target in targets.items()],
+            f"second-shift.fleet-{verb}.v1", tenant, platform, actor,
+            [
+                (principal, dataclasses.asdict(target.revocation) if verb == "resume" else target.revocation.generation,
+                 target.external_identity)
+                for principal, target in targets.items()
+            ],
         ]),
     )
     return selection, targets
@@ -763,9 +788,9 @@ def select_bulk(
         _check_platform_selector(platform) if platform is not None else None
     )
     if verb is not None:
-        if verb != "release" or source is not None:
-            raise ValueError("only release accepts an exact isolation review")
-        return _select_fleet_release(selected_tenant, selected_platform, _check_actor(actor))[0]
+        if verb not in _FLEET_WIDEN_VERBS or source is not None:
+            raise ValueError("only release and resume accept an exact review")
+        return _select_fleet_widen(selected_tenant, selected_platform, _check_actor(actor), verb=verb)[0]
     view = source if source is not None else snapshot()
     rows = list(view.rows)
     if selected_platform is not None:
@@ -793,10 +818,10 @@ def select_bulk(
 
 def _refresh_bulk_selection(
     selection: BulkSelection, *, verb: str, actor: str,
-) -> dict[str, _FleetReleaseTarget]:
+) -> dict[str, _FleetWidenTarget]:
     if not isinstance(selection, BulkSelection):
         raise TypeError("selection must be a BulkSelection")
-    if selection.verb != ("release" if verb == "release" else None):
+    if selection.verb != (verb if verb in _FLEET_WIDEN_VERBS else None):
         raise ControlPlaneStaleSelection("Select the exact group for this action again.")
     active_tenant = _active_tenant_scope()
     if selection.tenant != active_tenant:
@@ -804,12 +829,12 @@ def _refresh_bulk_selection(
             "selection tenant is not the active tenant; re-select in that tenant"
         )
     try:
-        if selection.verb == "release":
+        if selection.verb in _FLEET_WIDEN_VERBS:
             platform = _check_platform_selector(selection.platform) if selection.platform is not None else None
-            fresh, release_targets = _select_fleet_release(selection.tenant, platform, actor)
+            fresh, targets = _select_fleet_widen(selection.tenant, platform, actor, verb=verb)
         else:
             fresh = select_bulk(tenant=selection.tenant, platform=selection.platform, source=snapshot())
-            release_targets = {}
+            targets = {}
     except LookupError as exc:
         raise ControlPlaneStaleSelection(
             "selection is stale; refresh the roster before acting"
@@ -821,7 +846,7 @@ def _refresh_bulk_selection(
         raise ControlPlaneStaleSelection(
             "selection is stale; refresh the roster before acting"
         )
-    return release_targets
+    return targets
 
 
 def _trust_entry(agent_id: str):
@@ -1230,6 +1255,23 @@ def _retire_timeboxes_after_manual_release(
     return _mutate_timebox_state(_mutate)
 
 
+def _advance_pause_control(principal: str, registry: RevocationRegistry) -> str | None:
+    from .external_agents import advance_control_generation, find_enrollment
+
+    agent_id = _external_id(principal)
+    # A restrictive request can still run when it can't prove ownership of an
+    # existing hold, but it must not turn that hold into a resumable Fleet pause.
+    try:
+        agent = _trust_entry(agent_id)
+        owns_pause = agent is not None and (
+            not agent.revoked or _owned_enrolled_pause(registry.revoked().get(principal), find_enrollment(agent_id))
+        )
+    except Exception:
+        owns_pause = False
+    generation = advance_control_generation(agent_id)
+    return generation if owns_pause else None
+
+
 def suspend(principal: str, *, reason: str, actor: str = "", reviewed: bool = False) -> ControlResult:
     """Revoke ``principal`` (reversible with :func:`resume`).
 
@@ -1246,11 +1288,9 @@ def suspend(principal: str, *, reason: str, actor: str = "", reviewed: bool = Fa
         registry = shared()
         external = is_external(principal)
         with registry.containment_authority(principal) if external else nullcontext():
-            if external:
-                from .external_agents import advance_control_generation
-
-                advance_control_generation(_external_id(principal))
-            revocation = registry.revoke(principal, reason=f"{actor}: {reason}")
+            pause_revision = _advance_pause_control(principal, registry) if external else None
+            revision = {"pause_revision": pause_revision} if pause_revision is not None else {}
+            revocation = registry.revoke(principal, reason=f"{actor}: {reason}", **revision)
             # A subtree containment can publish this child's protected row
             # without its per-principal lock. revoke keeps that row unchanged.
             if reviewed and revocation.protected:
@@ -1692,8 +1732,7 @@ def _release_with_identity_guard(
             # write locks. Only then take the existing trust/effect fence, and
             # keep it through publication (not just the dependent-store clear).
             guards.enter_context(authority_effect_fence())
-            current = _fleet_release_identity(_external_id(principal), *_read_fleet_release_authorities())
-            if current is None or not secrets.compare_digest(current, identity or ""):
+            if not _matches_fleet_widen_identity(principal, identity, verb="release"):
                 raise RevocationGenerationMismatch("the reviewed release identity changed")
             clear()
 
@@ -2011,13 +2050,22 @@ def _bulk_failure_result(
     return _audit_result(result, actor, result.detail)
 
 
-def _release_fleet_member(principal: str, target: _FleetReleaseTarget, *, actor: str) -> ControlResult:
+def _matches_fleet_widen_identity(
+    principal: str, identity: str | None, *, verb: str, pause: Revocation | None = None,
+) -> bool:
+    current = _fleet_widen_identity(
+        _external_id(principal), *_read_fleet_widen_authorities(verb=verb), verb=verb, pause=pause,
+    )
+    return current is not None and identity is not None and secrets.compare_digest(current, identity)
+
+
+def _release_fleet_member(principal: str, target: _FleetWidenTarget, *, actor: str) -> ControlResult:
     from .revocation import shared
 
     with shared().containment_authority(principal):
         try:
             return release(
-                principal, actor=actor, expected_generation=target.generation,
+                principal, actor=actor, expected_generation=target.revocation.generation,
                 _expected_identity=target.external_identity,
             )
         except ControlPlaneStaleSelection:
@@ -2026,6 +2074,63 @@ def _release_fleet_member(principal: str, target: _FleetReleaseTarget, *, actor:
                 detail="the reviewed isolation or identity changed; no release was applied",
             )
             return _audit_result(result, actor, result.detail)
+
+
+def _unrevoke_fleet_pause(principal: str, target: _FleetWidenTarget, result: ControlResult) -> None:
+    from .authority_effects import authority_effect_fence
+    from .external_agents import advance_control_generation
+    from .revocation import shared
+
+    registry = shared()
+    agent_id = _external_id(principal)
+    trust_may_have_changed = False
+    with registry.containment_authority(principal), ExitStack() as guards:
+        def checked_clear() -> None:
+            nonlocal trust_may_have_changed
+            # The current ordinary row already matched under the writer lock.
+            # Re-read enrollment and deployment pins under the existing fence
+            # before touching trust or invalidating another control review.
+            guards.enter_context(authority_effect_fence())
+            if not _matches_fleet_widen_identity(
+                principal, target.external_identity, verb="resume", pause=target.revocation,
+            ):
+                raise RevocationSelectionMismatch("the reviewed pause identity changed")
+            advance_control_generation(agent_id)
+            trust_may_have_changed = True
+            if not _set_trust_revoked(agent_id, False, result.notes):
+                raise RuntimeError("dependent trust resume could not be confirmed")
+
+        try:
+            if not registry.unrevoke(
+                principal, expected_revocation=target.revocation,
+                durable_clear=checked_clear if target.external_identity is not None else None,
+            ):
+                raise RevocationSelectionMismatch("the reviewed ordinary pause changed")
+        except Exception:
+            if trust_may_have_changed:
+                # Keep the agent restrictive on a failed or ambiguous publish.
+                # The principal and trust/effect guards are still held here.
+                try:
+                    if not _set_trust_revoked(agent_id, True, result.notes):
+                        result.notes.append("the restrictive trust state could not be confirmed")
+                except Exception:
+                    result.notes.append("the restrictive trust state could not be confirmed")
+            raise
+
+
+def _resume_fleet_member(principal: str, target: _FleetWidenTarget, *, actor: str) -> ControlResult:
+    _require_enabled("resume")
+    result = ControlResult("resume", principal, ok=False)
+    try:
+        _unrevoke_fleet_pause(principal, target, result)
+        result.ok = True
+        result.detail = "the reviewed pause was lifted"
+    except RevocationSelectionMismatch:
+        result.code = "stale_selection"
+        result.detail = "the reviewed pause or identity changed; no resume was applied"
+    except Exception as exc:
+        _dependency_failure(result, authority="revocation authority", exc=exc)
+    return _audit_result(result, actor, result.detail)
 
 
 def bulk_action(
@@ -2071,7 +2176,7 @@ def bulk_action(
     # Never use the supplied object as a live wildcard. This fresh scan checks
     # both the complete state digest and the exact membership before any row
     # reaches the existing containment/revocation authority.
-    release_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor)
+    guarded_targets = _refresh_bulk_selection(selection, verb=verb, actor=actor)
     results: list[ControlResult] = []
     with _trace_control_operation(
         "agent_control_plane.bulk_action",
@@ -2093,9 +2198,9 @@ def bulk_action(
                         actor=actor,
                     )
                 elif verb == "resume":
-                    result = resume(principal, actor=actor)
+                    result = _resume_fleet_member(principal, guarded_targets[principal], actor=actor)
                 elif verb == "release":
-                    result = _release_fleet_member(principal, release_targets[principal], actor=actor)
+                    result = _release_fleet_member(principal, guarded_targets[principal], actor=actor)
                 elif selected_seconds is not None:
                     timebox = contain_timeboxed(
                         principal,
@@ -2134,12 +2239,16 @@ def bulk_action(
                     code="action_error",
                 )
             results.append(result)
-            if verb == "release" and result.audit_written is not True:
+            if verb in _FLEET_WIDEN_VERBS and result.audit_written is not True:
                 from .audit import AuditRefused
 
                 # A previous row may have changed. Stop before another widening
                 # action rather than claim a completed batch without evidence.
-                raise AuditRefused("a fleet release audit could not be confirmed")
+                raise AuditRefused(f"a fleet {verb} audit could not be confirmed")
+            if verb == "resume" and not result.ok and result.code != "stale_selection":
+                # Only a known, audited no-op permits continuing a Resume
+                # batch. A partial receipt lets the caller reconcile safely.
+                break
     summary = BulkControlResult(
         verb=verb,
         selection=selection,
