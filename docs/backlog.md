@@ -4546,6 +4546,46 @@ cases at the first Start and Heartbeat authority read. Syntax, Ruff and
 whitespace checks passed, and the tests have not run. No-key export,
 Factory writer and rollback remain open. The local preview did not change.
 
+## Ninety-seventh local verification pass
+
+For SS-05 and SS-10, the dormant `0cc74d4` draft on
+`codex/factory-reservation-rest-live-entry-guard` checks exact roster
+authority at the first REST bearer Start or Heartbeat read. It uses
+the roster in the existing joined PostgreSQL read, not a second
+checkout. A known reservation or unreadable view returns the generic
+private unauthorized response before preparing a goal or receipt,
+recording Start admission, or updating a heartbeat. Existing emergency
+stop, revocation, containment, expiry and ordinary replay behavior
+remain. The later fenced Start callback has not been changed.
+
+The exact build passed 228 focused SQLite tests with 38 skips in each
+posture. Cases included first-read refusal and ordinary Start and
+Heartbeat ordering, plus existing signed admission, keyed replay,
+idle expiry and finish compatibility. Ruff and whitespace passed.
+
+All six cases passed in each posture on a restricted PostgreSQL 16
+fixture. At the first live authority read, each refusal used one joined
+select and one checkout. The ordinary Heartbeat read once, and Start
+read twice including its existing activation refresh. The refusals
+left persisted rows and revisions unchanged. The ordinary PostgreSQL
+controls used stand-ins for World writes and audit to check ordering;
+this was not a live-work or latency test. The database was removed.
+
+The installed SQLite wheel denied four Start and four Heartbeat
+attempts across clean restarts, including Heartbeats for genuinely
+stored synthetic goals. Each refusal left the records unchanged.
+Ordinary Starts wrote signed admission records and active goals. Three
+exact keyed replays after restart did not repeat the audit or advance
+heartbeat. Authorized Heartbeats changed only their own timestamp.
+The isolated fixture used labels and did no live work. It was removed.
+
+This is not a proof against a reservation arriving during later Start
+activation or at the separate Heartbeat writer. The tests-only
+`01c96d3` draft specifies five cases for the existing fenced Start
+activation and exact replay check. Static checks passed and the tests
+have not run. That work, the Heartbeat writer, run completion, Factory
+writer and rollback remain open. The local preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
