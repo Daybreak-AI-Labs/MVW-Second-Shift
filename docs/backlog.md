@@ -109,7 +109,8 @@ An access-gated item stays open until an authorized environment is available.
   signed responder stopped and restored work through the native dialogs,
   with the correct state after each restart. All four signed audit entries
   verified. See the
-  [automated role matrix](../tests/new/test_narrow_roles.py).
+  [automated role matrix](../tests/new/test_narrow_roles.py) and the
+  [header and banner proof](#sixty-third-local-verification-pass).
 
 ### SS-04 · P0 · Start and resume a testable local preview
 
@@ -216,6 +217,11 @@ An access-gated item stays open until an authorized environment is available.
     the request waiting. If the count ever cannot be read after recording
     a vote, reopen Approvals for the current status. [Approval
     walkthrough](home-and-audit-trail.md#review-a-request).
+17. Choose **Emergency stop** in the header to check which work would stop.
+    Choose **Cancel** to leave the sample unchanged. When a disposable
+    installation is already stopped, **Resume work** in the banner opens
+    a separate confirmation. If the stop status changes during review,
+    check the current status and open a new review.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -2906,6 +2912,64 @@ and acceptance checks are drafted. The runnable driver still needs the
 native socket and saved-receipt checks adapted to this workload. Hosted
 qualification still needs an authorized target and independently budgeted
 resources.
+
+## Sixty-third local verification pass
+
+For SS-03 and SS-07, **P1 · Review a stop or resume from the header**.
+The header and stopped banner previously took a different path from Agent
+controls. Selecting Resume there sent the clear request without a review.
+The header and banner now show the scope and what will happen before sending
+anything. Cancel makes no write. After confirmation the app checks the
+current state again. It sends no change if it cannot verify the state or
+if it saw the state change during review. A lost mutation
+response is not retried automatically. No role, MFA requirement, or stop
+authority changed. [Header interaction tests](../tests/new/test_native_halt_pill.py).
+
+Signed Chromium tested installed runtime `c3d2a71` on SQLite as a responder
+and on encrypted PostgreSQL with enforced row-level security as an
+administrator. The pill and banner showed the right scope. Three cancels
+made no write and returned focus to their controls. A second signed
+administrator changed the actual stop separately in each direction. The
+old dialogs sent only a status read, then fresh reviews sent one stop and
+one resume. Viewers and PostgreSQL responders could not change the stop.
+An active synthetic run got a stop at heartbeat and new work was refused.
+The separate stop and resume states, with their signed records, survived
+cold restarts. New policy-allowed work started after resume. The installed
+runtime and the release candidate `a0a0097` differ only in tests.
+
+Both full PostgreSQL suites passed on `a0a0097` with 5,796 passed and 63
+skipped in each. All 12 header interaction checks, Ruff, and browser script
+syntax validation passed. The restarted preview serves the matching
+controller and passed both probes and the read-only stop status check.
+The sample's SQLite rows, settings, and eight Audit history files were
+preserved. No stop or resume was sent to the sample preview.
+
+**Open · P1 · Distinguish the stop state from its audit receipt.** A responder
+or administrator should be able to tell whether a requested change took
+effect and whether its receipt was written, even when one of those results
+is unavailable. A failed or lost response must not lead to a second write
+without a new review. Verify SQLite and PostgreSQL, an unavailable authority, a
+missing receipt and a strict audit refusal, including persisted state.
+The header check only binds the review to the state the browser observes.
+Confirming a specific stop occurrence requires a separate authority check.
+Deployment-wide writes in Copilot remain open and must keep those same
+review, scope, role and audit requirements.
+
+**Open · P1 · Review a platform across the whole Fleet.** Native group review
+already computes exact targets in the current workspace, but its platform
+picker comes from the current roster page. An operator needs to select a
+platform even when its agents are on a later page, keep that scope during
+pagination, and see the same exact review and per-agent outcome. A separate
+local candidate uses the public platform options without extra reads.
+Ten focused tests passed in each posture. Signed browser cancellation,
+apply and restart with the exact target still need verification before the
+change ships. Copilot group controls remain open.
+
+For SS-12, the next mixed-load driver now has a draft check for completed
+client writes. It rejects reconnects, late or missing writes, and different
+launch timing across the compared builds. Twelve fake-fixture cases passed.
+Real socket ownership, saved receipts, and the mixed run itself remain
+open. There is no new latency measurement from this pass.
 
 ## Previous work carried forward
 
