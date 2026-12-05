@@ -32,7 +32,7 @@ from maverick.revocation import Revocation, RevocationRegistry
 from maverick.revocation import shared as revocations
 from maverick.safety.secret_detector import redact
 
-from .auth import caller_principal, has_permission, require_permission
+from .auth import caller_principal, has_permission, require_page_permission, require_permission
 from .ui_visibility import VisibilityStoreError, display_visibility_reads
 
 _PRIVATE = {"Cache-Control": "private, no-store"}
@@ -93,6 +93,7 @@ class PrincipalSuspendIn(PrincipalReasonIn):
 class IsolationReviewIn(PrincipalIn):
     verb: Literal["contain", "release"]
     reason: Reason | None = None
+    selection_revision: ReviewRevision | None = None
 
     @model_validator(mode="after")
     def check_reason(self):
@@ -490,34 +491,27 @@ def _reviewed_external_control(
         return acp.resume(principal, actor=actor)
 
 
-def _require_isolation_access(request: Request) -> None:
+def _require_isolation_access(request: Request, *, copilot: bool = False) -> None:
     from .api import halt_status
     from .app import require_page_visible
 
     require_permission(request, "admin")
+    if copilot:
+        require_page_permission(request, "/external-agents")
     try:
         with display_visibility_reads(strict=True):
             require_page_visible(request, "/agent-control-plane")
+            if copilot:
+                require_page_visible(request, "/external-agents")
     except VisibilityStoreError:
         raise HTTPException(503, "Page permissions could not be read. Try again.") from None
     # Agent controls still governs enrolled identities with the gateway off.
-    if not acp.enabled(strict=True):
+    if not acp.enabled(strict=True) or (copilot and not external_agents.enabled()):
         raise HTTPException(409, _ISOLATION_STALE)
     halt_status(request)
 
 
-def _isolation_revision(
-    principal: str, verb: str, reason: str, actor: str, registry: RevocationRegistry,
-) -> tuple[str, Revocation | None]:
-    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
-    enrollment = external_agents.find_enrollment(agent_id)
-    trust = agent_trust.load_registry_strict().get(agent_id)
-    prior = registry.revoked().get(principal)
-    valid_release = bool(prior and prior.protected and re.fullmatch(r"[a-f0-9]{32}", prior.generation))
-    if (enrollment is None or trust is None
-            or (verb == "contain" and prior is not None and prior.protected)
-            or (verb == "release" and not valid_release)):
-        raise HTTPException(409, _ISOLATION_STALE)
+def _isolation_state(enrollment: dict, trust: agent_trust.TrustedAgent, prior: Revocation | None) -> list:
     enrolled_at = enrollment.get("enrolled_at")
     generations = [enrollment.get(key) for key in ("enrollment_generation", "control_generation")]
     if type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800 or any(
@@ -525,13 +519,65 @@ def _isolation_revision(
         for value in generations
     ):
         raise HTTPException(503, _ISOLATION_UNAVAILABLE)
-    return digest([
-        "second-shift.isolation.v1", current_tenant_id_strict(), actor, principal, verb, reason,
+    return [
         enrolled_at, generations, enrollment.get("platform"), enrollment.get("description"),
         enrollment.get("external_ref"), enrollment.get("contained"),
         agent_trust._entry_from_agent(trust),
         [prior.revoked_at, prior.generation, prior.protected] if prior else None,
-    ]), prior
+    ]
+
+
+def _isolation_verb(prior: Revocation | None) -> Literal["contain", "release"]:
+    if prior is None or not prior.protected:
+        return "contain"
+    if not re.fullmatch(r"[a-f0-9]{32}", prior.generation):
+        raise HTTPException(409, _ISOLATION_STALE)
+    return "release"
+
+
+def _copilot_selection_revision(principal: str, verb: str, actor: str, state: list) -> str:
+    return digest(["second-shift.copilot-isolation.selection.v1", current_tenant_id_strict(),
+                   actor, principal, verb, *state])
+
+
+def isolation_card_action(request: Request, agent_id: str, enrollment: dict) -> dict | None:
+    """Offer an administrator an exact selection for the enrollment on this card."""
+    try:
+        if not has_permission(request, "admin"):
+            return None
+        _require_isolation_access(request, copilot=True)
+        principal = acp.EXTERNAL_PREFIX + agent_id
+        trust = agent_trust.load_registry_strict().get(agent_id)
+        if trust is None:
+            return None
+        prior = revocations().revoked().get(principal)
+        verb = _isolation_verb(prior)
+        state = _isolation_state(enrollment, trust, prior)
+        selection = _copilot_selection_revision(principal, verb, _actor(request), state)
+        return {"principal": principal, "verb": verb, "selection_revision": selection}
+    except Exception:  # noqa: BLE001 -- an unreadable optional control must not become an allowed one
+        return None
+
+
+def _isolation_revision(
+    principal: str, verb: str, reason: str, actor: str, registry: RevocationRegistry,
+    *, selection: str | None,
+) -> tuple[str, Revocation | None]:
+    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
+    enrollment = external_agents.find_enrollment(agent_id)
+    trust = agent_trust.load_registry_strict().get(agent_id)
+    prior = registry.revoked().get(principal)
+    if enrollment is None or trust is None or verb != _isolation_verb(prior):
+        raise HTTPException(409, _ISOLATION_STALE)
+    state = _isolation_state(enrollment, trust, prior)
+    if selection is not None:
+        current_selection = _copilot_selection_revision(principal, verb, actor, state)
+        if not compare_digest(selection, current_selection):
+            raise HTTPException(409, _ISOLATION_STALE)
+        # A Copilot confirmation is not valid as an unbound native review.
+        return digest(["second-shift.copilot-isolation.review.v1", current_selection, reason]), prior
+    return digest(["second-shift.isolation.v1", current_tenant_id_strict(),
+                   actor, principal, verb, reason, *state]), prior
 
 
 def _reviewed_isolation(request: Request, body: IsolationReviewIn, *, revision: str | None) -> dict:
@@ -552,8 +598,9 @@ def _reviewed_isolation(request: Request, body: IsolationReviewIn, *, revision: 
         # Native EDR acquires the revocation writer before projecting to trust.
         # Do not hold the effect fence here, which would invert that lock order.
         with reviewed_control_admission(), registry.containment_authority(principal), single_read(fresh=True):
-            _require_isolation_access(request)
-            current, prior = _isolation_revision(principal, body.verb, reason, actor, registry)
+            _require_isolation_access(request, copilot=body.selection_revision is not None)
+            current, prior = _isolation_revision(principal, body.verb, reason, actor, registry,
+                                                  selection=body.selection_revision)
             receipt = {"principal": principal, "verb": body.verb}
             if revision is None:
                 return {**receipt, "review_revision": current}

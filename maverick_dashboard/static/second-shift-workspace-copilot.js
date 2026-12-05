@@ -15,6 +15,7 @@
   var open = element("open");
   var connect = element("connect");
   var limit = element("limit");
+  var isolation = element("isolation");
   var controls = element("controls");
   var reason = element("reason");
   var pause = element("pause");
@@ -28,6 +29,7 @@
   var busy = false;
   var invalidated = false;
   var applyingLimits = false;
+  var applyingIsolation = false;
   var reviewDialog = null;
   var confirmation = document.getElementById("mv-confirm");
   var approvalForm = document.getElementById("mv-form");
@@ -44,6 +46,7 @@
     findButton.disabled = value || invalidated;
     if (kind) kind.disabled = value || invalidated;
     limit.disabled = value || invalidated;
+    if (isolation) isolation.disabled = value || invalidated;
     pause.disabled = value || invalidated;
     resume.disabled = value || invalidated;
     reason.disabled = value || invalidated;
@@ -77,6 +80,13 @@
     checkDecision.hidden = true;
     connect.hidden = !selected;
     limit.hidden = !canReviewLimits(selected);
+    var isolationAvailable = isolation && canReviewIsolation(selected);
+    var endingIsolation = isolationAvailable && selected.isolation.verb === "release";
+    if (isolation) isolation.hidden = !isolationAvailable;
+    if (isolationAvailable) {
+      isolation.textContent = endingIsolation ? "End isolation" : "Isolate";
+      isolation.classList.toggle("btn--danger", !endingIsolation);
+    }
     if (selected) connect.href = selected.connect_href;
     else connect.removeAttribute("href");
     record.hidden = !item;
@@ -103,8 +113,8 @@
     open.textContent = audit ? "Open audit entry" : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
     var state = element("agent-state");
-    state.hidden = !control;
-    state.textContent = control ? (control.paused ? "Paused" : "Not paused") : "";
+    state.hidden = !endingIsolation && !control;
+    state.textContent = endingIsolation ? "Isolated" : control ? (control.paused ? "Paused" : "Not paused") : "";
     pause.hidden = !allows(selected, true);
     element("reason-label").hidden = pause.hidden;
     resume.hidden = !allows(selected, false);
@@ -119,9 +129,11 @@
     recordId.value = "";
     showRecord(null);
     setBusy(false);
-    message(applyingLimits
-      ? "Your access or workspace changed. Reopen the page and check the current limits and the Audit trail before reviewing again."
-      : "Your access or workspace changed. Reopen the page to use Copilot.", true);
+    var changed = "Your access or workspace changed. ";
+    if (applyingIsolation) changed += "Reopen the page and check Agent controls and Audit trail before reviewing again.";
+    else if (applyingLimits) changed += "Reopen the page and check the current limits and the Audit trail before reviewing again.";
+    else changed += "Reopen the page to use Copilot.";
+    message(changed, true);
   }
 
   document.addEventListener("second-shift:copilot-context-changed", invalidate);
@@ -488,6 +500,133 @@
     }
   }
 
+  function canReviewIsolation(agent) {
+    var action = agent && agent.isolation;
+    return !!(action && action.principal === "agent:" + agent.id &&
+      (action.verb === "contain" || action.verb === "release") &&
+      typeof action.selection_revision === "string" && action.selection_revision.length === 64 &&
+      /^[0-9a-f]{64}$/.test(action.selection_revision));
+  }
+
+  async function refreshIsolationAgent(id) {
+    try {
+      var agent = await lookup(id);
+      if (!invalidated) showRecord(agent);
+      return agent;
+    } catch (_) {
+      if (!invalidated) showRecord(null);
+      return null;
+    }
+  }
+
+  async function reviewIsolation() {
+    if (!isolation || busy || invalidated || !canReviewIsolation(selected)) return;
+    var reviewed = selected;
+    var action = reviewed.isolation;
+    var contain = action.verb === "contain";
+    var verbLabel = contain ? "Isolate" : "End isolation";
+    var target = reviewed.label === action.principal ? action.principal : reviewed.label + " (" + action.principal + ")";
+    var body = {principal: action.principal, verb: action.verb, selection_revision: action.selection_revision};
+    busy = true;
+    try {
+      if (!confirmation || typeof confirmation.showModal !== "function" || typeof window.mvConfirm !== "function" ||
+          (contain && (!approvalForm || typeof approvalForm.showModal !== "function" || typeof window.mvForm !== "function"))) {
+        message("The isolation review could not be opened. Try again.", true);
+        return;
+      }
+      if (confirmation.open || (approvalForm && approvalForm.open)) return;
+      if (contain) {
+        reviewDialog = approvalForm;
+        var fields = await window.mvForm("Review isolation for " + target, [
+          {key: "reason", label: "Reason", type: "text", required: true, maxlength: 500, autocomplete: "off",
+            help: "The reason is recorded in the Audit trail."}
+        ], {okText: "Review isolation"});
+        reviewDialog = null;
+        if (!fields || invalidated) return;
+        body.reason = typeof fields.reason === "string" ? fields.reason.trim() : "";
+        if (!body.reason || body.reason.length > 500) {
+          message("Enter a reason of up to 500 characters before reviewing isolation.", true);
+          return;
+        }
+      }
+      setBusy(true);
+      message("Checking the agent's isolation…");
+      var review = await window.mvFetchJSON("/api/v1/agent-control-plane/principals/isolation-review", {
+        method: "POST", body: body, timeout: 8000, onAccess: invalidate, onContextChange: invalidate
+      }, "review this isolation change");
+      if (invalidated) return;
+      if (!review || review.principal !== body.principal || review.verb !== body.verb ||
+          typeof review.review_revision !== "string" || review.review_revision.length !== 64 ||
+          !/^[0-9a-f]{64}$/.test(review.review_revision)) {
+        throw new Error("Unverified isolation review");
+      }
+      if (confirmation.open) {
+        message("Close the open dialog, then review the agent again.", true);
+        return;
+      }
+      var question = contain
+        ? "Isolate " + target + "? This puts the agent in protected isolation and blocks its requests. The reason is “" + body.reason + "”."
+        : "End isolation for " + target + "? This agent is isolated. It can work again if its other rules allow it.";
+      var prompt = document.getElementById("mv-confirm-msg");
+      var confirmed;
+      reviewDialog = confirmation;
+      try {
+        confirmed = await window.mvConfirm(question, {okText: verbLabel, danger: contain});
+      } finally {
+        if (prompt && prompt.textContent === question) prompt.textContent = "";
+        reviewDialog = null;
+      }
+      if (invalidated) return;
+      if (confirmed !== true) {
+        message("No isolation change was made.");
+        return;
+      }
+      applyingIsolation = true;
+      message(contain ? "Isolating the agent…" : "Ending isolation…");
+      var answer = await window.mvFetchJSON("/api/v1/agent-control-plane/principals/isolation-apply", {
+        method: "POST", body: Object.assign({}, body, {review_revision: review.review_revision}), timeout: 10000,
+        onAccess: invalidate, onContextChange: invalidate
+      }, "apply this isolation change");
+      if (invalidated) return;
+      if (!answer || answer.principal !== body.principal || answer.verb !== body.verb ||
+          answer.ok !== true || answer.audit_written !== true) {
+        throw new Error("Unverified isolation response");
+      }
+      var updated = await refreshIsolationAgent(reviewed.id);
+      if (invalidated) return;
+      if (updated && updated.revision === reviewed.revision && canReviewIsolation(updated) && updated.isolation.verb !== body.verb) {
+        message(contain ? "Agent isolated and recorded in the Audit trail." : "Isolation ended and recorded in the Audit trail.");
+        if (!panel.hidden) open.focus();
+      } else {
+        message("The change was recorded. Check Agent controls and Audit trail for the current isolation state.", true);
+      }
+    } catch (error) {
+      if (invalidated) return;
+      if (error.status === 401 || error.status === 403) {
+        invalidate();
+      } else if (error.status === 409) {
+        showRecord(null);
+        var fresh = await refreshIsolationAgent(reviewed.id);
+        if (!invalidated) message(fresh
+          ? "The agent or its isolation changed. Review the refreshed agent before trying again."
+          : "The agent or its isolation changed. Find the agent again to review it.", true);
+      } else if (applyingIsolation) {
+        showRecord(null);
+        message("The isolation may have changed. Check Agent controls and Audit trail before reviewing again.", true);
+      } else {
+        message(error.status === 422 ? "Enter a reason without private values or control characters and review again."
+          : "Second Shift could not review this isolation. No change was submitted.", true);
+      }
+    } finally {
+      applyingIsolation = false;
+      reviewDialog = null;
+      setBusy(false);
+      if (!invalidated && !panel.hidden && document.activeElement === document.body) {
+        (isolation && !isolation.hidden ? isolation : recordId).focus();
+      }
+    }
+  }
+
   async function act(pausing) {
     if (busy || invalidated || !allows(selected, pausing)) return;
     var reviewed = selected;
@@ -747,6 +886,7 @@
   pause.addEventListener("click", function () { act(true); });
   resume.addEventListener("click", function () { act(false); });
   limit.addEventListener("click", reviewLimits);
+  if (isolation) isolation.addEventListener("click", reviewIsolation);
   approve.addEventListener("click", function () { decideApproval("approve", false); });
   reject.addEventListener("click", function () { decideApproval("reject", false); });
   checkDecision.addEventListener("click", function () {

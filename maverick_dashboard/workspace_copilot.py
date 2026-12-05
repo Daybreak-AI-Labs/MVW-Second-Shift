@@ -18,7 +18,13 @@ from maverick.paths import current_tenant_id_strict
 from maverick.revocation import shared as revocations
 from maverick.safety.secret_detector import redact
 
-from .agent_control_plane_api import PrincipalAttenuateIn, ReviewRevision, _actor, reviewed_control_admission
+from .agent_control_plane_api import (
+    PrincipalAttenuateIn,
+    ReviewRevision,
+    _actor,
+    isolation_card_action,
+    reviewed_control_admission,
+)
 from .auth import caller_principal, has_permission, require_page_permission, require_permission
 from .identity_format import humanize
 from .ui_visibility import VisibilityStoreError, display_visibility_reads
@@ -403,6 +409,7 @@ def _lookup_agent(request: Request, response: Response) -> dict:
     revision = sha256(f"{agent_id}:{enrolled_at if has_enrollment_time else 'legacy'}".encode()).hexdigest()
     response.headers.update(_PRIVATE)
     limit = _limit_target(request, agent_id, enrollment)
+    isolation = isolation_card_action(request, agent_id, enrollment) if has_enrollment_time else None
     return {
         "id": agent_id,
         "revision": revision,
@@ -413,4 +420,5 @@ def _lookup_agent(request: Request, response: Response) -> dict:
         "connect_href": f"/external-agents?connect={agent_id}",
         "control": _controls(request, agent_id, enrollment) if has_enrollment_time else None,
         **({"limit": limit} if limit is not None else {}),
+        **({"isolation": isolation} if isolation is not None else {}),
     }
