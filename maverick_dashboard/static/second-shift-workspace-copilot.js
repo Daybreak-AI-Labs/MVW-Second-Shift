@@ -126,7 +126,8 @@
     var description = discovery || audit || settings || model ? "" : approval ? item.target : item.description;
     element("description").textContent = description || "";
     element("description").hidden = !description;
-    open.href = item.href;
+    // Approval lookup has already checked this exact ID and the legacy API link.
+    open.href = approval ? "/approvals?review=" + item.id + "#approval-" + item.id : item.href;
     open.textContent = model ? "Open model" : settings ? "Open Settings" : audit ? "Open audit entry"
       : discovery ? "Open enrollment review" : approval ? "Open approval" : "Open agent";
     var control = selected && selected.control;
