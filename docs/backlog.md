@@ -252,15 +252,30 @@ goal, writes the episode and final status, and then updates spend and audit
 separately. The report-only idempotency tests do not verify recovery of a
 live completion. Both connection kits advise retrying live completion with
 the same goal ID and result. The current terminal-state refusal cannot
-confirm whether that first completion succeeded. First make the exact owned
-live goal, steps, episode, and completion receipt one transaction. Then use
-the receipt to resume spend and signed audit delivery without adding a
+confirm whether that first completion succeeded. The exact owned live goal,
+steps, and episode now commit together. Add a receipt to that transaction
+when spend and signed audit delivery can be resumed without adding a
 second increment or audit entry. A repeat response must match the original
 request and authorized enrollment. A changed result or another agent must
-not be able to read or complete it. No new approval or required client key
-is needed. [TypeScript retry guidance](../kits/typescript/README.md) ·
+not recover that receipt. No new approval or required client key is needed.
+[Atomic finish verification](#forty-third-local-verification-pass) ·
+[TypeScript retry guidance](../kits/typescript/README.md) ·
 [.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
+
+For SS-05 and SS-07, **P1 · Expire live runs that stop checking in** is open.
+A forgotten run should stop authorizing work when its heartbeat window
+elapses, and its owner should see the resulting state. A local SQLite app
+with a one-second window still showed the run as active and accepted its
+heartbeat after more than two seconds idle. Startup does not schedule a
+live-run expiry job. Verify that fresh heartbeats extend only the owned live
+run, a late heartbeat cannot revive an expired one, a disabled window keeps
+its documented behavior, and expiry and finish cannot overwrite each other.
+Do not expire other work merely because it is owned by an agent. Check
+exact scoped records and audit evidence across restart. Copilot can show
+the saved state only through its existing read permissions.
+[Startup and timers](../maverick_dashboard/app.py) ·
+[Outside agent lifecycle](../maverick/external_agents.py).
 
 ## Release, load and external verification
 
@@ -1748,10 +1763,59 @@ The refreshed loopback sample preview passed both health probes and kept
 the original settings, SQLite rows and eight audit history files. Six
 agents and four pending approvals remain available for local testing.
 
-Next, make the world-model portion of live completion atomic under the exact
-owner and workspace check. Keep recovery open until an exact retry can also
-reconcile spend and signed audit delivery without duplication. Recheck page
-latency on the target resources before marking the Round 4 gates passed.
+The [next pass](#forty-third-local-verification-pass) makes the world-model
+portion of live completion atomic under the exact owner and workspace check.
+
+## Forty-third local verification pass
+
+For SS-05 and SS-07, a live finish now rechecks the exact live goal and its
+owner under a database write lock. A winning request commits its recorded
+steps, one ended episode with cost and tokens, and the new goal status in
+one transaction. It also revokes old goal signoffs. A concurrent submission
+cannot complete the same goal twice. A blocked state committed first is not
+overwritten. That test stands in for expiry and does not verify a scheduled
+reclaim. SQLite uses the workspace's own database; PostgreSQL checks the
+exact workspace in the locked query and the write.
+
+The regression tests cover two connections reading the same live state,
+refusal after ownership or scope does not match, and failures after episode
+insertion or before the terminal update. A failure rolls back the steps,
+episode, and status so the same agent can retry from the active state. The
+old SQLite implementation failed four of these checks. All ten passed on
+the revised SQLite and PostgreSQL backends.
+[Atomic finish regression tests](../tests/new/test_live_finish_atomic.py).
+
+Spend settlement and signed audit delivery still happen after the world
+transaction. An accepted finish whose response is lost is not yet
+recoverable. No finish receipt is stored that would tell a retry whether
+those separate writes already happened.
+
+For SS-12, two matched mixed run orders show two fewer PostgreSQL commits
+on the goal and episode path. The finish median improved in both orders,
+but finish p95 was slightly higher. Document p95 results were mixed. All
+2,000 documents, 100 agent workflows, and four Teams decisions completed.
+[Mixed load evidence](mvw-performance.md#atomic-live-run-finish-writes).
+
+The installed `6c66365` wheel started cleanly on SQLite and encrypted
+PostgreSQL. Two authenticated finishes reached the writer boundary with
+different results and keys. Only one returned success. The same signed
+browser sessions and agent credentials after restart confirmed only the
+winner's step, episode, cost, token counts, and signed finish audit entry.
+The foreign agent was refused, the separate agent's balance was unchanged,
+and the signed native approval retained its original decision. PostgreSQL
+enforced row-level security and stored the run text as ciphertext. No
+Copilot workflow changed. Both full PostgreSQL suites passed 5,391 tests with
+63 skips each. Ruff and diff checks passed.
+
+The refreshed sample preview passed both health probes and preserved the
+original SQLite rows, settings and eight audit files. Six agents and four
+pending approvals remain available for local testing.
+
+Next, make spend settlement and signed audit delivery safe to resume using
+a durable finish receipt. Verify interruptions at each commit boundary
+before returning an original success to a retry. Leave legacy finishes
+with unknown delivery state out of automatic replay. The hosted page
+latency comparison is still open.
 
 ## Previous work carried forward
 

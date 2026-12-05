@@ -1522,3 +1522,35 @@ checkout stayed near 0.02 ms. Waiting to enter the application authority
 fence was the larger delay. That fence is also used to protect authorization
 changes from racing an external action. The next completion work should
 remove partial commits and repeated work without removing that protection.
+
+### Atomic live-run finish writes
+
+The live finish keeps the initial ownership and live-state read before
+screening the supplied text. SQLite and PostgreSQL now recheck the goal
+under the writer lock and commit its step trail, ended episode, terminal
+state, and signoff invalidation together. Spend settlement and signed audit
+delivery still run afterward. The timing comparison is for the database
+transition, not a change to the response or retry contract.
+
+The mixed fixture used 500 established signed page connections distributed
+equally across four workers, 25 live outside-agent workflows, and one
+signed Teams decision per arm. The measured finish used the saved title
+instead of a submitted summary and sent no step log. In both orders the
+named goal and episode path moved from five to three business SQL calls
+and four to two commits, including the initial ownership read. Scope bind
+and encryption-marker calls on that path moved from eight to four. Tests
+with step details independently verify the saved content and ordering.
+
+| Arm in measurement order | Finish median | Finish p95 | Slowest signed document p95 |
+| --- | ---: | ---: | ---: |
+| Baseline `88f0c37` | 1.263 s | 1.533 s | 6.515 s |
+| Atomic finish `6c66365` | 0.946 s | 1.593 s | 6.822 s |
+| Atomic finish `6c66365` | 1.172 s | 1.603 s | 6.395 s |
+| Baseline `88f0c37` | 1.267 s | 1.565 s | 6.557 s |
+
+All 2,000 documents, 100 workflows, and four Teams decisions succeeded.
+Median finish latency improved in both orders, while finish p95 was slightly
+higher in both. The slowest document p95 changed direction by run order.
+This benchmark shares local CPU and only pins document connections. It
+shows fewer database operations and enforces an atomic transition, but it
+does not establish a tail latency improvement or a hosted gate result.
