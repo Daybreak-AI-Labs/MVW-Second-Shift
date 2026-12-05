@@ -3169,6 +3169,45 @@ authorized prepared cards before attempting a change. Keep rendered
 content, bindings, and failure behavior identical. The release and local
 preview were unchanged, and both disposable fixtures were removed.
 
+## Sixty-eighth local verification pass
+
+For SS-12, the observer control ran minimal, full, full, then minimal
+against the same frozen `65f7def` runtime and shared disposable signed
+store. Each arm used a fresh app start, fresh signed sessions that did
+not refresh during the run, and 200 new pinned connections. Minimal mode
+proved original client sockets, full responses, and signed content. Full
+mode also proved original worker ownership at response completion. All
+800 reads passed their mode's checks. The last header write in each arm
+was within 109 ms of release. In both opposed pairs, the per-route
+median and p95 submission shifts were within 18 ms. These are client
+write times, not app arrival times.
+
+Across the four routes, full mode's response-completion p95 was
+0.67–0.78 seconds lower in the first pair and 0.92–1.35 seconds higher
+in the second. That reversal does not establish a timing-neutral
+observer. Driver CPU was 31 ms and 2.31 seconds higher in the full arms.
+The measured callbacks accounted for differences of 30 and 179 ms,
+respectively, so most of the larger difference was outside the measured
+worker check. The timing result cannot establish page speed or the hosted
+gates. Keep the full proof for correctness and qualify a timing path
+separately before reporting the mixed comparison.
+
+A separate, service-free Approval projection test compared 16 alternating
+pairs per shape. Request-local reuse of repeated validated labels saved
+0.20–0.23 ms of paired CPU on the two 26-card fixtures, and used 0.011 ms
+more CPU for one card. Exact output and binding behavior matched, including
+malformed, legacy, expired, unsafe, and distinct Factory cards. This
+excludes database, authorization, and request work. No caching change
+shipped on the strength of this small projection result.
+
+The draft mixed-workload wire and receipt adapters passed 16 fake checks.
+Next verify ten real synthetic workflows and one local signed Teams
+decision before timing them. Reuse the native SQL and signed Audit proof,
+and keep signing keys, bearer credentials, and card bindings private.
+No provider was contacted, and no live agent run or Teams decision was
+part of the timed workload. The disposable app and database were removed,
+and the sample preview stayed ready.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
