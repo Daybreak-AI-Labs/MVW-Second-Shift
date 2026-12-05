@@ -1554,3 +1554,32 @@ higher in both. The slowest document p95 changed direction by run order.
 This benchmark shares local CPU and only pins document connections. It
 shows fewer database operations and enforces an atomic transition, but it
 does not establish a tail latency improvement or a hosted gate result.
+
+### Confirmed live-finish replies
+
+A newly accepted finish reserves its receipt in the existing atomic goal
+transaction. After spend and audit acknowledge, the service writes the
+confirmed response in one additional transaction. An exact retry of a
+confirmed finish reads the saved flags without repeating those effects. An
+unconfirmed receipt does not restart spend or audit delivery.
+
+The mixed comparison measures first finishes, not receipt reads on replay.
+It uses the same 500 signed page connections, 25 live outside-agent
+workflows, and one Teams decision per arm, with a nonzero synthetic cost
+on both revisions. No second run report is submitted for a confirmed run.
+
+| Arm in measurement order | Finish median | Finish p95 | Slowest signed document p95 |
+| --- | ---: | ---: | ---: |
+| Baseline `191b6c2` | 1.154 s | 1.691 s | 7.184 s |
+| Confirmed receipt `1e57d77` | 1.259 s | 1.453 s | 7.156 s |
+| Confirmed receipt `1e57d77` | 1.306 s | 1.554 s | 7.017 s |
+| Baseline `191b6c2` | 1.199 s | 1.571 s | 7.045 s |
+
+All 2,000 documents, 100 workflows, and four Teams decisions succeeded.
+The confirmation added one statement and one commit to the named goal and
+episode path, and two ancillary scope and encryption-marker calls. The
+ordinary audit write still happened once per finish. Median finish time
+increased by 105–107 ms. Finish p95 was lower in both arms, by 238 ms in one
+order and 17 ms in the other. Slowest document p95 changed by less than
+28 ms. These shared-CPU trials do not show a durable tail improvement or a
+new hosted speed-gate result.

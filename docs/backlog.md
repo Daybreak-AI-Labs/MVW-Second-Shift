@@ -251,14 +251,15 @@ submit agent-protocol requests. The current completion path checks the
 goal, writes the episode and final status, and then updates spend and audit
 separately. The report-only idempotency tests do not verify recovery of a
 live completion. Both connection kits advise retrying live completion with
-the same goal ID and result. The current terminal-state refusal cannot
-confirm whether that first completion succeeded. The exact owned live goal,
-steps, and episode now commit together. Add a receipt to that transaction
-when spend and signed audit delivery can be resumed without adding a
-second increment or audit entry. A repeat response must match the original
-request and authorized enrollment. A changed result or another agent must
-not recover that receipt. No new approval or required client key is needed.
-[Atomic finish verification](#forty-third-local-verification-pass) ·
+the same goal ID and result. A confirmed finish now returns its saved
+response on an exact retry from the same authorized enrollment. The live
+goal, steps, episode and pending receipt commit together. The receipt is
+confirmed only after spend and audit acknowledge the result. When either
+acknowledgment is uncertain, the API says it cannot confirm the finish and
+does not repeat the writes. The remaining work is to resume these pending
+receipts after an interruption without adding a second charge or audit row.
+No new approval or required client key is needed.
+[Finish receipt verification](#forty-fourth-local-verification-pass) ·
 [TypeScript retry guidance](../kits/typescript/README.md) ·
 [.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
@@ -1811,11 +1812,55 @@ The refreshed sample preview passed both health probes and preserved the
 original SQLite rows, settings and eight audit files. Six agents and four
 pending approvals remain available for local testing.
 
-Next, make spend settlement and signed audit delivery safe to resume using
-a durable finish receipt. Verify interruptions at each commit boundary
-before returning an original success to a retry. Leave legacy finishes
-with unknown delivery state out of automatic replay. The hosted page
-latency comparison is still open.
+The [next pass](#forty-fourth-local-verification-pass) lets an exact retry
+recover the original response after a confirmed finish.
+
+## Forty-fourth local verification pass
+
+For SS-05 and SS-07, the same authorized outside agent can repeat the same
+finish after losing the reply and receive the original confirmed result,
+including the budget and wall-time flags recorded on the first call. This
+works with or without a client key. The stored receipt binds the workspace,
+goal, enrollment, report, and unchanged terminal revision. It stores a
+digest of the report and the response flags, not another copy of the run
+text or credentials. Changed requests, foreign or replaced enrollments,
+edited or reopened goals, and legacy terminal goals without a receipt do
+not recover that result.
+
+The winner saves a pending receipt in the same transaction as the goal and
+episode. After spend settlement and audit acknowledgement, it saves the
+confirmed response. An exact retry of an unconfirmed finish receives HTTP
+503 and does not repeat spend, audit or drift observation. A different
+request is refused. The connection kit instructions now distinguish a
+confirmed reply from a finish that needs review in the Operating Record.
+[Receipt regressions](../tests/new/test_live_finish_recovery.py) ·
+[TypeScript kit](../kits/typescript/README.md) · [.NET kit](../kits/dotnet/README.md).
+
+For SS-12, confirming a first finish adds one PostgreSQL commit. Local
+mixed finish medians increased by 105–107 ms. Slowest document p95 was
+nearly unchanged. All 2,000 documents, 100 agent workflows, and four Teams
+decisions succeeded. These results do not close the hosted page target.
+[First-finish timing evidence](mvw-performance.md#confirmed-live-finish-replies).
+
+The installed `1e57d77` wheel started on SQLite and encrypted PostgreSQL.
+A loopback relay discarded a successful finish reply. After restart, the
+same authenticated agent received the exact original response on two
+retries. A changed result, changed key, or different agent was refused.
+A second restart preserved the one episode, one charge, original token
+counts, and one verified signed finish entry. The native approval and the
+unrelated agent's spend were unchanged. PostgreSQL enforced row-level
+security and stored the run text as ciphertext. No Copilot workflow changed.
+Both full PostgreSQL suites passed 5,411 tests with 63 skips each. Ruff and
+diff checks passed.
+
+The loopback sample preview restarted from the updated checkout and kept
+the original settings, SQLite rows, and eight audit history files. Both
+health probes passed. The six sample agents and four approvals remain.
+
+Next, make each pending delivery phase safe to repeat with its own durable
+acknowledgment. Do not automatically replay older pending receipts whose
+spend and audit effects are unknown. Keep confirmed receipt reads working
+and verify interruption and restart at every new delivery boundary.
 
 ## Previous work carried forward
 
