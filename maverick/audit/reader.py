@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ _EXACT_EVENT_MAX_BYTES = 16 * 1024 * 1024
 
 
 def tail_events(path: Path, n: int, *, report: ReadReport | None = None,
-                exact_kind: str | None = None) -> list[dict[str, Any]]:
+                exact_candidate: Callable[[dict[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
     """Read a bounded suffix; no claim about unread prefixes or chain proofs."""
     from ..crypto_at_rest import EncryptionUnavailable
     from ..sealed_stream import SealedStreamError
@@ -63,7 +63,7 @@ def tail_events(path: Path, n: int, *, report: ReadReport | None = None,
                     event = json.loads(line)
                     if not isinstance(event, dict):
                         raise ValueError("non-object audit row")
-                    if exact_kind is not None and event.get("kind") == exact_kind:
+                    if exact_candidate is not None and exact_candidate(event):
                         event = json.loads(line, object_pairs_hook=_unique_row_object)
                 except (ValueError, RecursionError, SegmentReadError):
                     report.problem(path, "invalid_json_object")

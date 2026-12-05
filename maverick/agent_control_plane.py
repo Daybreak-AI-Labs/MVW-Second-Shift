@@ -1579,6 +1579,11 @@ def contain(principal: str, *, reason: str, actor: str = "",
         raise ControlPlaneStaleSelection("The reviewed isolation state changed.") from None
     except Exception as exc:
         _dependency_failure(result, authority="containment authority", exc=exc)
+    # Scheduled single and Fleet operations pass their exact arming time to
+    # this same writer. They can look like ordinary successful leaves in old
+    # audit rows, even if a crash prevented the separate schedule audit.
+    if _revoked_at is None and result.ok and is_external(principal):
+        return _audit_result(result, actor, reason, isolation_mode="ordinary")
     return _audit_result(result, actor, reason)
 
 

@@ -13,12 +13,17 @@
       <dt>Run</dt><dd style="margin: 0;">Task #{{ entry.expiry.task }}</dd>
       <dt>Expired</dt><dd style="margin: 0;">{{ entry.expiry.when }}</dd>
       <dt>Recorded</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% elif entry.is_isolation %}
+      <dt>Recorded</dt><dd style="margin: 0;">{{ entry.when }}</dd>
       {% else %}
       <dt>When</dt><dd style="margin: 0;">{{ entry.when }}</dd>
       {% endif %}
+      {% if not entry.is_isolation %}
       <dt>Who</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.who }}</dd>
+      {% endif %}
       <dt>Agent</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.agent }}</dd>
     </dl>
+    {% if entry.is_isolation %}<p class="muted">This entry records an isolation. It does not show the agent's current state.</p>{% endif %}
     {% if entry.limits %}
     <h3>Limits after this change</h3>
     <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0;">
@@ -27,7 +32,7 @@
       {% endfor %}
     </dl>
     {% endif %}
-    {% if not entry.is_expiry %}
+    {% if not entry.is_expiry and not entry.is_isolation %}
     <details style="margin-top: var(--space-3);">
       <summary class="muted">Raw fields</summary>
       <pre style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ entry.raw }}</pre>
