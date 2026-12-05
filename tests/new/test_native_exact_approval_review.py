@@ -5,12 +5,14 @@ import json
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 import pytest
+from fastapi.testclient import TestClient
 
 from maverick import config, paths, record_documents
 from maverick.approval_cards import build_approval_card, encode_approval_detail
+from maverick.world_model import WorldBackendUnreadable
 from maverick_dashboard import _shared, auth, content_access, rbac, ui_visibility
 from tests.new import signin_kit
 
@@ -62,6 +64,12 @@ def exact(client, approval_id):
     return client.get("/approvals", params={"review": approval_id})
 
 
+def assert_exact_privacy(response, status):
+    assert response.status_code == status, response.status_code
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
 def article(response, approval_id):
     match = re.search(rf'<article\b[^>]*\bid="approval-{approval_id}".*?</article>', response.text, re.S)
     assert match is not None, response.status_code
@@ -101,9 +109,7 @@ def test_exact_view_uses_the_same_card_and_no_pending_list(installation, monkeyp
         bounded.setattr(world, "get_approval", tracked)
         bounded.setattr(world, "pending_approvals", lambda: pytest.fail("the exact page read the queue"))
         result = exact(client, wanted)
-    assert result.status_code == 200, result.text
-    assert result.headers["Cache-Control"] == "private, no-store"
-    assert result.headers["Referrer-Policy"] == "no-referrer"
+    assert_exact_privacy(result, 200)
     assert seen == [wanted]
     assert article(result, wanted) == expected
     assert f'id="approval-{first}"' not in result.text
@@ -132,8 +138,7 @@ def test_missing_private_and_decided_reviews_share_one_silent_response(installat
     assert f'id="approval-{mine}"' in mine_result.text
     for unavailable in (private, decided, decided + 1):
         result = exact(approver, unavailable)
-        assert result.status_code == 404
-        assert result.headers["Cache-Control"] == "private, no-store"
+        assert_exact_privacy(result, 404)
         assert "This approval is not available to review." in result.text
         assert 'data-ap-decide=' not in result.text
         assert f'id="approval-{unavailable}"' not in result.text
@@ -145,14 +150,69 @@ def test_exact_read_requires_role_page_and_key_permission_before_data(installati
 
     wanted = governance(_shared._world())
     monkeypatch.setattr(dashboard, "_world", lambda: pytest.fail("approval world opened before authorization"))
-    assert exact(installation("viewer"), wanted).status_code == 403
+    viewer = installation("viewer")
+    assert_exact_privacy(exact(viewer, wanted), 403)
+    html = viewer.get("/approvals", params={"review": wanted}, headers={"Accept": "text/html"})
+    assert_exact_privacy(html, 403)
+    assert html.headers["X-Frame-Options"] == "DENY"
+    assert "Content-Security-Policy" in html.headers
+    with closing(TestClient(dashboard.app, base_url="http://127.0.0.1", root_path="/dashboard",
+                            headers=viewer.headers)) as mounted:
+        response = mounted.get("/dashboard/approvals", params={"review": wanted})
+        assert_exact_privacy(response, 403)
     approver = installation("approver")
     with monkeypatch.context() as key:
         # Model a verified read-only key after auth has capped the owner's role.
         key.setattr(auth, "api_key_permissions", lambda _: frozenset({"view"}))
-        assert exact(approver, wanted).status_code == 403
+        assert_exact_privacy(exact(approver, wanted), 403)
     record_documents.at(ui_visibility.store_path()).write_text(json.dumps({"/approvals": {"approver": False}}))
-    assert exact(approver, wanted).status_code == 403
+    assert_exact_privacy(exact(approver, wanted), 403)
+
+
+def test_exact_authentication_and_redirect_keep_private_headers(installation):
+    from maverick_dashboard.app import app
+
+    with closing(TestClient(app, base_url="http://127.0.0.1",
+                            headers={"Origin": "http://127.0.0.1"})) as anonymous:
+        assert_exact_privacy(exact(anonymous, 1), 401)
+        nav = anonymous.get("/approvals?review=1", headers={"Accept": "text/html"}, follow_redirects=False)
+        assert_exact_privacy(nav, 302)
+        assert nav.headers["Location"].startswith("/auth/login?")
+        ordinary = anonymous.get("/approvals", headers={"Accept": "text/html"}, follow_redirects=False)
+        assert ordinary.status_code == 302
+        assert ordinary.headers["Referrer-Policy"] == "same-origin"
+        assert ordinary.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize(("failure", "status"), [(WorldBackendUnreadable, 503), (RuntimeError, 500)])
+def test_exact_approval_errors_keep_private_headers(installation, monkeypatch, failure, status):
+    from maverick_dashboard import app as dashboard
+
+    def unreadable(*args, **kwargs):
+        raise failure("Synthetic records read failed.")
+
+    monkeypatch.setattr(dashboard, "_world", unreadable)
+    approach = installation("approver")
+    with closing(TestClient(dashboard.app, base_url="http://127.0.0.1", headers=approach.headers,
+                            raise_server_exceptions=False)) as client:
+        assert_exact_privacy(exact(client, 1), status)
+        html = client.get("/approvals?review=1", headers={"Accept": "text/html"})
+        assert_exact_privacy(html, status)
+        assert "Synthetic records read failed" not in html.text
+
+
+def test_approval_header_rule_does_not_change_other_methods_or_routes(installation):
+    client = installation("approver")
+    for path in ("/?review=1", "/approvals?other=1"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["Referrer-Policy"] == "same-origin"
+        assert response.headers["Cache-Control"] == "private, no-store"
+    response = client.post("/approvals?review=1")
+    assert response.status_code == 405
+    assert response.headers["Referrer-Policy"] == "same-origin"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert_exact_privacy(client.get("/approvals/?review=1", follow_redirects=False), 307)
 
 
 def test_exact_read_rejects_ambiguous_or_out_of_range_ids_without_reads(installation, monkeypatch):
@@ -163,7 +223,7 @@ def test_exact_read_rejects_ambiguous_or_out_of_range_ids_without_reads(installa
     for query in ("review=", "review=0", "review=-1", "review=01", "review=1&review=2",
                   "review=%E2%91%A0", "review=9223372036854775808", "review=" + "9" * 92):
         result = client.get(f"/approvals?{query}")
-        assert result.status_code == 404
+        assert_exact_privacy(result, 404)
         assert 'data-ap-decide=' not in result.text
 
 

@@ -1817,6 +1817,16 @@ async def world_backend_refused_handler(request: Request, exc: _WorldBackendUnre
     return JSONResponse({"detail": detail, "code": "records_database_refused"}, status_code=503)
 
 
+_EXACT_APPROVAL_REVIEW_HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _is_exact_approval_review_get(request: Request, path: str) -> bool:
+    # Include the router's trailing-slash redirect, and malformed review values
+    # too: the bookmark can carry an approval ID even when no card is shown.
+    return (request.method == "GET" and path in {"/approvals", "/approvals/"}
+            and bool(request.scope.get("query_string")) and "review" in request.query_params)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Catch-all so we never serve the default white "Internal Server Error"."""
@@ -1830,6 +1840,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
               reference, occurred_at, request.method, route,
               exc_info=(type(exc), exc, exc.__traceback__))
     headers = {"Cache-Control": "private, no-store", "X-Second-Shift-Failure-Reference": reference}
+    # Starlette emits catch-all responses outside the security middleware.
+    if _is_exact_approval_review_get(request, route_path(request)):
+        headers.update(_EXACT_APPROVAL_REVIEW_HEADERS)
     from maverick.service_status import READ_ONLY_REFUSAL, database_refusal, is_read_only_error
 
     # A write refused by a read-only database says what broke, that
@@ -1865,7 +1878,10 @@ def _set_security_headers(request: Request, headers: MutableHeaders, script_nonc
     """Apply the response's security policy and keep explicit route headers."""
     headers.setdefault("X-Frame-Options", "DENY")
     headers.setdefault("X-Content-Type-Options", "nosniff")
-    # "same-origin", NOT "no-referrer": under no-referrer the Fetch spec makes
+    path = route_path(request)
+    if _is_exact_approval_review_get(request, path):
+        headers.update(_EXACT_APPROVAL_REVIEW_HEADERS)
+    # Keep "same-origin" as the default. Under no-referrer the Fetch spec makes
     # browsers send "Origin: null" on same-origin form POST navigations, which
     # the CSRF guard (_is_same_origin) must reject — so every native form save
     # in the dashboard 403'd in a real browser ("cross-site request blocked")
@@ -1913,7 +1929,6 @@ def _set_security_headers(request: Request, headers: MutableHeaders, script_nonc
     #   - object-src 'none', base-uri 'none' → kill plugin + <base> tricks
     # This matters because the dashboard renders agent-produced text;
     # if any of it ever reaches an HTML sink, CSP is the backstop.
-    path = route_path(request)
     if path == "/redoc":
         csp = _DOCS_CSP.format(script_nonce=script_nonce)
     else:
@@ -2345,7 +2360,7 @@ def _exact_approval_review(request: Request) -> HTMLResponse:
         request, "approvals.html", context, status_code=200 if approvals else 404,
         # The bookmark contains an exact request ID. Keep it out of subrequest
         # referrers. Native approval decisions use a same-origin fetch.
-        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
+        headers=_EXACT_APPROVAL_REVIEW_HEADERS,
     )
 
 
