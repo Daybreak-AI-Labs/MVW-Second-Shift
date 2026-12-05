@@ -2426,3 +2426,49 @@ rerun. The test database, worker groups and ports were cleaned up.
 This qualifies serial opening of the exact entry in the local fixture.
 It does not measure Audit list or Verify latency, browser paint, mixed
 traffic, or the current release against the hosted Round 4 speed gates.
+
+### Remove a worker hop from the heartbeat reply
+
+Draft `2704f68` leaves authentication, the rate check and the heartbeat
+decision unchanged. FastAPI can validate the small reply on the request
+task instead of dispatching response validation to a second worker.
+A separate diagnostic wave measured that path on FastAPI 0.165.0,
+Starlette 1.10.0 and AnyIO 4.16.0. Each baseline arm dispatched response
+validation for all 16 observed heartbeats, and each candidate arm for
+none. All 64 still ran the heartbeat core on a worker. Baseline validation
+queue p95 was 43.63 and 111.37 ms. Validation work itself was below 0.4 ms
+at p95. The diagnostic return-to-response tail moved in opposite directions.
+
+The main comparison ran `efee7b1`, `2704f68`, `2704f68`, and `efee7b1`.
+Four native workers each used the normal 16-worker-thread admission limit.
+The app used two local cores, restricted encrypted PostgreSQL a third,
+and the driver a fourth. Each arm completed 64 serial heartbeats and
+eight bursts of 80 original requests. Each burst had 16 heartbeats,
+eight Home reads, eight Outside agents reads and 48 Approvals API reads.
+Original native connections, complete replies and scoped durable run
+records were checked. An independent check exercised missing credentials,
+wrong-owner refusal and emergency stop without refreshing the run.
+
+| Local HTTP p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Heartbeat, mixed | 970.98 ms | 769.98 ms | 1,017.59 ms | 843.36 ms |
+| Heartbeat, serial | 25.34 ms | 22.57 ms | 23.08 ms | 69.89 ms |
+| Home, mixed | 1,093.15 ms | 1,003.44 ms | 1,180.92 ms | 959.93 ms |
+| Outside agents, mixed | 890.78 ms | 611.18 ms | 971.29 ms | 751.74 ms |
+| Approvals API, mixed | 918.73 ms | 769.46 ms | 1,114.40 ms | 854.18 ms |
+
+The measured mixed heartbeat p95 was 20.7% and 17.1% lower. **The
+comparison did not qualify the draft.** Every original client header write
+completed within 120 ms of release, but in the reverse pair the p95 send
+positions drifted by 31.64–37.20 ms across the routes, beyond the fixed
+30 ms match limit. Serial p95 also exceeded the permitted regression.
+Serial medians were slightly lower in both orders. The sample does not
+attribute the reverse serial tail to a specific cause. No throttling was
+seen in the timed intervals.
+
+One earlier setup failed before recording any timings. The complete
+comparison was not repeated after the miss. The test database, workers,
+ports and private fixture inputs were cleaned up. This is a bounded local
+diagnostic, not a current Round 4 or hosted result. Keep the draft off the
+preview. Improve placement and tail measurement before considering a
+new candidate, without weakening the existing stop and expiry behavior.

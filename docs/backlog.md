@@ -3736,6 +3736,54 @@ tests have not run. Recovery after a committed stage, old-reader
 concealment, exact approval-binding proof, small-pool PostgreSQL and
 signed browser restart checks remain open.
 
+## Eightieth local verification pass
+
+For SS-05 and SS-12, the isolated heartbeat build (`2704f68`) passed 20
+selected PostgreSQL tests per posture without skips or failures. Nineteen
+existing cases exercised current authority, signed idle expiry, durable
+start and restricted workspace reads. The separate PostgreSQL HTTP test
+confirmed the existing JSON and schema, credential refusal and the stop
+response without scheduling response validation on another worker. The
+restricted-login workspace checks demonstrated forced row-level security
+separately from the HTTP check. Both disposable fixtures were removed.
+
+On an offline-installed SQLite wheel of the same build, an authenticated
+agent started, refreshed and finished the exact run. Signed Chromium
+confirmed the native record's live timestamp, final outcome and charge.
+A different agent could not refresh the run. Browser sessions alone
+could not call the agent heartbeat, and a signed viewer could not open
+Audit. Restart preserved one start admission, one finish record, one
+episode and one charge. An exact finish retry did not charge again.
+The browser did not issue any writes. Heartbeat is a direct agent
+protocol operation, not a Copilot action. The sample preview was untouched.
+
+The separate heartbeat timing comparison completed 2,560 original mixed
+requests and 256 serial heartbeats. A separate observer wave confirmed
+removal of the extra response-validation dispatch. Mixed heartbeat p95
+fell from 971 to 770 ms and from 1,018 to 843 ms. The reverse pair missed
+both the predeclared placement match and serial-tail guard (23 to 70 ms
+p95). Those failures keep the draft out of the preview. The complete
+comparison was not retried. Both test ports and the disposable database
+were cleared. The current Round 4 load targets remain open.
+[Heartbeat comparison](mvw-performance.md#remove-a-worker-hop-from-the-heartbeat-reply).
+
+For SS-05 and SS-10, the Factory settlement design uses a new private
+checkpoint for the exact approved version and enrollment generation.
+The trust stage must stay hidden from both current and rollback readers
+and cannot be completed through ordinary enrollment recovery. A release
+approved before an Audit delivery delay still needs its exact recorded
+grant, not a fresh expiry decision at recovery. The current PostgreSQL
+lock may hold a connection while trying to borrow another. Prove the
+new short stages on a small pool before enabling them. Do not mark
+rollback safe until a pending release stays hidden and unconnected, and
+the older release worker cannot replay it. This is design only.
+
+For SS-12, the mixed driver plan now has a pure release coordinator draft
+and seven socket-free test cases. It keeps the original 211 requests
+and the 200 ms first-write gate. It is designed to refuse early or
+partial readiness and never replace an original attempt. All seven fake
+tests and the syntax checks passed. The real HTTP adapter is unchanged.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
