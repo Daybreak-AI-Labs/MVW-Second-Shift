@@ -1722,16 +1722,13 @@ def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_fact
     summary = _clean_text(run.get("summary"), shield=shield)
     if title is None or summary is None or not (title or "").strip():
         raise ExternalAgentsError("run title rejected by the ingest screen")
-    principal = f"agent:{agent_id}"
     from .world_model import open_world
     w = (world_factory or open_world)()
-    gid = w.create_goal(
-        title, description=summary or "", owner=principal,
+    # This is a new record for the outside agent, not a claim on a pending
+    # goal or event binding. Publish it as live at commit.
+    gid = w._create_live_external_goal(
+        title, summary or "", agent_id=agent_id,
         domain=str(run.get("department") or meta.get("department") or ""))
-    # Freshly created by us; the id is unknown to anyone else, so the
-    # ownerless CAS is safe (and the Postgres backend's owner-aware claim
-    # deliberately fails closed).
-    w.claim_goal_for_run(gid)
     from .audit import EventKind, audit_event
     audit_event(EventKind.EXTERNAL_RUN_STARTED, agent="external_agents",
                 goal_id=gid, external_agent=agent_id)

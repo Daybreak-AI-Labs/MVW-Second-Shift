@@ -2014,6 +2014,21 @@ class PostgresWorldModel:
             row = cur.fetchone()
         return int(row[0])
 
+    def _create_live_external_goal(self, title: str, description: str, *,
+                                   agent_id: str, domain: str) -> int:
+        """Insert a new live run for an agent already authorized by the gateway."""
+        now = time.time()
+        with self._tx() as cur:
+            cur.execute(
+                "INSERT INTO goals(title, description, status, created_at, updated_at, "
+                "owner, domain, tenant_id, connection_selection) "
+                "VALUES(%s, %s, 'active', %s, %s, %s, %s, %s, %s) RETURNING id",
+                (_seal(title, "goals.title"), _seal(description, "goals.description"),
+                 now, now, f"agent:{agent_id}", domain, _active_tenant(),
+                 _seal("", "goals.connection_selection")),
+            )
+            return int(cur.fetchone()[0])
+
     def get_goal(self, goal_id: int) -> PGGoal | None:
         frag, params = _tenant_scope()
         sql = (

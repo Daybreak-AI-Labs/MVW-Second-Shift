@@ -2,6 +2,8 @@
 file it is given, and the link from an enrolled agent to its platform record."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -67,6 +69,69 @@ def test_closing_a_live_run_carries_the_same_two_fields(client, agent):
     seen = _drift(client)
     assert seen["current"]["tools"] == {"reset_password": 1}
     assert seen["config"]["declared"]["version"] == "2.0"
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_a_live_run_is_active_at_its_first_commit(backend, request, monkeypatch):
+    if backend == "postgres":
+        request.getfixturevalue("records_in_postgres")
+    agent = request.getfixturevalue("agent")
+    from maverick_dashboard._shared import _world
+
+    world = _world()
+    transaction_name = "_tx" if backend == "postgres" else "_writing"
+    transaction = getattr(world, transaction_name)
+    committed = []
+
+    @contextmanager
+    def observe_transaction(*args, **kwargs):
+        with transaction(*args, **kwargs) as cursor:
+            yield cursor
+        if backend == "postgres":
+            with transaction() as cursor:
+                cursor.execute("SELECT status FROM goals WHERE owner=%s", ("agent:helpdesk",))
+                committed.extend(row[0] for row in cursor.fetchall())
+        else:
+            committed.extend(row[0] for row in world.query(
+                "SELECT status FROM goals WHERE owner=?", ("agent:helpdesk",),
+            ))
+
+    with monkeypatch.context() as observed:
+        observed.setattr(world, transaction_name, observe_transaction)
+        response = agent.post("/api/v1/external/runs/start", json={
+            "title": "Fresh live run", "summary": "Started outside Second Shift",
+            "department": "Help desk",
+        })
+
+    assert response.status_code == 201, response.text
+    assert committed and set(committed) == {"active"}
+    goal = world.get_goal(response.json()["goal_id"])
+    assert (goal.status, goal.owner, goal.title, goal.description, goal.domain) == (
+        "active", "agent:helpdesk", "Fresh live run", "Started outside Second Shift", "Help desk",
+    )
+
+
+def test_a_refused_live_run_insert_leaves_no_goal_and_can_be_retried(app, agent):
+    from maverick_dashboard._shared import _world
+
+    world = _world()
+    with world._writing() as db:
+        db.execute(
+            "CREATE TRIGGER refuse_live_run BEFORE INSERT ON goals "
+            "WHEN NEW.owner='agent:helpdesk' BEGIN SELECT RAISE(ABORT, 'Test-only refusal'); END"
+        )
+    start = {"title": "Retry after storage refused the first insert"}
+    rejecting = TestClient(app, base_url="http://127.0.0.1", headers=agent.headers,
+                           raise_server_exceptions=False)
+    assert rejecting.post("/api/v1/external/runs/start", json=start).status_code == 500
+    assert world.list_goals(owner="agent:helpdesk") == []
+
+    with world._writing() as db:
+        db.execute("DROP TRIGGER refuse_live_run")
+    response = agent.post("/api/v1/external/runs/start", json=start)
+    assert response.status_code == 201, response.text
+    goal, = world.list_goals(owner="agent:helpdesk")
+    assert (goal.id, goal.status) == (response.json()["goal_id"], "active")
 
 
 def test_live_agent_storage_runs_off_the_event_loop_with_the_dashboard_world(agent, monkeypatch):

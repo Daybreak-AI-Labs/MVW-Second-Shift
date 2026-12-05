@@ -1872,6 +1872,20 @@ class WorldModel:
             goal_id = cur.lastrowid
         return goal_id
 
+    def _create_live_external_goal(self, title: str, description: str, *,
+                                   agent_id: str, domain: str) -> int:
+        """Insert a new live run for an agent already authorized by the gateway."""
+        now = time.time()
+        with self._writing() as conn:
+            cur = conn.execute(
+                "INSERT INTO goals(title, description, status, created_at, updated_at, "
+                "owner, domain, connection_selection) VALUES(?, ?, 'active', ?, ?, ?, ?, ?)",
+                (_enc_field(title, "goals.title"), _enc_field(description, "goals.description"),
+                 now, now, f"agent:{agent_id}", domain,
+                 _enc_field("", "goals.connection_selection")),
+            )
+            return int(cur.lastrowid)
+
     # ---- projects ("matters"): a workspace grouping related goals ----------
 
     # -- backend-portable raw reads ------------------------------------------
