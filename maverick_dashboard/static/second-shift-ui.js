@@ -1083,6 +1083,7 @@
       // needs a page reload; silently switching authorities in a live tab would
       // make the same control mean two different things.
       let haltScope = null;
+      let reviewing = false;
       let pending = false;
       // Every status read owns a generation.  A later-started poll or the
       // post-mutation verification supersedes every older in-flight read, so a
@@ -1090,6 +1091,9 @@
       let refreshGeneration = 0;
       function knownState() {
         return haltState === 'armed' || haltState === 'clear';
+      }
+      function updateActionAvailability() {
+        pill.setAttribute('aria-disabled', (!canHalt || !knownState() || reviewing || pending) ? 'true' : 'false');
       }
       // The red banner every page shows while work is stopped. The pill alone
       // is easy to miss; the banner names the state and offers the resume
@@ -1132,7 +1136,7 @@
         } else {
           pill.removeAttribute('aria-pressed');
         }
-        pill.setAttribute('aria-disabled', (!canHalt || !known || pending) ? 'true' : 'false');
+        updateActionAvailability();
       }
       function renderVerifiedPayload(payload) {
         if (!payload || typeof payload.active !== 'boolean' ||
@@ -1207,33 +1211,45 @@
           mvToast(productText('You do not have permission to stop or resume this work.'), { error: true });
           return;
         }
-        if (pending || !knownState()) {
+        if (reviewing || pending) return;
+        if (!knownState()) {
           mvToast(productText('Emergency stop status is unavailable. Retry after the dashboard can verify it.'), { error: true });
           return;
         }
         const wasArmed = haltState === 'armed';
+        const reviewedScope = haltScope;
+        const consequence = wasArmed
+          ? reviewedScope === 'cluster'
+            ? 'Resume work across connected workers? This turns off the emergency stop, and agents allowed by policy can start working again.'
+            : 'Resume work on this server? This turns off the emergency stop, and agents allowed by policy can start working again.'
+          : reviewedScope === 'cluster'
+            ? 'Stop work across connected workers? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.'
+            : 'Stop work on this server? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.';
+        reviewing = true;
+        updateActionAvailability();
         let responseCompleted = false;
         try {
-          let requestOptions;
-          if (wasArmed) {
-            pending = true;
-            refreshGeneration += 1;
-            render(haltState, 'Resuming…');
-            requestOptions = {method: 'DELETE'};
-          } else {
-            const consequence = haltScope === 'cluster'
-              ? 'Stop work across connected workers? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.'
-              : 'Stop work on this server? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.';
-            if (!(await mvConfirm(consequence, { productCopy: true, okText: 'Stop work' }))) return;
-            pending = true;
-            refreshGeneration += 1;
-            render(haltState, 'Stopping…');
-            requestOptions = {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({reason: 'manual via dashboard'}),
-            };
+          if (!(await mvConfirm(consequence, {
+            productCopy: true, okText: wasArmed ? 'Resume work' : 'Stop work', danger: !wasArmed,
+          }))) return;
+          // Confirmation can sit open while another operator changes the stop.
+          // Do not act on the earlier UI state or substitute a different action.
+          if (!(await refresh())) {
+            mvToast(productText('Second Shift could not verify the emergency stop. No change was sent. Check its status and try again.'), { error: true });
+            return;
           }
+          if (haltScope !== reviewedScope || (haltState === 'armed') !== wasArmed) {
+            mvToast(productText('The emergency stop changed during review. No change was sent. Check its status and review again.'), { error: true });
+            return;
+          }
+          pending = true;
+          refreshGeneration += 1;
+          render(haltState, wasArmed ? 'Resuming…' : 'Stopping…');
+          const requestOptions = wasArmed ? {method: 'DELETE'} : {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({reason: 'manual via dashboard'}),
+          };
           const result = await requestHalt(requestOptions, async function(response) {
             if (response.ok) return null;
             try { return await response.json(); } catch (parseError) { return null; }
@@ -1259,7 +1275,9 @@
           render('unknown');
           mvToast(productText('Emergency stop change failed. Second Shift is not responding. Check your connection and try again.'), { error: true });
         } finally {
+          reviewing = false;
           pending = false;
+          updateActionAvailability();
         }
         // A transport timeout has an ambiguous server outcome.  Do not let an
         // immediate read certify the old pre-request state; a later independent
