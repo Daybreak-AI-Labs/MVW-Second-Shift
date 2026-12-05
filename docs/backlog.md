@@ -144,13 +144,14 @@ An access-gated item stays open until an authorized environment is available.
    before-and-after value. Use **Cancel** to keep the sample's saved limits.
 4. In **Approvals**, note a **Request #** on a waiting card. In Copilot, choose
    **Approval**, enter that number, and select **Find approval**. Use **Open
-   approval** to reach the original card. The four sample requests support
-   **Review approval** and **Reject request** in Copilot. Review the ID,
-   target, effect and any required acknowledgement. You can enter an optional
-   reason when rejecting. Use **Cancel** to leave the sample pending or confirm
-   to record your decision. A request that needs another approver stays pending.
+   approval** to reach only that request's native review. The four sample
+   requests support **Review approval** and **Reject request** in Copilot. Review
+   the ID, target, effect and any required acknowledgement. You can enter an
+   optional reason when rejecting. Use **Cancel** to leave the sample pending
+   or confirm to record your decision. A request that needs another approver
+   stays pending.
    **Check decision** reconciles an interrupted confirmation.
-   For a one-card review, select an item under **Waiting for your decision** on
+   You can also open a one-card review under **Waiting for your decision** on
    **Home**. Use **See all waiting approvals** to return to the whole queue.
 5. In Copilot, choose **Platform discovery** and enter
    `foundry:demo/invoicing/invoice-helper` or
@@ -3275,6 +3276,57 @@ unchanged. The new link assertion failed on the previous controller and
 passed on the draft. Focused default and secure suites each passed 16
 tests with six skips. Signed browser, PostgreSQL, and full release
 verification remain open. Nothing was promoted to the sample preview.
+
+## Seventy-first local verification pass
+
+For SS-06, Copilot's **Open approval** link now uses the same one-card
+review as Home. It opens only the verified request and does not load the
+whole queue. The lookup API still returns its existing link format, and a
+completed decision in the panel still links back to the full queue. Native
+review checks the original approval permission, visibility, and current
+record again. Finding or opening a request does not change it.
+[Navigation regression test](../tests/new/test_workspace_copilot_exact_approval_link.py).
+
+On an installed `e0d1ac6` build with SQLite, signed desktop and mobile
+Chromium opened two same-title requests by their distinct IDs. Each opened
+one card without a queue or waiting-count request. Browser Back, the explicit
+queue link and legacy fragment bookmarks worked. Native and in-panel Cancel
+sent no approval writes. A viewer was denied and an expired card could not be
+approved. A signed operator's separate rejection made the saved link return
+404 without falling back to the queue. A fresh process preserved the signed
+decision, 25 pending requests and the other same-title record.
+
+On the same installed revision with encrypted PostgreSQL and forced RLS,
+a signed approver opened three one-card reviews across two same-label bound
+records. No queue request or broad pending-store read occurred until the
+approver selected **See all waiting approvals**. Both Cancel paths sent no
+writes. A viewer could not use the copied link or lookup API. Both exact
+bindings and zero votes survived a fresh app process.
+
+The complete default and secure PostgreSQL suites on `e0d1ac6` each passed
+5,800 tests with 63 skips. Ruff and the offline controller checks passed.
+The local sample preview restarted with both health probes returning 200.
+It kept all six sample agents, four pending approvals, original SQLite rows,
+settings and eight audit history files. A read-only smoke test matched the
+served controller to the checkout and checked the legacy API link and new
+one-card route for all four sample requests. This pass did not measure
+latency under load or change a hosted deployment.
+
+For SS-06, **P2 · Keep exact approval URLs out of error-page referrers**.
+Authorized native reviews already suppress referrers. The signed viewer's
+denied review sent the copied URL only to same-origin subrequests and showed
+no approval content. Keep the denied exact review private and no-store, and
+suppress its referrer without changing full-queue or decision behavior. Verify
+signed allowed, denied and stale reviews in a browser before closing this item.
+
+For SS-12, a separate local harness draft prepares all 200 page requests
+before the fresh timing anchors and the shared release barrier. It sends
+each request once on its original parked client. The load schedule, first-write
+gate, timeouts, worker and reconnect checks, and receipt checks are unchanged.
+Twelve fake tests passed, including request parity on the pinned HTTPX
+version. The draft has not run against the app. It neither measures a speed
+gain nor explains the missing writes in the preceding diagnostic. Keep the
+connection-age checks when qualifying a live run.
 
 ## Previous work carried forward
 

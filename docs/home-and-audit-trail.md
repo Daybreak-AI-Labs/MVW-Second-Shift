@@ -26,9 +26,10 @@ saying so, the rest still show, and Home does not say "all clear".
 
 ## Review a request
 
-Choose a waiting request on **Home** to open its current review without
-loading the whole queue. Choose **See all waiting approvals** or open
-**Approvals** from the sidebar when you want the full list.
+Choose a waiting request on **Home**, or find its **Request #** in
+**Copilot** and choose **Open approval**. Both open only that request's
+current review. Choose **See all waiting approvals** or open **Approvals**
+from the sidebar when you want the full list.
 
 Open the exact request and choose **Approve** or **Reject**.
 Check the request number and what the action applies to before confirming.
