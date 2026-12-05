@@ -2132,7 +2132,7 @@ class PostgresWorldModel:
                 "JOIN goals g ON g.id=o.goal_id "
                 "LEFT JOIN LATERAL (SELECT max(e.ts) AS expired_at FROM goal_events e "
                 "WHERE e.goal_id=g.id AND e.kind=%s) expiry ON true "
-                f"WHERE o.kind=%s AND o.ref=%s AND g.owner=%s AND {scope} AND {_VALID_EXTERNAL_HEARTBEAT} "
+                f"WHERE o.kind=%s AND o.ref=%s AND g.owner=%s AND {scope} "
                 "AND ((g.status='active' AND expiry.expired_at IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=%s)) "
                 "OR (g.status='blocked' AND expiry.expired_at IS NOT NULL)) "

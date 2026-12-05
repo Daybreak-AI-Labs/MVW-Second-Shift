@@ -204,6 +204,20 @@ def test_heartbeat_does_not_touch_unmarked_work_with_same_owner(backend):
     assert _event_kinds(witness, goal_id) == []
 
 
+def test_store_does_not_confuse_unknown_live_run_with_no_run(backend):
+    name, connect = backend
+    records._enroll()
+    world = connect()
+    goal_id = records._start(world)
+    records._execute(name, world, f"UPDATE goals SET heartbeat_at=NULL WHERE id={goal_id}")
+
+    # Preserve the invalid record on the read path. The scorecard can then
+    # report that status is unavailable rather than silently omitting it.
+    assert [tuple(row) for row in world._list_live_external_goals(records._AGENT)] == [(goal_id, None, None)]
+    assert _heartbeat(world, goal_id)["continue"] is False
+    assert not _event_kinds(world, goal_id)
+
+
 def test_zero_window_keeps_older_run_live_for_valid_heartbeat_and_finish(backend, monkeypatch):
     name, connect = backend
     monkeypatch.setenv("MAVERICK_ORPHAN_RECLAIM_SECONDS", "0")

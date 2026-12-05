@@ -1972,12 +1972,10 @@ class WorldModel:
             "JOIN goal_origins o ON o.goal_id=g.id "
             "LEFT JOIN goal_events e ON e.goal_id=g.id AND e.kind=? "
             "WHERE o.kind=? AND o.ref=? AND g.owner=? AND g.status IN ('active', 'blocked') "
-            "AND g.heartbeat_at>0 AND g.heartbeat_at<? "
             "GROUP BY g.id HAVING (g.status='active' AND MAX(e.ts) IS NULL AND NOT EXISTS "
             "(SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=?)) "
             "OR (g.status='blocked' AND MAX(e.ts) IS NOT NULL) ORDER BY g.id DESC LIMIT 10",
-            (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}",
-             float("inf"), LIVE_FINISH_RECEIPT_KIND),
+            (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}", LIVE_FINISH_RECEIPT_KIND),
         )
 
     def _finish_live_external_goal(

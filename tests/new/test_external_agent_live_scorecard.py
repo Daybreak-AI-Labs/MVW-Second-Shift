@@ -147,3 +147,20 @@ def test_unavailable_saved_status_read_does_not_claim_no_runs(person, monkeypatc
         assert "Saved agent status is unavailable. Reload before deciding what to do next." in response.text
         assert "private-storage-fixture marker" not in response.text
         assert "No task reports yet" not in response.text
+
+
+@pytest.mark.parametrize("path", [_PRIMARY, "/api/v1" + _PRIMARY], ids=["html", "json"])
+def test_unreadable_heartbeat_in_a_saved_live_run_is_not_hidden(person, path):
+    world = world_model.open_world()
+    goal_id = external_agents.start_run("helpdesk", {"title": "Private synthetic scorecard run"})["goal_id"]
+    viewer = person("viewer")
+    assert viewer.get(path).status_code == 200
+    with world._writing() as conn:
+        conn.execute("UPDATE goals SET heartbeat_at = NULL WHERE id = ?", (goal_id,))
+    assert world.get_goal(goal_id).status == "active"
+
+    response = viewer.get(path)
+    assert response.status_code == 503
+    assert "Saved agent status is unavailable. Reload before deciding what to do next." in response.text
+    assert "Private synthetic scorecard run" not in response.text
+    assert "No task reports yet" not in response.text
