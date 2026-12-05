@@ -39,6 +39,12 @@ in use, the wizard proposes an available one.
 If the cached discovery or its proposed ID changes, refresh Outside agents
 and review the record again before adding it.
 
+To edit an agent you already enrolled, enter its exact agent ID and continue
+to **Review changes**. Check the current and proposed platform and record
+before selecting **Update agent**. Leaving the platform record blank keeps
+the current link. If the enrollment changes during review, refresh Outside
+agents and review the current record before saving.
+
 For Foundry, Second Shift uses the latest agent version's description and
 reads the optional owner email from a metadata entry named `owner_email`.
 [Foundry agent versions](https://ai.azure.com/api-reference/llm/agents/list-agents.md)

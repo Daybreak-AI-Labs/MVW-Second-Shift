@@ -979,6 +979,7 @@ def _check_external_discovery(payload: ExternalAgentIn, sidecar: dict[str, dict]
 
 _ENROLLMENT_PRIVATE = {"Cache-Control": "private, no-store"}
 _ENROLLMENT_UNAVAILABLE = "The enrollment records could not be read or saved. Open Outside agents and try again."
+_ENROLLMENT_EDIT_CHANGED = "The agent enrollment changed. Refresh Outside agents and review it again."
 
 
 def external_enrollment_actor(request: Request) -> str:
@@ -993,6 +994,42 @@ def external_enrollment_browser_scope(actor: str) -> str:
     return hashlib.sha256(binding.encode()).hexdigest()
 
 
+def _require_enrollment_edit_page(request: Request) -> None:
+    from .app import require_page_visible
+    from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+    try:
+        require_permission(request, "admin")
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/external-agents")
+    except VisibilityStoreError as exc:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_ENROLLMENT_PRIVATE) from exc
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_ENROLLMENT_PRIVATE}
+        raise
+
+
+@router.get("/external-agents/{agent_id}/enrollment-edit")
+def external_agent_enrollment_edit(request: Request, agent_id: str, response: Response) -> dict:
+    """Open a private review of the exact enrolled agent the administrator selected."""
+    from maverick import external_agents as xa
+    from maverick.agent_trust import valid_agent_id
+    from maverick.config import single_read
+
+    with single_read(fresh=True):
+        _require_enrollment_edit_page(request)
+        if not valid_agent_id(agent_id):
+            raise HTTPException(422, "Enter one exact outside-agent ID.", headers=_ENROLLMENT_PRIVATE)
+        try:
+            review = xa.enrollment_edit_review(agent_id, external_enrollment_actor(request))
+        except xa.EnrollmentEditConflict as exc:
+            raise HTTPException(409, _ENROLLMENT_EDIT_CHANGED, headers=_ENROLLMENT_PRIVATE) from exc
+        except (xa.ExternalAgentsDependencyError, OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
+    response.headers.update(_ENROLLMENT_PRIVATE)
+    return review
+
+
 @router.post("/external-agents", status_code=201)
 async def external_agent_enroll(request: Request, payload: ExternalAgentIn, response: Response) -> dict:
     """Enroll an agent built on another platform (admin): trust entry +
@@ -1003,6 +1040,13 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
 
     reviewed = payload.discovery_revision is not None
     manual = payload.enrollment_mode == "manual"
+    edit = None
+    if payload.enrollment_edit_revision is not None:
+        if reviewed or manual or payload.enrollment_id is not None:
+            raise HTTPException(422, "Review the edit separately from a new enrollment.", headers=_ENROLLMENT_PRIVATE)
+        response.headers.update(_ENROLLMENT_PRIVATE)
+        edit = xa.EnrollmentEdit(external_enrollment_actor(request), payload.enrollment_edit_revision,
+                                 partial(_require_enrollment_edit_page, request))
     if manual and (payload.enrollment_id is None or reviewed):
         raise HTTPException(422, "Review the manual enrollment and provide its enrollment reference.",
                             headers=_ENROLLMENT_PRIVATE)
@@ -1011,7 +1055,9 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
     receipt = None
     if reviewed or manual:
         response.headers.update(_ENROLLMENT_PRIVATE)
-        reviewed_fields = payload.model_dump(exclude_unset=True, exclude={"enrollment_id", "enrollment_mode"})
+        reviewed_fields = payload.model_dump(
+            exclude_unset=True, exclude={"enrollment_id", "enrollment_mode", "enrollment_edit_revision"},
+        )
         if manual:
             reviewed_fields["external_ref"] = (payload.external_ref or "").strip()
         digest = hashlib.sha256(json.dumps(reviewed_fields, sort_keys=True).encode()).hexdigest()
@@ -1028,7 +1074,7 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
             limits = starter_rules.resolve(payload.starter, sent)
         except ValueError as e:
             raise HTTPException(status_code=400, detail="That starter rule set does not exist.",
-                                headers=_ENROLLMENT_PRIVATE if receipt else None) from e
+                                headers=_ENROLLMENT_PRIVATE if receipt or edit else None) from e
     try:
         discovery_check = partial(_check_external_discovery, payload) if reviewed else None
         out = await run_in_threadpool(
@@ -1051,17 +1097,27 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn, resp
             starter=payload.starter,
             discovery_check=discovery_check,
             discovery_receipt=receipt,
+            enrollment_edit=edit,
         )
+    except xa.EnrollmentEditConflict as exc:
+        raise HTTPException(409, _ENROLLMENT_EDIT_CHANGED, headers=_ENROLLMENT_PRIVATE) from exc
     except xa.DiscoveryEnrollmentConflict as exc:
         raise HTTPException(409, str(exc), headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsDependencyError as exc:
         raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
+        if edit is not None:
+            raise HTTPException(400, "Check the agent details and review the edit again.", headers=_ENROLLMENT_PRIVATE) from e
         raise HTTPException(status_code=400, detail=str(e), headers=_ENROLLMENT_PRIVATE if receipt else None) from e
+    except (OSError, RuntimeError, ValueError) as exc:
+        if edit is None:
+            raise
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
     if out.get("status") == "pending":
         response.status_code = 202
         return out
-    platform, reference = (out["platform"], out["external_ref"]) if manual else (payload.platform, payload.external_ref or "")
+    platform, reference = ((out["platform"], out["external_ref"]) if manual or edit
+                           else (payload.platform, payload.external_ref or ""))
     return {**out, "connection_gate": connect_guide.gate_for(platform, reference)}
 
 

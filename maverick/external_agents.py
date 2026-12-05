@@ -146,12 +146,23 @@ class DiscoveryEnrollmentNotFound(ExternalAgentsError):
     """No reviewed enrollment receipt matches the caller and record."""
 
 
+class EnrollmentEditConflict(ExternalAgentsError):
+    """The existing enrollment no longer matches the administrator's review."""
+
+
 @dataclass(frozen=True)
 class DiscoveryEnrollment:
     enrollment_id: str
     actor: str
     request_digest: str
     mode: Literal["discovery", "manual"] = "discovery"
+
+
+@dataclass(frozen=True)
+class EnrollmentEdit:
+    actor: str
+    revision: str
+    check_access: Callable[[], None]
 
 
 class ApprovalBindingMismatch(ExternalAgentsError):
@@ -636,6 +647,79 @@ def find_enrollment(agent_id: str) -> dict | None:
     return meta
 
 
+def _safe_edit_reference(reference: object) -> bool:
+    from .outside_roster import safe_discovery_ref
+
+    if not isinstance(reference, str):
+        return False
+    if not reference:
+        return True
+    prefix, _, suffix = reference.partition(":")
+    return safe_discovery_ref({"platform": prefix, "external_id": suffix, "external_ref": reference}) == reference
+
+
+def _enrollment_edit_review(agent_id: str, actor: str, meta: dict | None, intent: dict | None) -> dict:
+    from .agent_trust import load_registry_strict
+    from .approval_cards import digest
+    from .paths import current_tenant_id_strict
+
+    try:
+        workspace = current_tenant_id_strict()
+        agent = load_registry_strict().get(agent_id)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+    if (not enabled() or meta is None or agent is None or agent.id != agent_id
+            or (intent is not None and intent["state"] == "pending")):
+        raise EnrollmentEditConflict
+
+    enrolled_at = meta.get("enrolled_at")
+    generation = meta.get("enrollment_generation")
+    platform = meta.get("platform")
+    reference = meta.get("external_ref")
+    if reference is None:
+        reference = ""
+    if (type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800
+            or ("enrollment_generation" in meta
+                and (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)))
+            or not isinstance(platform, str) or platform not in PLATFORMS
+            or not _safe_edit_reference(reference)):
+        raise ExternalAgentsDependencyError("Outside-agent enrollment could not be read.")
+    revision = digest([
+        "second-shift.enrollment-edit.v1", workspace, actor, agent_id,
+        generation, enrolled_at, platform, reference,
+    ])
+    return {"id": agent_id, "platform": platform, "external_ref": reference, "enrollment_edit_revision": revision}
+
+
+def enrollment_edit_review(agent_id: str, actor: str) -> dict:
+    """Read the exact saved enrollment and its private, actor-scoped revision."""
+    sidecar = _load_sidecar(strict=True)
+    intents = _discovery_intents()
+    return _enrollment_edit_review(agent_id, actor, sidecar.get(agent_id), intents.get(agent_id))
+
+
+def _checked_enrollment_records(agent_id: str, external_ref: str | None, *, manual: bool,
+                                edit: EnrollmentEdit | None) -> tuple[dict, dict]:
+    """Read and validate the live enrollment authorities inside the write fence."""
+    from .config import config_source_errors, load_config
+
+    if edit is not None:
+        edit.check_access()
+    if manual:
+        load_config()
+        if config_source_errors():
+            raise ExternalAgentsDependencyError("The enrollment settings could not be read.")
+    sidecar = _load_sidecar(strict=True)
+    intents = _discovery_intents()
+    if edit is not None:
+        review = _enrollment_edit_review(agent_id, edit.actor, sidecar.get(agent_id), intents.get(agent_id))
+        if not text_equals(edit.revision, review["enrollment_edit_revision"]):
+            raise EnrollmentEditConflict
+        if external_ref is not None and not _safe_edit_reference(external_ref):
+            raise ExternalAgentsError("Enter a valid platform record.")
+    return sidecar, intents
+
+
 def enroll(
     agent_id: str,
     platform: str,
@@ -658,6 +742,7 @@ def enroll(
     starter: str | None = None,
     discovery_check: Callable[[dict[str, dict]], None] | None = None,
     discovery_receipt: DiscoveryEnrollment | None = None,
+    enrollment_edit: EnrollmentEdit | None = None,
 ) -> dict:
     """Enroll one external agent across every plane in a single call.
 
@@ -677,17 +762,19 @@ def enroll(
     ``starter`` names the starter rule set the person began from (see
     ``starter_rules``); it is recorded, never applied here. A receipt binds a new
     enrollment to a manual review or a checked discovery. Reviewed enrollments
-    stage trust until the roster and audit save."""
+    stage trust until the roster and audit save. An edit review instead binds
+    this write to the existing enrollment."""
     from .agent_trust import valid_agent_id
     from .authority_effects import authority_effect_fence
-    from .config import config_source_errors, load_config, single_read
+    from .config import single_read
     from .revocation import shared
     from .safety.tool_risk import RISK_LEVELS
     from .starter_rules import STARTERS
     mode = discovery_receipt.mode if discovery_receipt is not None else None
     if ((discovery_receipt is not None and mode not in ("discovery", "manual"))
-            or (discovery_check is not None) != (mode == "discovery")):
-        raise ValueError("A discovery enrollment requires a discovery check and receipt. A manual receipt takes no check.")
+            or (discovery_check is not None) != (mode == "discovery")
+            or (enrollment_edit is not None and discovery_receipt is not None)):
+        raise ValueError("Use one enrollment review: checked discovery, manual receipt, or existing edit.")
     if approval_at is not None and approval_at != "" and approval_at not in RISK_LEVELS:
         raise ExternalAgentsError(
             f"unknown approval level {approval_at!r}; expected one of {', '.join(RISK_LEVELS)}")
@@ -736,7 +823,7 @@ def enroll(
             raise ExternalAgentsError("expires_days must be a positive number")
         entry["expires_at"] = time.time() + float(expires_days) * 86400
     locked_id = agent_id.strip() if isinstance(agent_id, str) else ""
-    if not valid_agent_id(locked_id):
+    if not valid_agent_id(locked_id) or (enrollment_edit is not None and locked_id != agent_id):
         raise ExternalAgentsError("Enter a valid outside-agent ID.")
     # Serialize ID checks with the principal's controls and ref/seat checks
     # with every other enrollment, including writes for different agents.
@@ -744,14 +831,11 @@ def enroll(
     with (
         shared().containment_authority(f"agent:{locked_id}"),
         authority_effect_fence(),
-        single_read(fresh=True) if mode == "manual" else nullcontext(),
+        single_read(fresh=True) if mode == "manual" or enrollment_edit is not None else nullcontext(),
     ):
-        if mode == "manual":
-            load_config()
-            if config_source_errors():
-                raise ExternalAgentsDependencyError("The enrollment settings could not be read.")
-        sidecar = _load_sidecar(strict=True)
-        intents = _discovery_intents()
+        sidecar, intents = _checked_enrollment_records(
+            locked_id, external_ref, manual=mode == "manual", edit=enrollment_edit,
+        )
         matching = intents.get(locked_id)
         if discovery_receipt is not None and matching is not None:
             return _existing_discovery_enrollment(locked_id, matching, discovery_receipt)

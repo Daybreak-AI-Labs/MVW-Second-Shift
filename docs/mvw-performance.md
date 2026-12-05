@@ -1168,3 +1168,46 @@ Those peers had 70.06 slot-seconds of spare capacity in that interval. Peak
 admission reached 16 pages. The slowest page p95 was 13.02 seconds in this
 run and all requests succeeded. The trace identifies when the busiest
 worker could have used capacity from its peers.
+
+### Sharing display slots between workers
+
+A scratch experiment let each of the four workers reserve two display slots
+and borrow from eight shared slots, with up to eight pages on a worker and
+16 across the replica. The gate acquired slots before the existing page
+checks and released them after response delivery. Synthetic tests covered
+queued and active cancellation and kernel release after a worker died.
+
+In both orders, the native shared-listener workload used the same signed
+pages, 25 live-agent workflows and one Teams decision per burst. The last
+column sums unused capacity across the 16 slots while some pages were still
+queued after the final queue arrival.
+
+| Run order | Busiest worker | Slowest page p95 | Admitted render p95 | Pages under 2 s | Unused slot-seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First pair, four fixed slots per worker | 195 | 7.59 s | 424 ms | 67 / 500 | 30.91 |
+| First pair, shared slots | 185 | 8.30 s | 491 ms | 52 / 500 | 19.27 |
+| Second pair, shared slots | 191 | 7.59 s | 466 ms | 64 / 500 | 16.99 |
+| Second pair, four fixed slots per worker | 279 | 9.31 s | 443 ms | 73 / 500 | 68.19 |
+
+Each run completed all requests and agent workflows with zero errors. Shared
+slots reduced unused capacity in both pairs, and the slowest page p95 moved
+in opposite directions. The second pair also assigned 88 more pages to the
+busiest worker in the fixed-slot run.
+
+Two more pairs pinned every page to an already open connection and assigned
+the same 226, 166, 85 and 23 pages by worker, including the same route mix.
+All 500 pages used their verified connections in each run. All 25 live-agent
+workflows and the Teams decision completed in each run.
+
+| Run order | Slowest page p95 | Queue p95 | Admitted render p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: |
+| First pair, fixed slots | 7.27 s | 7.12 s | 408 ms | 91 / 500 |
+| First pair, shared slots | 7.92 s | 7.62 s | 427 ms | 90 / 500 |
+| Second pair, shared slots | 7.92 s | 7.70 s | 431 ms | 90 / 500 |
+| Second pair, fixed slots | 7.94 s | 7.63 s | 412 ms | 94 / 500 |
+
+Shared slots increased render p95 in both pinned comparisons. The browser
+tail increased in the first pair and moved by 19 ms in the second. The app
+keeps four display slots per worker. Comparing the current build with the
+hosted 5.19-second browser result still requires separate app and PostgreSQL
+resource limits.

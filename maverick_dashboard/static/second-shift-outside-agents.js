@@ -160,6 +160,7 @@
   var steps = ["platform", "agent", "rules", "owner", "review"];
   var step = "platform", chosen = null, manual = false, advanced = false, busy = false;
   var reviewed = null, bulkPlan = [], discoveryNeedsReload = false, manualNeedsReload = false;
+  var editNeedsReload = false;
   var invalidated = false;
   var pendingMessage = "The enrollment is still waiting for its records to save. Check again before adding it.";
   var receiptKey = typeof setup.receipt_scope === "string" && setup.receipt_scope
@@ -256,6 +257,8 @@
 
   function invalidate() {
     invalidated = true;
+    if (reviewed && reviewed.edit) byId("xa-review").replaceChildren();
+    reviewed = null;
     result.replaceChildren();
     result.hidden = true;
     recoveryStatus.textContent = "";
@@ -385,30 +388,24 @@
   }
 
   function review() {
-    var body = fields(form), list = byId("xa-review");
+    var body = fields(form);
     var label = f.display_name.value.trim();
     var exists = existingAgent(body.id);
+    var edit = exists && !body.discovery_revision;
     body.starter = starterIn.value || null;
     if (!body.discovery_revision && !exists) {
       body.enrollment_mode = "manual";
       body.external_ref = body.external_ref || "";
     }
-    reviewed = {body: body, label: label};
-    list.replaceChildren();
-    addDetail(list, "Name", label);
-    addDetail(list, "Agent ID", body.id);
-    addDetail(list, "Platform", f.platform.selectedOptions[0].textContent);
-    addDetail(list, "What it does", body.description);
-    addDetail(list, "Owner", body.owner || "No owner entered");
-    addDetail(list, "Department", body.department || "No department entered");
-    if (body.external_ref) addDetail(list, "Platform record", body.external_ref);
-    addDetail(list, "Riskiest action", body.max_risk || "No limit set here");
-    addDetail(list, "Approval", body.approval_at ? body.approval_at + " risk or higher" : "As your organisation decides");
-    addDetail(list, "Spending limit", body.max_dollars == null ? "No limit set here" :
-      "$" + body.max_dollars.toFixed(2) + (body.budget_period === "total" ? " total" : " per month"));
-    addDetail(list, "Access keys expire", body.expires_days == null ? "No expiry set here" : "After " + body.expires_days + " days");
-    if (body.allow_tools.length) addDetail(list, "Allowed actions", body.allow_tools.join(", "));
-    if (body.discovery_revision && (!receiptKey || discoveryNeedsReload || exists)) {
+    reviewed = {body: body, label: label, edit: edit, platform: f.platform.selectedOptions[0].textContent};
+    renderReview(reviewed);
+    if (edit) {
+      submit.disabled = true;
+      submit.textContent = "Update agent";
+      heading.textContent = "Review changes";
+      if (editNeedsReload) status.textContent = "Refresh Outside agents and review this agent again.";
+      else return reviewEnrollmentEdit(reviewed);
+    } else if (body.discovery_revision && (!receiptKey || discoveryNeedsReload || exists)) {
       submit.disabled = true;
       status.textContent = "Refresh Outside agents to review this discovery and choose an available agent ID.";
     } else if (body.enrollment_mode === "manual") {
@@ -419,15 +416,88 @@
         submit.disabled = true;
         status.textContent = "Enter a platform reference like foundry:quote-agent, or leave it blank.";
       }
-    } else if (exists) {
-      status.textContent = "An agent with this name is already here. Adding it updates its limits and keeps its history.";
     }
   }
 
-  async function enroll(body) {
+  function renderReview(value, current) {
+    var body = value.body, list = byId("xa-review");
+    list.replaceChildren();
+    addDetail(list, "Name", value.label);
+    addDetail(list, "Agent ID", body.id);
+    if (current) addDetail(list, "Current platform", current.platform);
+    addDetail(list, value.edit ? "Proposed platform" : "Platform", value.platform);
+    if (value.edit) {
+      if (current) {
+        addDetail(list, "Current platform record", current.external_ref || "No platform record");
+        addDetail(list, "Proposed platform record", value.expectedRef || "No platform record");
+      } else if (body.external_ref) addDetail(list, "Proposed platform record", body.external_ref);
+    }
+    addDetail(list, "What it does", body.description);
+    addDetail(list, "Owner", body.owner || "No owner entered");
+    addDetail(list, "Department", body.department || "No department entered");
+    if (!value.edit && body.external_ref) addDetail(list, "Platform record", body.external_ref);
+    addDetail(list, "Riskiest action", body.max_risk || "No limit set here");
+    addDetail(list, "Approval", body.approval_at ? body.approval_at + " risk or higher" : "As your organisation decides");
+    addDetail(list, "Spending limit", body.max_dollars == null ? "No limit set here" :
+      "$" + body.max_dollars.toFixed(2) + (body.budget_period === "total" ? " total" : " per month"));
+    addDetail(list, "Access keys expire", body.expires_days == null ? "No expiry set here" : "After " + body.expires_days + " days");
+    if (body.allow_tools.length) addDetail(list, "Allowed actions", body.allow_tools.join(", "));
+  }
+
+  function editRevision(value) { return typeof value === "string" && /^[0-9a-f]{64}$/.test(value); }
+
+  async function reviewEnrollmentEdit(value) {
+    function currentReview() { return !invalidated && step === "review" && reviewed === value; }
+    function invalidateReview() { if (currentReview()) invalidate(); }
+    status.textContent = "Checking the current enrollment…";
+    try {
+      var answer = await window.mvFetchJSON("/api/v1/external-agents/" + encodeURIComponent(value.body.id) + "/enrollment-edit",
+        {cache: "no-store", timeout: 10000, onAccess: invalidateReview, onContextChange: invalidateReview},
+        "check the current enrollment");
+      if (!currentReview()) return;
+      var platform = answer && Array.from(f.platform.options).find(function (choice) { return choice.value === answer.platform; });
+      if (!answer || answer.id !== value.body.id || !platform || !editRevision(answer.enrollment_edit_revision) ||
+          (answer.external_ref !== "" && !validExternalRef(answer.external_ref))) {
+        throw new Error("Unverified enrollment edit");
+      }
+      value.expectedRef = value.body.external_ref ?? answer.external_ref;
+      renderReview(value, {platform: platform.textContent, external_ref: answer.external_ref});
+      value.body.enrollment_edit_revision = answer.enrollment_edit_revision;
+      submit.disabled = false;
+      status.textContent = "";
+    } catch (error) {
+      if (!currentReview()) return;
+      if (error.status === 404 || error.status === 409) editFailure(error);
+      else status.textContent = "Second Shift could not check the current enrollment. Go back and review this agent again.";
+    }
+  }
+
+  function editFailure(error) {
+    submit.disabled = true;
+    if ([400, 422].includes(error.status) && knownRefusal(error)) {
+      status.textContent = "Check the agent details and review the changes again.";
+      return;
+    }
+    editNeedsReload = true;
+    refreshEnrollment.hidden = false;
+    status.textContent = error.status === 404 || error.status === 409
+      ? "This enrollment changed. Refresh Outside agents and review it again."
+      : "Second Shift could not confirm the update. Refresh Outside agents and review it again.";
+    syncRecovery();
+  }
+
+  async function enroll(body, expectedEditRef) {
     var manualEnrollment = body.enrollment_mode === "manual";
     if (!manualEnrollment && !Object.prototype.hasOwnProperty.call(body, "discovery_revision")) {
-      return await window.xaCall("/api/v1/external-agents", {method: "POST", body: body}, "", false, "add the agent");
+      if (!editRevision(body.enrollment_edit_revision) || typeof expectedEditRef !== "string") {
+        throw new Error("Unverified enrollment edit");
+      }
+      var saved = await window.mvFetchJSON("/api/v1/external-agents", postOptions(body), "update the agent");
+      if (invalidated) return null;
+      if (!saved || saved.id !== body.id || saved.platform !== body.platform || saved.external_ref !== expectedEditRef) {
+        throw new Error("Unverified enrollment update");
+      }
+      return saved;
     }
     if (!receiptKey || (!manualEnrollment && !discoveryRevision(body.discovery_revision))) {
       throw new Error("Unverified enrollment review");
@@ -715,13 +785,17 @@
         await submitBatch();
         return;
       }
-      var body = reviewed.body, label = reviewed.label, agent;
-      try { agent = await enroll(body); }
+      var value = reviewed, body = value.body, label = value.label, agent;
+      try { agent = await enroll(body, value.expectedRef); }
       catch (error) {
-        status.textContent = body.enrollment_mode === "manual" ? manualFailure(error) : discoveryFailure(error);
+        if (!invalidated) {
+          if (value.edit) {
+            if (reviewed === value) editFailure(error);
+          } else status.textContent = body.enrollment_mode === "manual" ? manualFailure(error) : discoveryFailure(error);
+        }
         return;
       }
-      if (invalidated || pendingEnrollment) return;
+      if (invalidated || pendingEnrollment || (value.edit && reviewed !== value)) return;
       if (!agent || !agent.id) { status.textContent = "The agent could not be added. Check the message and try again."; return; }
       setup.found = setup.found.filter(function (entry) { return entry.external_ref !== body.external_ref; });
       added(agent, label);

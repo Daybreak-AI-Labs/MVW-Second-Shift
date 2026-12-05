@@ -1,4 +1,4 @@
-"""Reviewed enrollment can resume after its trust and roster writes split."""
+"""Reviewed enrollment can resume or refuse an edit to a replaced record."""
 from __future__ import annotations
 
 import json
@@ -115,6 +115,163 @@ def _enrollment_audit_rows(tmp_path):
 
 def _unavailable_sidecar(_entries):
     raise OSError("Synthetic private reviewed enrollment write failure")
+
+
+def _existing_agent(**changes):
+    return {"id": AGENT, "platform": "foundry", "external_ref": FIRST,
+            "description": "Shared agent name", "owner": "edit-owner@example.test", **changes}
+
+
+def _edit_lookup(client, agent_id=AGENT):
+    return client.get(f"{ENROLL}/{agent_id}/enrollment-edit")
+
+
+def _edit_revision(client, *, platform="foundry", reference=FIRST):
+    reviewed = _edit_lookup(client)
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.headers["Cache-Control"] == "private, no-store"
+    revision = reviewed.json().get("enrollment_edit_revision")
+    assert isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{64}", revision)
+    assert reviewed.json() == {"id": AGENT, "platform": platform, "external_ref": reference,
+                               "enrollment_edit_revision": revision}
+    return revision
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("replace", [False, True], ids=["removed", "same-id-replacement"])
+def test_enrollment_edit_cannot_apply_to_a_removed_or_replaced_agent(request, backend, replace, tmp_path):
+    if backend == "postgres":
+        request.getfixturevalue("records_in_postgres")
+    person = request.getfixturevalue("person")
+    admin, other = person("admin"), person("other-admin")
+    assert admin.post(ENROLL, json=_existing_agent()).status_code == 201
+    old_revision = _edit_revision(admin)
+    old_enrollment = external_agents._load_sidecar(strict=True)[AGENT]
+    assert other.delete(f"{ENROLL}/{AGENT}").status_code == 204
+    if replace:
+        assert other.post(ENROLL, json=_existing_agent(owner="changed-owner@example.test",
+                                                      max_risk="low")).status_code == 201
+        sidecar = external_agents._load_sidecar(strict=True)
+        assert sidecar[AGENT]["enrollment_generation"] != old_enrollment["enrollment_generation"]
+        # Prove that the generation protects even when the exact ID, timestamp,
+        # display description, platform and reference are indistinguishable.
+        sidecar[AGENT]["enrolled_at"] = old_enrollment["enrolled_at"]
+        external_agents._save_sidecar(sidecar)
+    _reopen_records()
+    original_trust = agent_trust.lookup(AGENT)
+    original_sidecar = external_agents._load_sidecar(strict=True)
+    original_audit = _enrollment_audit_rows(tmp_path)
+
+    proposed = _existing_agent(max_risk="high", enrollment_edit_revision=old_revision)
+    stale = admin.post(ENROLL, json=proposed)
+    assert stale.status_code == 409, stale.text
+    assert stale.headers["Cache-Control"] == "private, no-store"
+    assert old_revision not in stale.text and "changed-owner" not in stale.text
+    assert agent_trust.lookup(AGENT) == original_trust
+    assert external_agents._load_sidecar(strict=True) == original_sidecar
+    assert _enrollment_audit_rows(tmp_path) == original_audit
+    if not replace:
+        missing = _edit_lookup(admin)
+        assert missing.status_code == 409 and missing.json() == stale.json()
+        assert agent_trust.lookup(AGENT) is None
+        return
+
+    current_revision = _edit_revision(admin)
+    assert current_revision != old_revision
+    fresh_proposal = {**proposed, "enrollment_edit_revision": current_revision}
+    assert admin.post(ENROLL, json=fresh_proposal).status_code == 201
+    _reopen_records()
+    assert agent_trust.lookup(AGENT).max_risk == "high"
+    assert external_agents._load_sidecar(strict=True)[AGENT]["enrollment_generation"] == (
+        original_sidecar[AGENT]["enrollment_generation"]
+    )
+
+
+def test_enrollment_edit_requires_current_actor_role_visibility_and_origin(person):
+    from maverick_dashboard import oidc_login, ui_visibility
+
+    admin, other, viewer = person("admin"), person("other-admin"), person("viewer")
+    assert admin.post(ENROLL, json=_existing_agent(max_risk="low")).status_code == 201
+    current = _edit_revision(admin)
+    proposed = _existing_agent(max_risk="high", enrollment_edit_revision=current)
+    assert _edit_lookup(viewer).status_code == 403
+    assert viewer.post(ENROLL, json=proposed).status_code == 403
+    assert _edit_revision(other) != current
+    assert other.post(ENROLL, json=proposed).status_code == 409
+    assert current not in admin.get(AGENT_LOOKUP, params={"agent_id": AGENT}).text
+
+    browser = TestClient(admin.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+    cookie_source = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={"user-agent": "testclient"})
+    browser.cookies.set(oidc_login.SESSION_COOKIE, oidc_login.mint_browser_session(
+        cookie_source, sub="admin", secret=signin_kit.SESSION_SECRET, via="session", mfa=True, ttl=600,
+    ))
+    browser_proposal = {**proposed, "enrollment_edit_revision": _edit_revision(browser)}
+    assert browser.post(ENROLL, json=browser_proposal, headers={"Origin": "https://elsewhere.test"}).status_code == 403
+
+    record_documents.at(ui_visibility.store_path()).write_text(
+        json.dumps({"/external-agents": {"admin": False}})
+    )
+    assert _edit_lookup(admin).status_code == 403
+    assert admin.post(ENROLL, json=proposed).status_code == 403
+    assert agent_trust.lookup(AGENT).max_risk == "low"
+    # This page's visibility still does not govern preexisting API clients.
+    assert admin.post(ENROLL, json=_existing_agent(max_risk="medium")).status_code == 201
+    assert agent_trust.lookup(AGENT).max_risk == "medium"
+
+
+def test_enrollment_edit_validates_revision_and_rejects_mixed_attempts(person):
+    admin = person("admin")
+    assert admin.post(ENROLL, json=_existing_agent(max_risk="low")).status_code == 201
+    revision = _edit_revision(admin)
+    proposed = _existing_agent(enrollment_edit_revision=revision)
+    for extra in (
+        {"enrollment_edit_revision": "Private invalid edit text"},
+        {"enrollment_edit_revision": "A" * 64},
+        {"enrollment_edit_revision": 12},
+        {"enrollment_id": ENROLLMENT},
+        {"discovery_revision": "a" * 64},
+        {"enrollment_mode": "manual", "enrollment_id": ENROLLMENT},
+    ):
+        invalid = admin.post(ENROLL, json={**proposed, **extra})
+        assert invalid.status_code == 422, invalid.text
+        assert "Private invalid edit text" not in invalid.text and revision not in invalid.text
+    assert agent_trust.lookup(AGENT).max_risk == "low"
+
+
+def test_enrollment_edit_supports_old_rows_and_rechecks_the_platform_link(person):
+    admin = person("admin")
+    assert admin.post(ENROLL, json=_existing_agent(platform="custom", external_ref="")).status_code == 201
+    sidecar = external_agents._load_sidecar(strict=True)
+    del sidecar[AGENT]["enrollment_generation"]
+    external_agents._save_sidecar(sidecar)
+    legacy_revision = _edit_revision(admin, platform="custom", reference="")
+    assert admin.post(ENROLL, json=_existing_agent()).status_code == 201
+    stale = admin.post(ENROLL, json=_existing_agent(enrollment_edit_revision=legacy_revision))
+    assert stale.status_code == 409, stale.text
+    current = _edit_revision(admin)
+    assert current != legacy_revision
+    assert admin.post(ENROLL, json=_existing_agent(enrollment_edit_revision=current)).status_code == 201
+
+
+@pytest.mark.parametrize("bad_record", ["trust", "sidecar", "generation", "settings"])
+def test_enrollment_edit_refuses_unreadable_authority_without_private_data(person, tmp_path, bad_record):
+    admin = person("admin")
+    assert admin.post(ENROLL, json=_existing_agent()).status_code == 201
+    current = _edit_revision(admin)
+    private_marker = "Private corrupt authority text"
+    if bad_record == "settings":
+        signin_kit.configure(tmp_path, f"[{private_marker}")
+    elif bad_record == "generation":
+        sidecar = external_agents._load_sidecar(strict=True)
+        sidecar[AGENT]["enrollment_generation"] = private_marker
+        external_agents._save_sidecar(sidecar)
+    else:
+        path = agent_trust.managed_path() if bad_record == "trust" else external_agents.registry_path()
+        record_documents.at(path).write_text(private_marker)
+    for refused in (_edit_lookup(admin), admin.post(ENROLL, json=_existing_agent(enrollment_edit_revision=current))):
+        assert refused.status_code == 503, refused.text
+        assert refused.headers["Cache-Control"] == ("no-store" if bad_record == "settings" else "private, no-store")
+        assert private_marker not in refused.text and current not in refused.text
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])

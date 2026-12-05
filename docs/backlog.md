@@ -164,7 +164,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Fresh review after an intervening removal or replacement during an existing-agent edit still needs verification. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons and additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Agent controls, emergency stop and Audit trail implemented. Pause and resume are tracked in SS-02. | Pending. Record exact navigation and confirmed change coverage separately. Bulk and emergency actions require the exact affected scope before confirmation. | Native **Limit** applies to one agent and tightens existing rules. Audit trail currently matches agent text, so navigation to the exact signed change still needs work. Current role-based browser and restart evidence is pending. [Roles guide](sign-in-roles.md) · [Audit trail](home-and-audit-trail.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Settings, per-platform setup cards and test action implemented. | Pending. Find the correct section and integration. Confirm the exact changes before any save. | [PR #30](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30) passed desktop and mobile checks with mock providers. Current restart evidence and live verification are pending. |
@@ -196,9 +196,10 @@ platform reference. Until enrollment completes, the agent stays off the roster,
 is unavailable in Copilot, and cannot connect or receive a key. The same browser
 tab can check a lost reply after refresh. The original administrator can reopen
 a server-side pending attempt in a fresh tab after restart. Older trust records
-created without a saved review still require separate reconciliation. Existing
-agent edits use the legacy update path. Require and verify a fresh review if
-the intended enrollment was removed or replaced after review.
+created without a saved review still require separate reconciliation. The
+native edit review shows the current platform and record and requires fresh
+review if the linked enrollment was removed, replaced or changed before the
+update.
 [Trust staging tests](../tests/new/test_discovery_trust_stage.py) ·
 [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py).
 
@@ -926,6 +927,41 @@ stock CLI startup returned 200 on both health probes over IPv4 and IPv6.
 
 Both full PostgreSQL suites passed 4,999 tests and skipped 63. Ruff and the
 diff check passed.
+
+## Twenty-fourth local verification pass
+
+For SS-12, a shared-slot prototype kept the 16-slot replica limit and reduced
+unused capacity while pages queued. In two paired runs with identical
+500-page worker and route assignments, the slowest page p95 moved from
+7.27 to 7.92 seconds and from 7.94 to 7.92 seconds. The app keeps four
+display slots per worker. The hosted browser tail comparison remains open
+under separate app and database resource limits.
+[Display-slot trials](mvw-performance.md#sharing-display-slots-between-workers).
+
+For SS-05, the native wizard's **Review changes** binds the update to the
+administrator, workspace and exact saved enrollment. It shows the current
+and proposed platform and record before confirming. A removed, replaced or
+repointed enrollment requires a fresh review of the current record before any
+write. The regression checks include a replacement with the same ID, display
+name, link and timestamp on SQLite and PostgreSQL. Unreadable settings
+produced a generic no-store refusal in both test postures.
+[Enrollment edit tests](../tests/new/test_discovery_enrollment_recovery.py) ·
+[Connect an agent](connect-an-agent.md#the-guided-path).
+
+Signed Chromium verified the installed release wheel with two administrators.
+One reviewed an edit while the other removed the enrollment and added a
+replacement with the same ID and link. The stale confirmation returned 409
+with the replacement values preserved and zero writes to the enrollment audit
+or access keys. The edit refused review and submission requests by viewers,
+operators, approvers and responders. It also refused the wrong Origin and a
+revision reused by another administrator.
+A fresh review saved one signed update and the viewer's exact Copilot
+connection guide still resolved after restart. Both stock CLI health probes
+returned 200 on IPv4 and IPv6.
+
+Both full PostgreSQL suites passed 5,009 tests and skipped 63. The additional
+unreadable-settings check passed separately in each posture. Ruff, the
+browser script syntax check and the diff check passed.
 
 ## Previous work carried forward
 
