@@ -130,16 +130,28 @@ def test_live_start_rolls_back_when_its_origin_cannot_be_saved(backend):
     name, connect = backend
     records._enroll()
     writer, witness = connect(), connect()
-    error, text, drop = _refusal_trigger(name, writer, "goal_origins", "NEW.kind = 'external_live_run'")
+    error, text, drop = _refusal_trigger(name, writer, "goal_origins", "NEW.kind = 'external_live_start_pending'")
+    run = {"title": "Synthetic run after origin recovery", "idempotency_key": "origin-write-retry"}
 
-    with pytest.raises(error, match=text):
-        records._start(writer)
-    assert witness.query("SELECT COUNT(*) FROM goals", system=True)[0][0] == 0
-    assert witness.query("SELECT COUNT(*) FROM goal_origins", system=True)[0][0] == 0
+    def start():
+        return xa.start_run(records._AGENT, run, world_factory=lambda: writer, halt_world_factory=lambda: writer)
+
+    with pytest.raises(xa.ExternalLiveStartPending) as failure:
+        start()
+    assert isinstance(failure.value.__cause__, error)
+    assert text in str(failure.value.__cause__)
+    assert text not in str(failure.value)
+    for table in ("goals", "goal_origins", "goal_mutation_receipts"):
+        assert witness.query(f"SELECT COUNT(*) FROM {table}", system=True)[0][0] == 0
 
     records._execute(name, writer, drop)
-    goal_id = records._start(writer)
+    recovered = start()
+    goal_id = recovered["goal_id"]
     assert witness.get_goal(goal_id).status == "active"
+    origin = witness.query("SELECT kind,ref FROM goal_origins WHERE goal_id=?", (goal_id,), system=True)[0]
+    assert (origin[0], origin[1]) == ("external_live_run", records._AGENT)
+    assert start() == recovered
+    assert witness.query("SELECT COUNT(*) FROM goal_mutation_receipts", system=True)[0][0] == 1
 
 
 def test_late_heartbeat_blocks_once_and_does_not_meter_after_reopen(backend, monkeypatch):

@@ -283,10 +283,13 @@ def test_the_page_needs_the_same_permission_as_its_calls(person, monkeypatch):
 
 def test_the_page_offers_no_view_across_people(person):
     whole = person.get("/ekko").text
-    script = whole.split("<script nonce=", 1)[1]
-    # Every call the page makes names one device of the signed-in person; none names a person.
+    script, = re.findall(r'<script nonce="[^"]+">(.*?)</script>', whole, flags=re.S)
+    # Only Ekko's inline script handles device recordings. Shared Copilot
+    # markup after that script may name a Settings section like Owner notes.
     assert "owner" not in script and "principal" not in script and "user:" not in script
-    for call in re.findall(r'"(/api/v1/[^"]*)"', script):
+    calls = re.findall(r'"(/api/v1/[^"]*)"', script)
+    assert "/api/v1/ekko/sessions" in calls
+    for call in calls:
         assert call.startswith("/api/v1/ekko/"), call
 
 
