@@ -1583,7 +1583,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                   "/api/v1/workspace-copilot/approval/reject",
                   "/api/v1/workspace-copilot/approval/approve",
                   "/api/v1/workspace-copilot/agent-limit/review",
-                  "/api/v1/workspace-copilot/agent-limit/apply"}
+                  "/api/v1/workspace-copilot/agent-limit/apply",
+                  "/api/v1/agent-control-plane/principals/contain",
+                  "/api/v1/agent-control-plane/principals/release",
+                  "/api/v1/agent-control-plane/principals/isolation-review",
+                  "/api/v1/agent-control-plane/principals/isolation-apply"}
             or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
                                 "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
         from .request_validation import fixed_validation_errors

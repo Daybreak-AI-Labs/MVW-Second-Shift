@@ -38,11 +38,19 @@ import hashlib
 import json
 import logging
 import math
+import re
 import secrets
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
+
+from .revocation import (
+    Revocation,
+    RevocationGenerationMismatch,
+    RevocationSelectionMismatch,
+    _RevocationDefault,
+)
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +100,7 @@ class _ConcurrentHalt(ControlPlaneError):
 
 
 class ControlPlaneStaleSelection(ControlPlaneError):
-    """The roster changed after an operator reviewed a bulk selection."""
+    """The authority changed after an operator reviewed a control action."""
 
 
 @dataclass(frozen=True)
@@ -116,6 +124,8 @@ class AgentPrincipal:
     # callers; ``platform_id`` is the stable enrollment slug for bulk APIs.
     platform: str = ""
     platform_id: str = ""
+    enrolled_outside_agent: bool = False
+    protected_containment: bool = False
 
     def to_dict(self) -> dict:
         out = dataclasses.asdict(self)
@@ -536,6 +546,8 @@ def _external_rows(revoked: dict[str, Any]) -> list[AgentPrincipal]:
             deny_tools=tuple(sorted(agent.deny_tools)),
             platform=platforms.get(agent.id, ""),
             platform_id=platform_ids.get(agent.id, ""),
+            enrolled_outside_agent=agent.id in contained,
+            protected_containment=protected,
         ))
     # A revoked external principal that has no (or no longer has a) trust entry
     # must stay visible: it is still denied on every tool call, and the only
@@ -555,7 +567,17 @@ def _external_rows(revoked: dict[str, Any]) -> list[AgentPrincipal]:
 def snapshot() -> ControlPlaneSnapshot:
     """Scan each roster authority once and return a reusable snapshot."""
     revoked = _revocations()
-    rows = tuple(_native_rows(revoked) + _external_rows(revoked))
+    native = _native_rows(revoked)
+    external = _external_rows(revoked)
+    external_principals = {row.principal for row in external}
+    # An outside agent's live run is also a WorldModel goal, not a second
+    # principal. Keep the external authority and carry over its live count.
+    external_counts = {row.principal: row.running_goals for row in native if row.principal in external_principals}
+    rows = tuple(row for row in native if row.principal not in external_principals) + tuple(
+        dataclasses.replace(row, running_goals=external_counts[row.principal])
+        if row.principal in external_counts else row
+        for row in external
+    )
     return ControlPlaneSnapshot(rows=rows, captured_at=time.time())
 
 
@@ -1174,6 +1196,7 @@ def resume(principal: str, *, actor: str = "") -> ControlResult:
 
 def contain(principal: str, *, reason: str, actor: str = "",
             registry: Any | None = None, edges: dict[str, Any] | None = None,
+            expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
             ) -> ControlResult:
     """Incident response: the security plane's containment, from the console.
 
@@ -1182,6 +1205,9 @@ def contain(principal: str, *, reason: str, actor: str = "",
     out-of-band call has none, and the result says so rather than implying a
     running agent stopped. External agents are also revoked in the trust
     registry. Undo with :func:`release`.
+
+    An exact reviewed revocation (or ``None`` for none) must still match the
+    durable record before anything changes. Omitting it is the legacy path.
     """
     _require_enabled("contain")
     principal = _check_principal(principal)
@@ -1220,7 +1246,8 @@ def contain(principal: str, *, reason: str, actor: str = "",
 
         outcome = edr_contain(principal, reason=f"{actor}: {reason}",
                               registry=registry, edges=edges,
-                              durable_apply=_apply_external_authorities)
+                              durable_apply=_apply_external_authorities,
+                              expected_revocation=expected_revocation)
         result.notes.extend(outcome.notes)
         result.notes.extend(f"failed: {f}" for f in outcome.failed)
         result.ok = outcome.contained
@@ -1228,6 +1255,8 @@ def contain(principal: str, *, reason: str, actor: str = "",
             result.detail = f"contained; revoked {len(outcome.revoked)} principal(s)"
         elif not result.detail:
             result.detail = "containment incomplete"
+    except RevocationSelectionMismatch:
+        raise ControlPlaneStaleSelection("The reviewed isolation state changed.") from None
     except Exception as exc:
         _dependency_failure(result, authority="containment authority", exc=exc)
     return _audit_result(result, actor, reason)
@@ -1448,33 +1477,42 @@ def contain_timeboxed(
         )
 
 
+def _observed_release_generation(principal: str) -> str:
+    """A legacy release may retire only the matching timebox it observed."""
+    from .revocation import shared
+
+    try:
+        observed = shared().revoked().get(principal)
+        if observed is not None and observed.protected:
+            return observed.generation
+    except Exception:
+        # EDR is authoritative. Optional timebox bookkeeping must not widen
+        # a containment when the registry cannot answer this observation.
+        pass
+    return ""
+
+
 def release(principal: str, *, actor: str = "", registry: Any | None = None,
+            expected_generation: str | None = None,
             ) -> ControlResult:
     """Undo a :func:`contain`: unrevoke, unseal, and (external) lift the
-    gateway's containment and the trust revocation."""
+    gateway's containment and the trust revocation.
+
+    A reviewed release requires the exact protected generation instead of
+    selecting the current generation at apply time.
+    """
     _require_enabled("release")
     principal = _check_principal(principal)
     actor = _check_actor(actor)
+    if expected_generation is not None and not re.fullmatch(r"[0-9a-f]{32}", expected_generation):
+        raise ValueError("reviewed release requires a protected generation")
     from .agent_edr import release as edr_release
     result = ControlResult("release", principal, ok=False)
-    released_generation = ""
+    released_generation = (
+        _observed_release_generation(principal)
+        if expected_generation is None else expected_generation
+    )
     try:
-        # Remember the protected generation before the EDR's CAS release. If
-        # this succeeds, only its matching timebox may be retired; a timer for
-        # a newer containment must remain armed (and the EDR refuses its
-        # release in the first place).
-        try:
-            from .revocation import shared
-
-            observed = shared().revoked().get(principal)
-            if observed is not None and bool(getattr(observed, "protected", False)):
-                released_generation = str(getattr(observed, "generation", ""))
-        except Exception:
-            # ``edr_release`` is the authoritative operation and will surface
-            # a stable dependency failure itself. Do not turn this bookkeeping
-            # observation into a path that can widen a containment.
-            released_generation = ""
-
         def _clear_external_authorities() -> None:
             if not is_external(principal):
                 return
@@ -1528,6 +1566,7 @@ def release(principal: str, *, actor: str = "", registry: Any | None = None,
             principal,
             registry=registry,
             durable_clear=_clear_external_authorities,
+            expected_generation=expected_generation,
         )
         result.notes.extend(outcome.notes)
         result.notes.extend(f"failed: {f}" for f in outcome.failed)
@@ -1539,6 +1578,8 @@ def release(principal: str, *, actor: str = "", registry: Any | None = None,
             result.detail = "released"
         elif not result.detail:
             result.detail = "release incomplete"
+    except RevocationGenerationMismatch:
+        raise ControlPlaneStaleSelection("The reviewed isolation state changed.") from None
     except Exception as exc:
         _dependency_failure(result, authority="containment authority", exc=exc)
     if result.ok and released_generation:

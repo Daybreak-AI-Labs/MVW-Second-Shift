@@ -367,6 +367,32 @@
     return principal;
   }
 
+  function isOutsideIsolation(verb, principal) {
+    return (verb === "contain" || verb === "release") && principal.startsWith("agent:");
+  }
+
+  function requiresIsolationReview(verb, principal) {
+    if (!isOutsideIsolation(verb, principal)) return false;
+    // Execution rows can share an outside agent's principal. Only outside
+    // roster rows carry enrollment authority, and an unknown stays reviewed.
+    var outsideRows = rosterRows.filter(function (row) {
+      return row.kind === "external" && row.principal === principal;
+    });
+    return !outsideRows.length || outsideRows.some(function (row) { return row.enrolled_outside_agent !== false; });
+  }
+
+  function outsideAgentName(principal, label) {
+    var name = label || nameOf(principal);
+    return name === principal ? principal : name + " (" + principal + ")";
+  }
+
+  function hasProtectedIsolation(principal) {
+    return rosterRows.some(function (row) {
+      return row.kind === "external" && row.principal === principal && row.enrolled_outside_agent !== false &&
+        row.protected_containment === true;
+    });
+  }
+
   function setMark(marker, text) {
     state.dataset.state = marker;
     state.className = "badge " + (marker === "ready" ? "ok" : marker === "failed" ? "failed" : "warn");
@@ -436,8 +462,10 @@
     if (typeof window.mvForm !== "function") {
       throw fail("The reason form could not open. Nothing was changed; refresh the page and try again.");
     }
+    var reviewedIsolation = requiresIsolationReview(verb, principal);
+    var target = isOutsideIsolation(verb, principal) ? outsideAgentName(principal) : nameOf(principal);
     var values = await window.mvForm(
-      VERB_LABELS[verb] + " " + nameOf(principal),
+      reviewedIsolation ? "Review isolation for " + target : VERB_LABELS[verb] + " " + target,
       [{
         key: "reason",
         label: "Reason",
@@ -446,7 +474,7 @@
         placeholder: "Why is this needed?",
         help: "The reason is saved in this agent's history."
       }],
-      { okText: VERB_LABELS[verb] }
+      { okText: reviewedIsolation ? "Review isolation" : VERB_LABELS[verb] }
     );
     if (values === null) { return null; }
     var reason = String(values.reason || "").trim();
@@ -464,10 +492,14 @@
 
   function updateVerbSubmit() {
     var verb = verbSelect ? verbSelect.value : "";
+    var principal = verbPrincipal ? verbPrincipal.value : "";
     var mutation = verb !== "ledger";
+    var releaseUnavailable = requiresIsolationReview("release", principal) && !hasProtectedIsolation(principal);
+    var releaseOption = verbSelect && verbSelect.querySelector('option[value="release"]');
+    if (releaseOption) releaseOption.disabled = !controlPlaneReady || releaseUnavailable;
     if (verbSubmit) {
       verbSubmit.disabled = verbControls.dataset.roleDisabled === "true" ||
-        (mutation && !controlPlaneReady);
+        (mutation && !controlPlaneReady) || (verb === "release" && releaseUnavailable);
     }
   }
 
@@ -864,6 +896,10 @@
         typeof row.revoked !== "boolean" || typeof row.contained !== "boolean") {
       throw failServer("The list had a row whose controls could not be read.");
     }
+    if ((row.enrolled_outside_agent !== undefined && typeof row.enrolled_outside_agent !== "boolean") ||
+        (row.protected_containment !== undefined && typeof row.protected_containment !== "boolean")) {
+      throw failServer("The list had a row whose isolation state could not be read.");
+    }
     if (row.label !== undefined && (typeof row.label !== "string" || row.label.length > 512)) {
       row.label = "";
     }
@@ -897,6 +933,12 @@
       throw fail("Second Shift has not confirmed the current state of your agents yet, so nothing was sent. Refresh and try again.");
     }
     var body = { principal: principal };
+    if (isOutsideIsolation(verb, principal)) {
+      if (requiresIsolationReview(verb, principal)) {
+        throw fail("The agent's enrollment changed. Review this action again.");
+      }
+      body.unenrolled_only = true;
+    }
     if (reason !== undefined) { body.reason = reason; }
     var options = { method: "POST", body: JSON.stringify(body) };
     var result = null;
@@ -921,6 +963,78 @@
     }
     show((result.ok ? "Done: " : "Not done: ") + VERB_LABELS[verb] + " " + nameOf(principal) +
       (refreshed.planeOk ? "" : ". The list could not be refreshed, so check it before relying on this"), result, ticket);
+    return result;
+  }
+
+  async function reviewOutsideIsolation(verb, principal, reason, ticket) {
+    if (!canAdmin) throw fail("Only an administrator can isolate an agent or end its isolation.");
+    if (!controlPlaneReady) throw fail("Refresh the agent list before reviewing this change.");
+    if (verb === "release" && !hasProtectedIsolation(principal)) {
+      throw fail("Only an isolated outside agent can be released. Use Resume for a paused agent.");
+    }
+    var contain = verb === "contain";
+    var target = outsideAgentName(principal);
+    var wasBlocked = contain && !hasProtectedIsolation(principal) && rosterRows.some(function (row) {
+      return row.kind === "external" && row.principal === principal && row.contained;
+    });
+    var body = {principal: principal, verb: verb};
+    if (contain) body.reason = reason;
+    var review;
+    try {
+      review = await request("/principals/isolation-review", {method: "POST", body: JSON.stringify(body)});
+    } catch (error) {
+      if (error.status === 409) {
+        var updated = await refresh();
+        show(updated.planeOk
+          ? "The agent or its isolation changed. Check the refreshed list and review the action again."
+          : "The agent or its isolation changed. Refresh the list and review the action again.", null, ticket);
+      } else {
+        showError(error, "Second Shift could not review the action. No change was submitted", ticket);
+      }
+      return null;
+    }
+    if (!review || review.principal !== principal || review.verb !== verb || typeof review.review_revision !== "string" ||
+        review.review_revision.length !== 64 || !/^[0-9a-f]{64}$/.test(review.review_revision)) {
+      throw fail("Second Shift could not confirm the exact agent and action. No change was submitted. Refresh and review again.");
+    }
+    var question = contain
+      ? "Isolate " + target + "? " + (wasBlocked
+        ? "This will establish protected isolation that an administrator can review and end."
+        : "This will block the agent's next request.") + " The reason is “" + reason + "”."
+      : "End isolation for " + target + "? This agent is isolated. It can work again if its other rules allow it.";
+    var prompt = document.getElementById("mv-confirm-msg");
+    try {
+      if ((await confirmAction(question, VERB_LABELS[verb])) !== true) return null;
+    } finally {
+      if (prompt && prompt.textContent === question) prompt.textContent = "";
+    }
+    if (!controlPlaneReady) throw fail("The agent list is still being checked. Review the action again after it loads.");
+    body.review_revision = review.review_revision;
+    var result, requestError;
+    try {
+      result = await request("/principals/isolation-apply", {method: "POST", body: JSON.stringify(body)});
+    } catch (error) {
+      requestError = error;
+    }
+    var refreshed = await refresh().catch(function () { return {planeOk: false}; });
+    if (requestError && requestError.status === 409) {
+      show(refreshed.planeOk
+        ? "The agent or its isolation changed. Check the refreshed list and review the action again."
+        : "The agent or its isolation changed. Refresh the list and review the action again.", null, ticket);
+      return null;
+    }
+    if (requestError && (requestError.status === 401 || requestError.status === 403)) {
+      show("Second Shift refused this change because it could not confirm your access. Refresh your session before reviewing again", null, ticket);
+      return null;
+    }
+    if (!result || result.principal !== principal || result.verb !== verb || result.ok !== true || result.audit_written !== true) {
+      show("The agent's state may have changed. " + (refreshed.planeOk
+        ? "Check the refreshed list and the Audit trail before reviewing again"
+        : "Refresh the list and check the Audit trail before reviewing again"), null, ticket);
+      return null;
+    }
+    show((contain ? "Outside agent isolated " : "Isolation ended for ") + target +
+      (refreshed.planeOk ? "" : ". The list could not be refreshed, so check the current state"), result, ticket);
     return result;
   }
 
@@ -962,6 +1076,8 @@
 
   function renderRow(row) {
     var tr = document.createElement("tr");
+    var needsProtectedIsolation = row.contained && requiresIsolationReview("contain", row.principal) &&
+      !hasProtectedIsolation(row.principal);
     if (canOperate && !row.contained) {
       tr.dataset.bulkId = row.principal;
       tr.dataset.bulkLabel = displayName(row);
@@ -975,7 +1091,7 @@
       (row.platform ? " · " + row.platform : "")));
     var stateCell = document.createElement("td");
     var mark = document.createElement("span");
-    var stateLabel = STATE_LABELS[row.state] || [human(row.state), "idle"];
+    var stateLabel = needsProtectedIsolation ? ["Blocked", "failed"] : STATE_LABELS[row.state] || [human(row.state), "idle"];
     mark.className = "badge " + stateLabel[1];
     mark.dataset.state = row.state;
     mark.textContent = stateLabel[0];
@@ -986,17 +1102,27 @@
       why.textContent = "Reason: " + row.revoked_reason;
       stateCell.appendChild(why);
     }
+    if (needsProtectedIsolation && canAdmin) {
+      var explanation = document.createElement("div");
+      explanation.className = "muted";
+      explanation.textContent = "Use Isolate to establish protected isolation before ending it.";
+      stateCell.appendChild(explanation);
+    }
     tr.appendChild(stateCell);
     tr.appendChild(cell(String(row.running_goals ?? "—")));
     tr.appendChild(cell(ceilingOf(row)));
     var actions = document.createElement("td");
     var verbs = document.createElement("div");
     verbs.className = "acp-verbs";
-    if (row.contained) {
+    if (row.contained && !needsProtectedIsolation) {
       if (canAdmin) {
         verbs.appendChild(verbButton("release", row, async function (button, ticket) {
+          if (requiresIsolationReview("release", row.principal)) {
+            return withBusy(button, function () { return reviewOutsideIsolation("release", row.principal, undefined, ticket); });
+          }
+          var target = isOutsideIsolation("release", row.principal) ? outsideAgentName(row.principal) : displayName(row);
           if (!(await confirmAction(
-            "End isolation for " + displayName(row) + "? It can then be resumed and work again.",
+            "End isolation for " + target + "? It can then be resumed and work again.",
             "End isolation"
           ))) { return null; }
           return withBusy(button, function () {
@@ -1004,7 +1130,7 @@
           });
         }, true));
       }
-    } else if (row.revoked) {
+    } else if (row.revoked && !needsProtectedIsolation) {
       if (canOperate) {
         verbs.appendChild(verbButton("resume", row, async function (button, ticket) {
           if (!(await confirmAction(
@@ -1017,7 +1143,7 @@
         }, true));
       }
     } else {
-      if (canOperate) {
+      if (canOperate && !needsProtectedIsolation) {
         verbs.appendChild(verbButton("suspend", row, async function (button, ticket) {
           var reason = await collectReason("suspend", row.principal);
           if (reason === null) { return null; }
@@ -1031,6 +1157,7 @@
           var reason = await collectReason("contain", row.principal);
           if (reason === null) { return null; }
           return withBusy(button, function () {
+            if (requiresIsolationReview("contain", row.principal)) return reviewOutsideIsolation("contain", row.principal, reason, ticket);
             return mutatePrincipal("contain", row.principal, reason, ticket);
           });
         }, true));
@@ -1079,7 +1206,8 @@
 
   function fillSelectors() {
     refillSelect(verbPrincipal, rosterRows.map(function (row) {
-      return [row.principal, displayName(row)];
+      var label = displayName(row);
+      return [row.principal, row.principal.startsWith("agent:") ? outsideAgentName(row.principal, label) : label];
     }), "No agents or people yet");
     refillSelect(attenuatePrincipal, rosterRows.filter(function (row) {
       return row.kind === "external" && !row.contained;
@@ -1474,8 +1602,12 @@
         if (!reason) { throw fail("Give a reason to " + VERB_LABELS[verb].toLowerCase() + "."); }
         if (reason.length > 500) { throw fail("Keep the reason under 500 characters."); }
       }
+      if (requiresIsolationReview(verb, principal)) {
+        return withBusy(submitter, function () { return reviewOutsideIsolation(verb, principal, reason, ticket); });
+      }
+      var target = isOutsideIsolation(verb, principal) ? outsideAgentName(principal) : nameOf(principal);
       if (!(await confirmAction(
-        VERB_LABELS[verb] + " " + nameOf(principal) + "?",
+        VERB_LABELS[verb] + " " + target + "?",
         VERB_LABELS[verb]
       ))) { return null; }
       return withBusy(submitter, function () {
@@ -1487,6 +1619,7 @@
   });
 
   verbSelect.addEventListener("change", updateVerbSubmit);
+  verbPrincipal.addEventListener("change", updateVerbSubmit);
 
   document.getElementById("acp-attenuate-form").addEventListener("submit", function (event) {
     event.preventDefault();

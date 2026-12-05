@@ -2348,10 +2348,12 @@ def contain(agent_id: str, *, contained_by: str = "") -> bool:
         meta = sidecar.get(agent_id)
         if meta is None:
             return False
+        generation = secrets.token_hex(16)
         meta["contained"] = True
+        meta["control_generation"] = generation
         _save_sidecar(sidecar)
         after = _load_sidecar(strict=True).get(agent_id)
-        landed = after is not None and bool(after.get("contained"))
+        landed = after is not None and bool(after.get("contained")) and after.get("control_generation") == generation
     if not landed:
         return False
     from .audit import EventKind, audit_event
@@ -2373,11 +2375,13 @@ def release(agent_id: str, *, released_by: str = "") -> bool:
         meta = sidecar.get(agent_id)
         if meta is None:
             return False
+        generation = secrets.token_hex(16)
         meta["contained"] = False
+        meta["control_generation"] = generation
         meta["denials"] = []
         _save_sidecar(sidecar)
         after = _load_sidecar(strict=True).get(agent_id)
-        landed = after is not None and not bool(after.get("contained"))
+        landed = after is not None and not bool(after.get("contained")) and after.get("control_generation") == generation
     if not landed:
         return False
     from .audit import EventKind, audit_event

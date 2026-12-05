@@ -51,6 +51,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .revocation import Revocation, _RevocationDefault
+
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -458,6 +460,7 @@ def contain(
     revoke: bool = True,
     now: float | None = None,
     durable_apply: Callable[[], bool | None] | None = None,
+    expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
 ) -> Containment:
     """Contain ``subject``: seal it mid-run and revoke its capability subtree.
 
@@ -472,6 +475,9 @@ def contain(
     already-revoked principal are both no-ops in the underlying registries, so a
     second containment during an incident cannot make things worse.
     """
+    reviewed = expected_revocation is not _RevocationDefault.UNCHECKED
+    if reviewed and not revoke:
+        raise ValueError("reviewed containment requires durable revocation")
     result = Containment(subject=subject, reason=reason)
     if not isinstance(subject, str) or not subject.strip():
         result.failed.append("invalid subject")
@@ -556,10 +562,10 @@ def contain(
 
             registry_r = shared()
             expected_revocations = _bfs(subject, edges) if edges else [subject]
-            if edges:
+            if edges or reviewed:
                 order = registry_r.revoke_subtree(
-                    subject, edges, reason=reason, now=now, protected=True,
-                    durable_apply=_apply_dependents,
+                    subject, edges or {}, reason=reason, now=now, protected=True,
+                    durable_apply=_apply_dependents, expected_revocation=expected_revocation,
                 )
                 result.revoked = list(order)
             else:
@@ -569,6 +575,10 @@ def contain(
                 )
                 result.revoked = [subject]
         except Exception as e:
+            if reviewed:
+                # Without a successful under-lock comparison, do not act on
+                # any dependent authority or report a containment attempt here.
+                raise
             result.failed.append(f"revoke failed: {e}")
             # Revocation persistence is one restrictive authority, not a
             # prerequisite for the others. If it failed before invoking its
@@ -615,6 +625,7 @@ def release(
     registry: Any | None = None,
     unrevoke: bool = True,
     durable_clear: Callable[[], None] | None = None,
+    expected_generation: str | None = None,
 ) -> Containment:
     """Undo one observed containment generation.
 
@@ -623,6 +634,8 @@ def release(
     containment generation therefore wins without any stale release callback
     reopening its dependent authority.
     """
+    if expected_generation is not None and not unrevoke:
+        raise ValueError("reviewed release requires a durable revocation check")
     result = Containment(subject=subject, reason="released")
     if registry is None and durable_clear is None and not unrevoke:
         result.failed.append("no release action requested")
@@ -662,8 +675,12 @@ def release(
             from .revocation import RevocationGenerationMismatch, shared
 
             registry_r = shared()
-            observed = registry_r.revoked().get(subject)
-            if observed is None:
+            if expected_generation is not None:
+                registry_r.unrevoke(
+                    subject, allow_protected=True, expected_generation=expected_generation,
+                    require_protected=True, durable_clear=_clear_dependents,
+                )
+            elif (observed := registry_r.revoked().get(subject)) is None:
                 result.notes.append("principal was not revoked")
                 if registry is not None or durable_clear is not None:
                     result.failed.append(
@@ -680,6 +697,8 @@ def release(
                     durable_clear=_clear_dependents,
                 )
         except RevocationGenerationMismatch:
+            if expected_generation is not None:
+                raise
             result.superseded = True
             result.failed.append(
                 "a newer security containment superseded this release and was retained"

@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from contextlib import nullcontext
 from hashlib import sha256
 from hmac import compare_digest
-from threading import Lock
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -17,11 +15,10 @@ from maverick import agent_trust, external_agents
 from maverick.authority_effects import authority_effect_fence
 from maverick.config import config_source_errors, load_config, single_read
 from maverick.paths import current_tenant_id_strict
-from maverick.record_documents import using_postgres
 from maverick.revocation import shared as revocations
 from maverick.safety.secret_detector import redact
 
-from .agent_control_plane_api import PrincipalAttenuateIn, ReviewRevision, _actor
+from .agent_control_plane_api import PrincipalAttenuateIn, ReviewRevision, _actor, reviewed_control_admission
 from .auth import caller_principal, has_permission, require_page_permission, require_permission
 from .identity_format import humanize
 from .ui_visibility import VisibilityStoreError, display_visibility_reads
@@ -32,7 +29,6 @@ _STALE_REVIEW = "The agent or its controls changed. Find the agent and review th
 _LIMIT_FIELDS = {"deny_tools", "max_risk", "max_dollars", "max_wall_seconds"}
 _LIMIT_UNAVAILABLE = "The agent's limits could not be read. Try again."
 _LIMIT_UNCERTAIN = "The limits may have changed. Check Agent controls and Audit trail before reviewing again."
-_LIMIT_PG_ADMISSION = Lock()
 
 
 class LimitReviewIn(PrincipalAttenuateIn):
@@ -323,12 +319,9 @@ def _reviewed_limit(request: Request, body: LimitReviewIn, *, revision: str | No
     proposed["deny_tools"] = sorted(set(proposed["deny_tools"]))
     applying = False
     try:
-        # Queue reviewed Limit requests before they lease a principal record.
-        # Each worker has its own pool, so its waiting requests must leave
-        # connections available for the effect holder's managed-registry lease.
-        admission = _LIMIT_PG_ADMISSION if using_postgres() else nullcontext()
         # Keep enrollment's principal-first order relative to the effect fence.
-        with admission, revocations().containment_authority(principal), authority_effect_fence(), single_read(fresh=True):
+        with (reviewed_control_admission(), revocations().containment_authority(principal),
+              authority_effect_fence(), single_read(fresh=True)):
             _require_limit_pages(request)
             enrollment = _enrollment(agent_id)
             agent = agent_trust.load_registry_strict().get(agent_id)

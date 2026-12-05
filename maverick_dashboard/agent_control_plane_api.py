@@ -10,17 +10,42 @@ deployment answers 403 here.
 
 from __future__ import annotations
 
+import re
+from contextlib import nullcontext
+from hmac import compare_digest
+from threading import Lock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from maverick import agent_control_plane as acp
+from maverick import agent_trust, external_agents
+from maverick.approval_cards import digest
 from maverick.audit import AuditRefused
+from maverick.config import single_read
+from maverick.paths import current_tenant_id_strict
+from maverick.record_documents import using_postgres
+from maverick.revocation import Revocation, RevocationRegistry
+from maverick.revocation import shared as revocations
+from maverick.safety.secret_detector import redact
 
 from .auth import caller_principal, has_permission, require_permission
+from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+_PRIVATE = {"Cache-Control": "private, no-store"}
+_REVIEWED_PG_ADMISSION = Lock()
+_ISOLATION_STALE = "The agent or its isolation changed. Review the current record before trying again."
+_ISOLATION_UNAVAILABLE = "The isolation could not be checked. Try again."
+_ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and Audit trail before reviewing again."
+
+
+def reviewed_control_admission():
+    # Queue reviewed calls before they lease principal records. Workers share an
+    # effect fence, but each has its own pool for the holder's dependent writes.
+    return _REVIEWED_PG_ADMISSION if using_postgres() else nullcontext()
 
 Principal = Annotated[
     str,
@@ -63,6 +88,31 @@ class PrincipalResumeIn(PrincipalIn):
 
 class PrincipalSuspendIn(PrincipalReasonIn):
     review_revision: ReviewRevision | None = None
+
+
+class IsolationReviewIn(PrincipalIn):
+    verb: Literal["contain", "release"]
+    reason: Reason | None = None
+
+    @model_validator(mode="after")
+    def check_reason(self):
+        if self.verb == "contain" and not (self.reason or "").strip():
+            raise ValueError("isolation requires a reason")
+        if self.verb == "release" and self.reason is not None:
+            raise ValueError("end isolation does not accept a reason")
+        return self
+
+
+class IsolationApplyIn(IsolationReviewIn):
+    review_revision: ReviewRevision
+
+
+class UnenrolledReleaseIn(PrincipalIn):
+    unenrolled_only: Literal[True] | None = None
+
+
+class UnenrolledContainIn(UnenrolledReleaseIn):
+    reason: Reason
 
 
 class AttenuateIn(_StrictModel):
@@ -440,6 +490,123 @@ def _reviewed_external_control(
         return acp.resume(principal, actor=actor)
 
 
+def _require_isolation_access(request: Request) -> None:
+    from .api import halt_status
+    from .app import require_page_visible
+
+    require_permission(request, "admin")
+    try:
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/agent-control-plane")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.") from None
+    # Agent controls still governs enrolled identities with the gateway off.
+    if not acp.enabled(strict=True):
+        raise HTTPException(409, _ISOLATION_STALE)
+    halt_status(request)
+
+
+def _isolation_revision(
+    principal: str, verb: str, reason: str, actor: str, registry: RevocationRegistry,
+) -> tuple[str, Revocation | None]:
+    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
+    enrollment = external_agents.find_enrollment(agent_id)
+    trust = agent_trust.load_registry_strict().get(agent_id)
+    prior = registry.revoked().get(principal)
+    valid_release = bool(prior and prior.protected and re.fullmatch(r"[a-f0-9]{32}", prior.generation))
+    if (enrollment is None or trust is None
+            or (verb == "contain" and prior is not None and prior.protected)
+            or (verb == "release" and not valid_release)):
+        raise HTTPException(409, _ISOLATION_STALE)
+    enrolled_at = enrollment.get("enrolled_at")
+    generations = [enrollment.get(key) for key in ("enrollment_generation", "control_generation")]
+    if type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800 or any(
+        value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value))
+        for value in generations
+    ):
+        raise HTTPException(503, _ISOLATION_UNAVAILABLE)
+    return digest([
+        "second-shift.isolation.v1", current_tenant_id_strict(), actor, principal, verb, reason,
+        enrolled_at, generations, enrollment.get("platform"), enrollment.get("description"),
+        enrollment.get("external_ref"), enrollment.get("contained"),
+        agent_trust._entry_from_agent(trust),
+        [prior.revoked_at, prior.generation, prior.protected] if prior else None,
+    ]), prior
+
+
+def _reviewed_isolation(request: Request, body: IsolationReviewIn, *, revision: str | None) -> dict:
+    from .app import _require_same_origin
+
+    applying = False
+    try:
+        require_permission(request, "admin")
+        _require_same_origin(request)
+        principal = body.principal
+        if not acp.is_external(principal) or not agent_trust.valid_agent_id(principal.removeprefix(acp.EXTERNAL_PREFIX)):
+            raise HTTPException(422, "Choose an exact enrolled outside agent.")
+        reason = (body.reason or "").strip()
+        if reason and (not reason.isprintable() or redact(reason)[0] != reason):
+            raise HTTPException(422, "Enter an isolation reason without private values or control characters.")
+        actor = _actor(request)
+        registry = revocations()
+        # Native EDR acquires the revocation writer before projecting to trust.
+        # Do not hold the effect fence here, which would invert that lock order.
+        with reviewed_control_admission(), registry.containment_authority(principal), single_read(fresh=True):
+            _require_isolation_access(request)
+            current, prior = _isolation_revision(principal, body.verb, reason, actor, registry)
+            receipt = {"principal": principal, "verb": body.verb}
+            if revision is None:
+                return {**receipt, "review_revision": current}
+            if not compare_digest(revision, current):
+                raise HTTPException(409, _ISOLATION_STALE)
+
+            applying = True
+            if body.verb == "contain":
+                result = acp.contain(principal, reason=reason, actor=actor, expected_revocation=prior)
+            else:
+                assert prior is not None  # only an existing protected generation can be reviewed for release
+                result = acp.release(principal, actor=actor, expected_generation=prior.generation)
+            if not result.ok or not result.audit_written:
+                raise HTTPException(503, _ISOLATION_UNCERTAIN)
+            return {**receipt, "ok": True, "audit_written": True}
+    except acp.ControlPlaneStaleSelection:
+        raise HTTPException(409, _ISOLATION_STALE, headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+    except Exception:  # noqa: BLE001 -- never reflect private diagnostics from authorities or the audit sink
+        raise HTTPException(503, _ISOLATION_UNCERTAIN if applying else _ISOLATION_UNAVAILABLE,
+                            headers=_PRIVATE) from None
+
+
+def _unenrolled_isolation(request: Request, principal: str, *, reason: str | None = None) -> acp.ControlResult:
+    from .app import _require_same_origin
+
+    _require_same_origin(request)
+    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
+    if not acp.is_external(principal) or not agent_trust.valid_agent_id(agent_id):
+        raise HTTPException(422, "Choose an exact trust-only agent.", headers=_PRIVATE)
+    registry = revocations()
+    with reviewed_control_admission(), registry.containment_authority(principal), single_read(fresh=True):
+        _require_isolation_access(request)
+        # This is the supported legacy path for trust-only roster entries. A
+        # later enrollment must not be affected by a stale roster's legacy call.
+        # Keep orphaned revocations releasable through their visible roster row.
+        if external_agents.containment_state(agent_id) is not None or (
+            agent_id not in agent_trust.load_registry_strict()
+            and not (reason is None and registry.is_revoked(principal))
+        ):
+            raise HTTPException(409, _ISOLATION_STALE, headers=_PRIVATE)
+        actor = _actor(request)
+        if reason is None:
+            return acp.release(principal, actor=actor)
+        reason = reason.strip()
+        if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+            raise HTTPException(422, "Enter an isolation reason without private values or control characters.",
+                                headers=_PRIVATE)
+        return acp.contain(principal, reason=reason, actor=actor)
+
+
 def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-local authority gates
     router = APIRouter(prefix="/agent-control-plane", tags=["agent-control-plane"])
 
@@ -600,9 +767,23 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         )
         return _result_response(result)
 
+    @router.post("/principals/isolation-review")
+    def review_isolation(request: Request, response: Response, body: IsolationReviewIn) -> dict:
+        response.headers.update(_PRIVATE)
+        return _reviewed_isolation(request, body, revision=None)
+
+    @router.post("/principals/isolation-apply")
+    def apply_isolation(request: Request, response: Response, body: IsolationApplyIn) -> dict:
+        response.headers.update(_PRIVATE)
+        return _reviewed_isolation(request, body, revision=body.review_revision)
+
     @router.post("/principals/contain")
-    async def opaque_contain(request: Request, body: PrincipalReasonIn):
+    async def opaque_contain(request: Request, body: UnenrolledContainIn):
         require_permission(request, "admin")
+        if body.unenrolled_only:
+            result = await _mutation_call("contain", body.principal, _unenrolled_isolation,
+                                          request, body.principal, reason=body.reason)
+            return _result_response(result)
         result = await _mutation_call(
             "contain",
             body.principal,
@@ -629,8 +810,11 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return _timeboxed_result_response(result)
 
     @router.post("/principals/release")
-    async def opaque_release(request: Request, body: PrincipalIn):
+    async def opaque_release(request: Request, body: UnenrolledReleaseIn):
         require_permission(request, "admin")
+        if body.unenrolled_only:
+            result = await _mutation_call("release", body.principal, _unenrolled_isolation, request, body.principal)
+            return _result_response(result)
         result = await _mutation_call(
             "release",
             body.principal,

@@ -40,6 +40,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import TypeVar
 
@@ -111,6 +112,14 @@ class ProtectedRevocationError(RuntimeError):
 
 class RevocationGenerationMismatch(ProtectedRevocationError):
     """A protected release was superseded by a newer containment."""
+
+
+class RevocationSelectionMismatch(ProtectedRevocationError):
+    """The exact revocation row changed after a reviewed containment."""
+
+
+class _RevocationDefault(Enum):
+    UNCHECKED = "unchecked"
 
 
 def _valid_principal(value: object) -> bool:
@@ -425,6 +434,7 @@ class RevocationRegistry:
         *,
         allow_protected: bool = False,
         expected_generation: str | None = None,
+        require_protected: bool = False,
         durable_clear: Callable[[], None] | None = None,
     ) -> bool:
         """Remove an ordinary revocation.
@@ -435,6 +445,8 @@ class RevocationRegistry:
         release began. The optional ``durable_clear`` callback runs while the
         same process and strict cross-process locks still exclude a concurrent
         containment writer; if it fails, the protected row is retained.
+        A reviewed release sets ``require_protected`` to reject absence or an
+        ordinary pause at the same comparison, before clearing dependents.
         """
         if not _valid_principal(principal):
             raise ValueError("invalid revocation principal")
@@ -445,9 +457,15 @@ class RevocationRegistry:
                 with at(self.path).locked(strict=True):
                     self._loaded = False
                     self._load_if_changed()
-                    if principal not in self._cache:
+                    current = self._cache.get(principal)
+                    if require_protected and (
+                        not expected_generation or current is None or not current.protected
+                    ):
+                        raise RevocationGenerationMismatch(
+                            "the reviewed security containment no longer exists"
+                        )
+                    if current is None:
                         return False
-                    current = self._cache[principal]
                     if current.protected and not allow_protected:
                         raise ProtectedRevocationError(
                             "principal is security-contained; use an explicit "
@@ -509,6 +527,7 @@ class RevocationRegistry:
         now: float | None = None,
         protected: bool = False,
         durable_apply: Callable[[], None] | None = None,
+        expected_revocation: Revocation | None | _RevocationDefault = _RevocationDefault.UNCHECKED,
     ) -> list[str]:
         """Revoke ``principal`` and every descendant reachable via ``edges``
         (``parent -> iterable[child]``). Cycle-safe; one atomic write."""
@@ -525,6 +544,13 @@ class RevocationRegistry:
                 with at(self.path).locked(strict=True):
                     self._loaded = False
                     self._load_if_changed()
+                    # An ancestor's subtree write need not hold this principal's
+                    # authority. Compare under the shared record writer lock.
+                    if (
+                        expected_revocation is not _RevocationDefault.UNCHECKED
+                        and self._cache.get(principal) != expected_revocation
+                    ):
+                        raise RevocationSelectionMismatch("the reviewed revocation changed")
                     data = dict(self._cache)
                     changed = False
                     for pr in order:
