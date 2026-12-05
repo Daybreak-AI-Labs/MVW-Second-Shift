@@ -1,9 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Approvals · Second Shift{% endblock %}
+{% block title %}{{ "Review approval" if exact_review else "Approvals" }} · Second Shift{% endblock %}
 {% block content %}
   {#- Requests waiting for a person. The page only shows and sends: every rule
       (who may decide, a separate approver, the acknowledgement for a risky
       request, the exact card the person saw) is checked by the server. -#}
+  {% if exact_review %}
+  <h1 class="page-title">Review approval</h1>
+  <p class="page-subtitle"><a href="/approvals">See all waiting approvals</a></p>
+  <p role="status" aria-live="polite" id="ap-status" class="muted"></p>
+  {% if not approvals %}
+  <div class="panel"><p>This approval is not available to review.</p></div>
+  {% endif %}
+  {% else %}
   <h1 class="page-title">Approvals</h1>
   <p class="page-subtitle">A risky action an agent wants to take waits here. Nothing goes ahead until a person approves it, and every decision is recorded.</p>
 
@@ -22,6 +30,7 @@
       <p class="mv-empty__body">When an agent asks to do something risky, or asks for an access key that needs a second person, the request appears here.</p>
     </div>
   </div>
+  {% endif %}
   {% endif %}
 
   {% for a in approvals %}
@@ -72,5 +81,7 @@
     </article>
   {% endfor %}
 
+{% if approvals or not exact_review %}
 <script defer nonce="{{ csp_script_nonce }}" src="/static/second-shift-approvals.js"></script>
+{% endif %}
 {% endblock %}

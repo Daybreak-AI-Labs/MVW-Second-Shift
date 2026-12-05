@@ -93,8 +93,9 @@ class _CallbackAccessLogFilter(logging.Filter):
             # Suffix matching also covers an application mounted under a prefix.
             # Login can carry a nested callback query. Free-form model names
             # can contain unsaved text that the lookup has not yet validated.
+            # Exact approval review IDs can identify private employee work.
             if separator and unquote(path).rstrip("/").endswith(
-                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model")
+                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model", "/approvals")
             ):
                 record.args = (*args[:2], f"{path}?[redacted]", *args[3:])
         return True
@@ -2323,6 +2324,29 @@ def _approval_queue_context(approvals: list, request: Request | None = None, *, 
     }
 
 
+def _exact_approval_review(request: Request) -> HTMLResponse:
+    """Open exactly one current card after the Approvals page checks pass."""
+    from .content_access import can_read_approval
+
+    values = request.query_params.getlist("review")
+    approvals = []
+    context = {"exact_review": True, "approvals": approvals}
+    if len(values) == 1 and re.fullmatch(r"[1-9][0-9]{0,18}", values[0]):
+        approval_id = int(values[0])
+        if approval_id <= 2**63 - 1:
+            world = _world()
+            # Both reads use the active workspace's normal store scope, including
+            # its legacy compatibility. Never replace it with an unscoped read.
+            candidate = world.get_approval(approval_id)
+            if candidate is not None and candidate.status == "pending" and can_read_approval(request, candidate, world):
+                approvals.append(candidate)
+                context.update(_approval_queue_context(approvals, request, world=world))
+    return templates.TemplateResponse(
+        request, "approvals.html", context, status_code=200 if approvals else 404,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @app.get("/approvals", response_class=HTMLResponse)
 @_display_page_with_policy
 def approvals_page(request: Request) -> HTMLResponse:
@@ -2333,6 +2357,8 @@ def approvals_page(request: Request) -> HTMLResponse:
     as the API the page calls.
     """
     require_permission(request, "approve")
+    if "review" in request.query_params:
+        return _exact_approval_review(request)
     from .content_access import readable_approvals
 
     world = _world()
