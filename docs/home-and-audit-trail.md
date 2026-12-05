@@ -51,18 +51,24 @@ and changes nothing, except that an export is itself recorded.
   Open **Rejection reason** on a rejected request to read the optional reason
   saved with the vote. **Raw fields** is available where shown, but not for a
   run expiry.
-- **Exact entry** opens a signed **Limit** change or a signed **Run expired**
-  record. A run expiry shows the exact task and separates when the run expired
-  from when Audit recorded it. Opening an expiry entry checks the row's
-  signature. Bookmark its address to reopen the same event in the current
-  workspace. **Check this entry** checks the signatures and chain links in
+- **Exact entry** opens a signed **Limit**, **Run expired**, or **Agent isolated**
+  record. A run expiry shows the task and separates when the run expired from
+  when Audit recorded it. A new successful outside-agent isolation without a
+  release schedule shows the agent and recording time. The exact detail does
+  not show the reason or actor, and it does not say whether the agent is still
+  isolated. Scheduled and older isolation events are not linked as exact
+  isolation entries. Opening an expiry or isolation entry checks the row's
+  signature in the bounded read, not the rest of the day. Bookmark its
+  address to reopen the same event in the current workspace. **Check this
+  entry** checks the signatures and chain links in
   the saved day file. Exact links look within the newest 10,000 rows for that
   day. A complete check can read up to 10,000 rows and 16 MiB.
   The page reports when the read or check could not finish.
-- **Find in Copilot** opens the same exact entry from a link copied from this
+- **Find in Copilot** supports exact Limit and run-expiry links from this
   workspace. Choose **Audit entry**, paste the address, and select **Find
-  audit entry**. The card shows the agent and time. **Open audit entry**
-  takes you to the recorded limits or task expiry and the optional day check.
+  audit entry**. **Open audit entry** takes you to the recorded limits or
+  task expiry and the optional day check. Use Audit itself for isolation
+  entries.
 - **Filters**: dates, kind of event (approvals, outside agents, drift, platform
   checks, sign-in and roles, settings, emergency stop, Ekko, the audit trail
   itself, other), agent and person. Pages hold 50 entries. To keep the page
