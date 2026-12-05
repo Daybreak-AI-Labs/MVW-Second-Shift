@@ -1999,6 +1999,61 @@ letting a pending audit reopen or repeat the stop. Keep unknown legacy runs
 out of automatic expiry. Improve start and heartbeat latency measured at
 each phase, and recheck the hosted speed gates on target resources.
 
+## Forty-seventh local verification pass
+
+For SS-05, SS-07, and SS-12, PostgreSQL start and heartbeat now read the
+current trust and enrollment records in one scoped statement, after the
+emergency-stop check. They do not carry a credential-time trust decision
+forward from the gateway. Revoked and staged agents, contained agents,
+wrong-workspace goals and unreadable records still cannot start work or
+extend a run. SQLite keeps its existing reads. The deadline remains bound
+to the exact live goal under the store lock.
+
+The PostgreSQL live-start write no longer reads the migration marker for
+legacy encrypted reads. It still binds the workspace and commits a sealed
+goal and its origin together. A missing encryption key or a failed origin
+write leaves no live goal. The three focused PostgreSQL checks cover
+pooled and single-connection use. The broader focused run passed 232 tests
+in each posture, including forced row-level security across two workspaces
+with the same enrolled agent ID.
+[Live authority snapshot tests](../tests/new/test_live_run_authority_snapshot.py) ·
+[PostgreSQL live-start cost tests](../tests/new/test_live_start_postgres_cost.py).
+The complete default and secure-default suites on frozen `9ce717d` each
+reported 5,553 passed and 63 skipped with separate disposable PostgreSQL
+instances. Ruff and whitespace checks passed.
+
+The instrumented local comparison confirmed two fewer PostgreSQL statements
+per live start and one fewer per heartbeat. The authority read was faster
+at the median in both orders. End-to-end start and page p95 did not improve
+in both orders, so no hosted or release gate is marked passed. The clearest
+next latency target is the shared audit writer within each process. Waiting
+for its local lock reached 508–818 ms p95 on live starts, compared with
+16–25 ms p95 for the durable flush.
+[Matched latency and worker-hop evidence](mvw-performance.md#live-run-authority-read-and-audit-lock-attribution).
+
+The installed `9ce717d` wheel passed on SQLite and encrypted PostgreSQL
+with two workers and forced row-level security. An independent read-only
+witness saw one expiry after the two-second test window without any further
+request to the app. A late heartbeat and a first late finish were refused
+without an episode or charge. The audit chain verified before and after
+restart, retaining the same single signed start for the exact goal and no
+signed finish. Expiry still has its durable Operating Record event but no
+separate signed Audit entry. The same exact scorecard and its Copilot link
+remained readable with signed sessions after restart. Hidden routes and
+unrelated records kept their existing isolation.
+
+The local sample restarted on the same build with both health probes
+passing. Its six agents, four pending approvals, original SQLite rows,
+settings, and eight audit history files were preserved.
+
+Next, let a live start proceed while a different run's finish is waiting
+for the shared audit identity guard. A controlled concurrency test must
+still show one verified chain, durable flushes, and one retained receipt
+across a day boundary. Also exercise a failed live-start audit append.
+The start path does not check a false append result, and the healthy
+restart check does not cover that case. Keep signed expiry delivery and
+the hosted speed gates open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.

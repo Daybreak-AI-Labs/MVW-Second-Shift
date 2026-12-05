@@ -1688,3 +1688,50 @@ replies by server arrival-to-headers in each order spent 728–997 ms in the
 signed audit sink. Separate audit contention, authorization, and worker
 scheduling before changing locks.
 The hosted page gate remains open.
+
+### Live-run authority read and audit lock attribution
+
+The next primed mixed comparison used frozen `1f32714` and `9ce717d`
+in baseline, candidate, candidate, baseline order. Each arm completed
+500 pinned signed document requests on four native workers, 25 measured
+live workflows, and one signed Teams decision. Untimed priming left a
+prior spend marker for each measured finish, and all 100 measured
+finishes verified normal marker cleanup. This was a local mixed burst,
+not a hosted or steady speed-gate test.
+
+The candidate combines the fresh PostgreSQL trust and enrollment reads
+after the emergency-stop check. For a fresh live start it also omits a
+migration-marker read that is used only for legacy decryption. The start
+transaction still binds the workspace and saves the sealed goal and origin.
+The deadline and ownership checks are unchanged. Compared within the same
+request paths, starts dropped from eight or 11 driver statements to six or
+nine, and heartbeats dropped from seven or 10 to six or nine. The higher
+count includes an emergency-stop cache miss. There was no new cache of
+authority, configuration, or heartbeat decisions.
+
+| Local p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Live-start trust and enrollment | 197 ms | 128 ms | 184 ms | 115 ms |
+| Heartbeat trust and enrollment | 121 ms | 88 ms | 96 ms | 100 ms |
+| Live start, full HTTP | 1.514 s | 1.743 s | 1.660 s | 1.580 s |
+| Heartbeat, full HTTP | 530 ms | 477 ms | 532 ms | 531 ms |
+| Slowest signed burst document | 7.699 s | 7.359 s | 7.127 s | 7.515 s |
+
+For baseline admission time, add its two sequential authority spans
+within each request before taking p95. The new authority phase was
+faster at the median for both operations in both orders. End-to-end start
+and document tails moved in opposite directions across the two orders.
+This establishes fewer database operations, not a repeatable page speed
+win. The historical hosted gate remains open.
+
+The instrumented live-start waits identify a stronger target. Across all
+four arms, p95 waiting for the process-local audit sink lock was 508–818 ms.
+The day-lock wait was 88–194 ms and the append's durable flush was 16–25 ms.
+These are separate nested distributions, not time that can be added or
+subtracted. Next, test whether strict finish delivery can release the
+process-local sink lock before waiting for the shared identity guard,
+without changing exact audit proof or the locked append and flush. The
+heartbeat also makes five synchronous worker hops. The response-validation
+worker did less than 0.11 ms of measured work at p95 while dispatch and
+resume waited tens of milliseconds. Measure a shorter response path
+separately without changing the validated response or permission checks.
