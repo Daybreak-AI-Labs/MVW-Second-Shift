@@ -355,7 +355,8 @@ at the point of settlement. Preserve retry after a partial save using exact
 Factory ownership evidence, and allow later versions to update only their
 original enrollment. A legacy pending enrollment without that evidence needs
 reconciliation, not automatic adoption. Native Factory release is the path
-to verify first.
+to verify first. Check that a rollback build cannot treat a private staged
+receipt as active trust or expose it through ordinary enrollment recovery.
 Retirement and export-time key creation also need that ownership check
 before changing an enrollment. Verify those separately. In-panel release
 remains open.
@@ -2616,6 +2617,51 @@ mobile comparisons. Verify role, freshness, write, and restart parity
 before changing an existing workflow. Check where an exact URL appears
 in browser history, referrers and deployment access logs. Hosted latency
 qualification remains open.
+
+## Fifty-seventh local verification pass
+
+For SS-12, the isolated `238fd4f` direct-review candidate checks the exact
+current row with the existing page, workspace, role and content rules. It
+reuses the native card and decision flow. The ordinary queue, counts and
+fragment links are unchanged. Focused tests with both SQLite and PostgreSQL
+verified the one-row path without a queue read, matching card content,
+private and missing rows, revoked grants, ambiguous IDs, and decision
+receipts. Both test postures passed 25 tests. Ruff and whitespace checks
+also passed. The exact page suppresses the bookmark as a browser referrer
+and the app redacts its query from the access log. Neither changes browser
+history or ingress logging.
+
+Signed Chromium on the installed candidate proved that the same card was
+in view on desktop and mobile. Desktop Tab entered the reviewed card and
+Cancel restored its trigger without a vote. A confirmed browser write sent
+the real local origin without a referrer. One interrupted reply displayed
+an uncertain outcome without retrying. A clean restart retained one signed
+decision, left the neighboring request pending, and returned no card for
+the completed request. The viewer and missing-record checks denied access.
+The browser made no waiting-count request or external call.
+
+In opposed local browser runs, the same known card was ready 29–34% sooner
+on desktop and 39–43% sooner on mobile. The PostgreSQL one-card comparison
+showed no consistent worker CPU gain. The 26-card PostgreSQL check verified
+the expected reads and stopped before timing because the added observer
+exceeded its overhead limits. The lean follow-up's untraced 26-card batches
+used 8.86–11.19 ms less whole-worker CPU per document, but another observer
+check still stopped both formal timing blocks. Do not substitute the
+untraced result for the offloaded CPU target or an HTTP p95. Try a plain
+client-timed comparison and verify the one existing Home link with the same
+signed workflow. The candidate and workflow links remain outside the sample
+preview. The hosted 5.19-second result and Round 4 qualification remain open.
+[Matched direct-review measurements](mvw-performance.md#open-a-known-approval-without-loading-the-queue).
+
+Isolated `d717ba0` connects only an already visible waiting item on Home
+to the exact review and preserves the old fragment on that card. The main
+Home Approvals links still open the full queue. Focused Home and exact-review
+tests passed 53 in each posture, including PostgreSQL. Signed Chromium on the
+installed build followed the actual Home link, reviewed the same stored card,
+and verified Tab, Cancel, the full-queue link, Back, and the viewer and private
+request refusals. No vote was sent. The full combined suites and rollout are
+open. The sample preview still serves the previous build with its original
+six agents and four pending approvals, and both probes passed.
 
 ## Previous work carried forward
 

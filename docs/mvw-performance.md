@@ -2147,3 +2147,47 @@ before it offers any decision. Compare the time to a usable queue and the
 time to the full requested card so that moving work behind a click does
 not count as a speed gain. This is a hypothesis, not an implemented view
 or a substitute for the hosted test.
+
+### Open a known approval without loading the queue
+
+The local comparison used the same signed reviewer and exact pending request
+in a 26-card fixture. The control loaded the full queue and its existing
+fragment. Candidate `238fd4f` loaded only the current authorized record and
+the same native card and controls. No existing link was changed.
+
+Installed Chromium timing compared `4e410c7`, `238fd4f`, `238fd4f`, then
+`4e410c7` on the same saved SQLite fixture. There were 32 measured visits
+per device per arm with the same warmup. Time ended when the target was in
+view and the correct controls were usable. No timed visit wrote a decision,
+requested the waiting count, or contacted an external service.
+
+| Local decision-ready p95 | Full queue A | Exact review A | Full queue B | Exact review B |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop | 484 ms | 343 ms | 551 ms | 362 ms |
+| Mobile | 518 ms | 318 ms | 553 ms | 317 ms |
+
+The exact card was ready 29–34% sooner on desktop and 39–43% sooner on mobile.
+The compressed document p95 fell from about 8.8 KB to 5.7 KB. A separate
+browser workflow verified keyboard navigation and Cancel, same-origin
+decision, an interrupted reply, and the saved decision after restart. These
+are local, serial timings for opening a known request. They do not measure
+queue browsing, mixed traffic, or a Round 4 gate.
+
+Separate native PostgreSQL runs used four pinned workers across two app
+cores, a restricted database login with row-level security, and a signed
+document on the same warmed connection in both orderings. With one card,
+exact review saved 1.73 ms mean worker CPU in the first order and used
+0.78 ms more in reverse. This did not show a consistent gain for a sparse
+queue. With 26 cards, the exact response checks and operation counts passed,
+but the counter observer check differed by 1.15 ms (10.8%) on the exact
+route. This exceeded the limits of 0.75 ms and 10%. No timing block ran.
+
+A separate 26-card calibration removed the counters and used an independent
+process CPU clock across 1,024 signed control documents. In the untraced
+batches, whole-worker mean CPU per document fell from 29.16 to 17.96 ms
+and from 25.69 to 16.83 ms in opposite orders. This metric includes all
+worker threads and is not the per-request offloaded CPU measurement.
+The lean observer still added 2.01 ms in one full-queue control comparison,
+which exceeded the 0.75 ms limit. The formal offloaded timing blocks did
+not run and no PostgreSQL HTTP p95 was accepted. The untraced CPU and
+browser changes are promising local evidence, not release qualification.
