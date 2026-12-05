@@ -938,82 +938,70 @@ class AuditSigner:
         anchor makes ``verify_anchors`` report that day for good. The audit
         log asks for it and writes the row to today's file instead.
         """
-        with self._lock:
-            try:
-                from .writer import (
-                    _file_append_lock,
-                    _locked_event_identity_exists,
-                )
+        try:
+            from .writer import (
+                _file_append_lock,
+                _locked_event_identity_exists,
+            )
 
-                # A deleted/replaced live file is integrity state loss. Do not
-                # recreate it at genesis; require an existing private regular
-                # file on every append.
-                ensure_private_directory(self._path.parent)
-                # Whole-file rewriters (GDPR erase, reanchor_file) replace this
-                # path via os.replace, which swaps the inode out from under any
-                # handle already opened on it. The append lock below is held on
-                # that handle, so it cannot serialize against them: a signer
-                # that opened the old inode appends into an orphaned file and
-                # the row is lost while write() still reports True. This
-                # sidecar-keyed lock is the one both sides can share -- take it
-                # BEFORE opening, so the handle we get is the surviving inode.
-                # Ordering is always sidecar -> append lock; rewriters take only
-                # the sidecar, so the two cannot deadlock.
-                with cross_process_lock(self._path):
-                    if refuse_anchored_day and self._day_is_anchored():
-                        return False
-                    ensure_private_file(self._path, 0o600)
-                    with open(self._path, "a+b") as f, _file_append_lock(f):
-                        # The append lock still covers tail read, hash/sign, and
-                        # append as one transaction for independent signers that
-                        # may have cached the same old tip and would otherwise
-                        # append a cryptographically valid but structurally
-                        # forked pair of rows.
-                        actual_tail = self._locked_tail_hash(f)
-                        payload = _chain_safe_payload(event)
-                        if (
-                            idempotency_identity is not None
-                            and _locked_event_identity_exists(
-                                f,
-                                payload,
-                                idempotency_identity,
-                            )
-                        ):
-                            self._last_hash = actual_tail
-                            return True
-                        payload["prev_hash"] = actual_tail
-                        payload["key_id"] = self._key_id
-                        row_bytes = json.dumps(
-                            payload, sort_keys=True, default=str
-                        ).encode("utf-8")
-                        row_hash = hashlib.sha256(row_bytes).hexdigest()
-                        payload["hash"] = row_hash
-                        payload["sig"] = self._signer.sign(
-                            bytes.fromhex(row_hash)
-                        ).hex()
-                        line = (json.dumps(payload, default=str) + "\n").encode(
-                            "utf-8"
+            # Require an existing private file on each append, never restart
+            # a missing live file at genesis. Rewriters may replace the inode,
+            # so take the stable day sidecar before opening the append handle.
+            # Strict callers already hold that sidecar. Taking it before the
+            # signer mutex in every path keeps the same lock order.
+            ensure_private_directory(self._path.parent)
+            with cross_process_lock(self._path), self._lock:
+                if refuse_anchored_day and self._day_is_anchored():
+                    return False
+                ensure_private_file(self._path, 0o600)
+                with open(self._path, "a+b") as f, _file_append_lock(f):
+                    # Independent signers can cache the same old tip. Read
+                    # the current tail, sign and append under the handle lock.
+                    actual_tail = self._locked_tail_hash(f)
+                    payload = _chain_safe_payload(event)
+                    if (
+                        idempotency_identity is not None
+                        and _locked_event_identity_exists(
+                            f,
+                            payload,
+                            idempotency_identity,
                         )
-                        # Switching an update-mode stream from reading to writing
-                        # requires an intervening seek. O_APPEND still guarantees
-                        # that the bytes land at the physical end of the file.
-                        f.seek(0, os.SEEK_END)
-                        f.write(line)
-                        # fsync so a power loss can't lose committed audit rows
-                        # (or leave a torn line that breaks chain resume). The
-                        # audit log is the trust anchor; durability matters more
-                        # than the small write cost here.
-                        f.flush()
-                        os.fsync(f.fileno())
+                    ):
+                        self._last_hash = actual_tail
+                        return True
+                    payload["prev_hash"] = actual_tail
+                    payload["key_id"] = self._key_id
+                    row_bytes = json.dumps(
+                        payload, sort_keys=True, default=str
+                    ).encode("utf-8")
+                    row_hash = hashlib.sha256(row_bytes).hexdigest()
+                    payload["hash"] = row_hash
+                    payload["sig"] = self._signer.sign(
+                        bytes.fromhex(row_hash)
+                    ).hex()
+                    line = (json.dumps(payload, default=str) + "\n").encode(
+                        "utf-8"
+                    )
+                    # Switching an update-mode stream from reading to writing
+                    # requires an intervening seek. O_APPEND still guarantees
+                    # that the bytes land at the physical end of the file.
+                    f.seek(0, os.SEEK_END)
+                    f.write(line)
+                    # fsync so a power loss can't lose committed audit rows
+                    # (or leave a torn line that breaks chain resume). The
+                    # audit log is the trust anchor; durability matters more
+                    # than the small write cost here.
+                    f.flush()
+                    os.fsync(f.fileno())
                 ensure_private_file(self._path, 0o600)
                 # Only advance the in-memory chain head AFTER the row is
                 # durably on disk; otherwise a crash between write and this
                 # line would chain the next row on a hash that isn't there.
                 self._last_hash = row_hash
                 return True
-            except OSError as e:
-                log.warning("audit signer: write failed: %s", e)
-                return False
+        except OSError as e:
+            log.warning("audit signer: write failed: %s", e)
+            return False
 
     @property
     def public_key_hex(self) -> str:
