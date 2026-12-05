@@ -1835,3 +1835,46 @@ changing admission or attributing page tails to live audit work. This
 workspace has a four-CPU aggregate quota, so it cannot independently give
 the app four CPUs and reserve separate database and driver capacity. Label
 a scaled local comparison as such and leave release qualification open.
+
+### Isolate live traffic from the signed page queue
+
+On frozen `ae5dfad`, run page-only, mixed, mixed, then page-only using the
+same 500 warmed and pinned signed documents, four workers and four page
+slots per worker. The mixed arms also ran 25 live workflows and one signed
+Teams decision. All 2,000 documents, 50 workflows, and two decisions
+succeeded. Each worker received the same 125 document requests per arm.
+
+The app and supervisor threads used logical cores 0 and 1. Observed
+PostgreSQL tasks used core 2 and driver threads core 3, checked around every
+timed burst. This is scaled CPU affinity, not independently allocated CPU
+quotas or memory caps. All tasks shared the Cloud four-CPU and 16 GiB
+limits. Aggregate throttling varied across the arms.
+
+| Worst-route HTTP p95 | Page-only | Mixed | Added wait |
+| --- | ---: | ---: | ---: |
+| A | 7.343 s | 8.164 s | 0.822 s |
+| B | 6.205 s | 7.770 s | 1.565 s |
+
+Live traffic made both samples slower, but did not add the predeclared
+one second in both orders. Even without live traffic, page admission
+accounted for at least 96% of the same slowest requests. Across the arms,
+page-slot wait p95 was about 6.01–7.92 seconds, admitted-to-headers p95
+0.24–0.59 seconds, and pre-ASGI p95 0.04–0.12 seconds. Measure time holding
+the page slot and how that changes with a bounded number of slots before
+choosing a change. These local HTTP results do not pass the hosted gates.
+
+In the page-only arms, app workers consumed 14.11 and 12.21 CPU seconds.
+Even with both logical cores fully occupied, that work would take 7.06 and
+6.11 seconds, close to the observed slowest route. It supports measuring work
+per admitted request before increasing the slot limit again. Separately
+compare the new live-start prepare, exact audit and activation stages with
+the original path. Do not omit the audit or treat a faster incomplete
+start as a performance pass.
+
+The next isolated candidate on `codex/approval-vote-only-marker-exp`
+removes one repeated encryption-marker lookup from the already-authorized
+PostgreSQL vote progress read. Card retrieval still checks encryption and
+filters the permitted IDs before votes are fetched. Focused tests preserve
+the tally, empty results, workspace isolation under forced row-level
+security and retry after a failed vote query. This change is experimental
+and has not been included in the default runtime or timed under load.
