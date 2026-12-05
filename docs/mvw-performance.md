@@ -1913,3 +1913,77 @@ were recorded. This leaves the query optimization on its experimental
 branch. Profile the work common to the admitted pages before changing
 slot limits or applying more small database adjustments. It is not a hosted
 speed-gate or browser-paint measurement.
+
+### Attribute work inside a signed page slot
+
+Frozen `a8173c5` served a page-only burst of 500 pinned, warmed signed
+requests. Four workers with four page slots each received 125 requests
+apiece. The app used logical cores 0–1, disposable PostgreSQL used core 2,
+and the driver used core 3 under the same shared four-CPU limit. No live-run
+or Teams calls overlapped the pages. The trace accepted 39 detailed samples,
+13 per route, each with all required phases and three offloaded worker calls.
+
+| Signed route | HTTP p95 | Page slot hold, median / p95 | Offloaded CPU, median |
+| --- | ---: | ---: | ---: |
+| Home | 6.893 s | 237.7 / 463.9 ms | 20.209 ms |
+| Outside agents | 6.849 s | 144.8 / 335.5 ms | 16.440 ms |
+| Approvals | 6.868 s | 227.2 / 390.0 ms | 29.113 ms |
+
+Jinja took 4.389 ms of exclusive worker CPU, signed identity resolution
+2.610 ms, and role resolution 2.229 ms, weighting the route medians by
+the request split. Global config snapshots took 0.428 ms, navigation
+0.349 ms, and checking config inputs 0.338 ms. The snapshots were called
+31–36 times per median sample, but each median sample read the global
+source and parsed the config file only once. Role calls also include
+existing memo hits. This does not support replacing global config reads
+or caching permission decisions across requests.
+
+The notable route-specific medians were Home section assembly at 4.951 ms
+and pending approvals at 3.639 ms, the Outside agents roster at 2.280 ms,
+and Approvals card preparation and queue reads at 7.031 and 3.997 ms.
+The maximum unattributed worker CPU was below 0.950 ms in the detailed
+samples. The app used 13.54 CPU-seconds, with no shared-limit throttling
+periods observed. The slowest five percent of Home requests spent at least
+96.7% of their own time waiting for a slot.
+
+This is a single local attribution baseline. Its timing does not establish
+a causal improvement, browser paint, or hosted qualification. The signed
+fixture uses real enrolled browser sessions backed by the login store.
+On that path the browser login availability check resolves the current OIDC
+configuration, and verification of the same cookie then resolves it again.
+Test one configuration per verification attempt, with no cross-request
+cache and no change to session revocation or SAML behavior. Require at least
+5% lower worst-route HTTP p95 in both paired orders and no route regression
+over 5% before promoting a local latency change.
+
+### Test one OIDC configuration per signed-cookie verification
+
+The four matched page-only arms ran `a8173c5`, `780305b`, `780305b`, then
+`a8173c5`. They used the same 500 pinned, warmed signed documents, four
+workers and scaled affinity. All 2,000 documents succeeded. The experimental
+change reused the current OIDC configuration only within one cookie
+verification attempt. No verification, current session check, or SAML
+fallback was removed. The next request still read the new signing key.
+
+| Local HTTP p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| Home | 5.074 s | 5.875 s | 5.772 s | 5.590 s |
+| Outside agents | 5.021 s | 5.857 s | 5.745 s | 5.573 s |
+| Approvals | 5.047 s | 5.896 s | 5.767 s | 5.541 s |
+| Slowest route | 5.074 s | 5.896 s | 5.772 s | 5.590 s |
+
+All 176 separately sampled warm-up requests confirmed the intended change.
+Configuration loads fell from two to one and secret-provider resolutions
+from four to two per verification. Cookie validation and the current
+stored-session check still ran once each. Median config-phase CPU fell
+0.060–0.120 ms across routes and orders. Both focused postures passed 181
+tests each, including signing-key rotation, missing-key refusal, and the
+unchanged SAML fallback. Five PostgreSQL-dependent cases were not run in
+each focused posture.
+
+Worst-route HTTP p95 was 16.2% slower in one order and 3.2% faster in the
+other. The same slow requests still spent at least 95.4% of their time waiting
+for a slot. This does not pass the paired gate. Leave the experiment off the
+default runtime. Next, profile substantial card and Home projection work and
+rendering before testing another candidate. No hosted qualification or
+browser-paint improvement was measured.

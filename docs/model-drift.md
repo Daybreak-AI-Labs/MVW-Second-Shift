@@ -6,7 +6,23 @@ approved it. This page says what is recorded, how the owner of a model sends
 samples, what each statistic means, and what none of it can tell you.
 
 Open **Models** (`/models`) to see the register. Anyone who can view Second
-Shift can read it.
+Shift can read it when the page is visible to their role.
+
+## Find a model with Copilot
+
+To open a saved model from another page, select **Model** in the Copilot panel.
+Enter the name as displayed in Models, select **Find model**, then **Open model**.
+Copilot uses your current workspace and the same Models permissions. It opens
+the native record without reading monitoring details or changing the model.
+
+To try this without changing the original sample, start a [separate local
+instance](../README.md#run) on an unused loopback port and set
+`SECOND_SHIFT_HOME` to a fresh private folder. Open **Models** as an
+administrator and use **Add a model** to add `Demo Scoring: East` and
+`Demo Scoring: West`.
+Use `Synthetic` as the provider. You do not need to connect a provider or
+assign any agents. Look up each full name in Copilot and check that it opens the
+matching detail page. A partial name does not select a record for you.
 
 ## The register
 

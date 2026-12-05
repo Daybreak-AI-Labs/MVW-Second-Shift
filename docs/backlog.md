@@ -189,6 +189,10 @@ An access-gated item stays open until an authorized environment is available.
     or platform card, choose **Find in Settings**, then **Open Settings**.
     The panel opens at that exact heading. Any edit still uses the native
     confirmation and save controls.
+13. Choose **Model** in Copilot, enter the exact name shown in Models and
+    select **Find model**, then **Open model**. The original sample has no
+    models, so use the [two-model walkthrough](model-drift.md#find-a-model-with-copilot)
+    in a disposable local copy or an existing record in your workspace.
 
 The loopback preview uses synthetic data. The separate browser role check
 uses signed administrator, approver, viewer and responder test sessions.
@@ -201,7 +205,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact signed Audit navigation. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed entry lookup and native navigation verified after restart. Bulk control and emergency-stop Copilot coverage are still open. | [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Per-platform setup and test actions use the existing checks. | Exact section and platform navigation verified. Copilot returns no values and makes no changes. In-panel settings edits remain open. | [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
-| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | My agents, Owner notes, spend, drift and Models are implemented. | Pending. Find the exact authorized record and verify applicable confirmed actions. | [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. [Agent owners](agent-owners.md) · [Model drift](model-drift.md). Current manual and Copilot browser evidence is pending. |
+| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer exact Models register and detail navigation verified. My agents, Owner notes, spend and drift are implemented. | Exact read-only Model lookup and native navigation verified. Ownership, spend and drift paths and applicable confirmed actions remain open. | [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
@@ -244,25 +248,21 @@ update.
 [Trust staging tests](../tests/new/test_discovery_trust_stage.py) ·
 [Enrollment recovery tests](../tests/new/test_discovery_enrollment_recovery.py).
 
-For SS-05 and SS-07, **P1 · Recover an interrupted live-run completion**
-remains open. An authorized outside agent should be able to tell whether its
-exact run completed after a lost response, a storage or audit error, or a
-restart. Verify that concurrent and repeated submissions do not create extra
-episodes, spend, or receipts. Keep another agent's run inaccessible and
-respect containment and required audit delivery. The native scorecard and
-any Copilot lookup should agree with the saved outcome. Copilot does not
-submit agent-protocol requests. The current completion path checks the
-goal, writes the episode and final status, and then updates spend and audit
-separately. The report-only idempotency tests do not verify recovery of a
-live completion. Both connection kits advise retrying live completion with
-the same goal ID and result. A confirmed finish returns its saved response.
-For newly started delivery, the same authorized enrollment can also resume
-a pending receipt without adding a second charge or audit row. The live
-goal, steps, episode and prepared receipt commit together. Spend is saved
-alongside its acknowledgment. The audit writer checks the saved event ID
-before acknowledging it, and only then is the reply confirmed. Old pending
-receipts without delivery evidence, and receipts whose goal was replaced
-or edited, still require review. No new approval or client key is needed.
+For SS-05 and SS-07, **P1 · Recover an interrupted live-run completion**.
+New finishes recover after a lost reply, spend or audit failure, or restart.
+The same authorized enrollment repeats the same goal ID and exact result
+without adding an episode, charge, or audit row. The live goal, steps,
+episode and prepared receipt commit together. Spend is saved alongside its
+acknowledgment, and the audit writer verifies the saved event before the reply
+is confirmed. Another agent cannot recover the finish. The native scorecard
+and Copilot navigation use the saved outcome. Copilot does not submit the
+agent-protocol retry. No new approval or client key is needed.
+
+Still open are old pending receipts without enough delivery evidence and
+receipts whose goal was edited, reopened, or reassigned. Keep those refused
+unless an authorized operator can reconcile the exact result without
+repeating a charge or audit event. Run the .NET kit's retry tests when the
+SDK is available. Do not infer an unconfirmed finish from report-only tests.
 [Pending delivery verification](#forty-fifth-local-verification-pass) ·
 [TypeScript retry guidance](../kits/typescript/README.md) ·
 [.NET retry guidance](../kits/dotnet/README.md) ·
@@ -2343,6 +2343,48 @@ restarted on the verified runtime, reached schema 61 and passed both health
 probes. The original SQLite rows, settings, eight audit history files, six
 agents and four waiting approvals were retained. The native Audit page
 returned successfully from the running preview.
+
+## Fifty-second local verification pass
+
+For SS-12, the signed page-slot trace accounted for the largest shared worker
+costs in Jinja rendering, signed identity resolution and role lookup. The
+largest route-specific costs were Home section assembly and Approvals card
+preparation. Thirty-one to 36 config snapshot calls still performed only one
+median global file read per sample. The slowest Home requests spent at least
+96.7% of their own time waiting for a page slot.
+[Admitted work trace](mvw-performance.md#attribute-work-inside-a-signed-page-slot).
+
+The OIDC experiment halved config and secret-provider reads for each signed
+cookie verification, keeping the live session check. The four matched runs
+had 2,000 successful signed pages, but the worst route was 16.2% slower and
+3.2% faster in the two orders. This misses the minimum improvement of 5%
+in both orders. The experiment remains off the default runtime. The hosted
+5.19-second result has not been requalified. Next, size the avoidable work
+in rendering and page projections while keeping complete approvals and
+current permissions.
+[Matched OIDC timing](mvw-performance.md#test-one-oidc-configuration-per-signed-cookie-verification).
+
+For SS-09, Copilot opens an exact saved Model by its displayed name. It
+uses the native view floor, current workspace and page visibility before
+reading one record. The response contains the display name, ID and local link
+only. Copilot does not sync the register, contact providers, return monitoring
+details, or change records. Owners, spend, drift and writes remain open for
+Copilot. [Exact Model tests](../tests/new/test_workspace_copilot_models.py) ·
+[Local Model walkthrough](model-drift.md#find-a-model-with-copilot).
+
+The offline installed `ec6a447` wheel ran the native register and exact
+Copilot link in signed Chromium on desktop and mobile. A wrong or late reply
+could not offer a record, a neighboring name opened only its own model, an
+outside workspace returned 404, and the viewer could not edit. A clean SQLite
+restart kept both saved models. The delivered Copilot controller matched the
+wheel bytes and made no write or sync requests.
+
+On frozen `ec6a447`, both complete PostgreSQL test postures passed 5,703
+tests with 63 skips each. Ruff, Copilot JavaScript syntax and whitespace
+checks passed. The loopback preview restarted, passed both probes and
+showed the new Model option. A missing name returned a private 404. It
+retained the original SQLite rows, settings, eight audit history files,
+six sample agents and four waiting approvals.
 
 ## Previous work carried forward
 
