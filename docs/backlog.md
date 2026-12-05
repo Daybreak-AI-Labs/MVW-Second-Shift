@@ -4960,6 +4960,50 @@ was verified separately. An internal signed append acknowledgment that
 retains the real audit day and row hash is still needed for bounded
 independent signature proof without guessing the file from timestamps.
 
+## One hundred and fifth local verification pass
+
+For SS-06 and SS-10, dormant `d91ffb5` adds an opt-in internal address
+for a signed approval audit entry. When a new row is durably appended,
+the writer returns the actual segment day and the hash it already
+computed. It does not read back the file just to discover the address.
+For a retry it checks the exact retained identity and body, verifies and
+syncs the matching segment, and returns the original address. It does
+not use the vote or retry timestamp to infer the file. After an uncertain
+result at rollover, it checks retained evidence before attempting any
+append on a different day.
+
+The opt-in path refuses missing signing, ambiguous duplicate or
+conflicting evidence, and unreadable or incomplete segments. It can
+verify a sealed historical segment without appending to it. Existing
+boolean writer paths, approval delivery, Factory publishing and the
+Audit UI were not changed. This address does not independently attest
+to approval scope or roles, and retention or re-anchoring can invalidate
+it. Retained evidence still needs its normal pre-append search and
+signature verification. There is no page or whole-log speed claim.
+
+The `codex/signed-approval-audit-locator` candidate, with tests-only
+child `92f6604`, passed 206 focused tests in each posture. Nineteen new
+cases covered exact signed bytes, plaintext and both sealed historical
+formats, uncertain sync, rollover, integrity and duplicate refusal,
+and unchanged public boolean behavior. Ruff and whitespace checks
+passed.
+
+Two clean processes using the offline-installed runtime appended a
+synthetic signed decision and replayed it the next day. The decision
+occurred on a third, earlier date. Both calls returned the original
+physical day and hash. The fresh append ran one retained search before
+writing and no address search after a successful fsync. Replay wrote no
+new decision, left the old bytes unchanged, and independently verified
+the signed row on both starts. The fixture did not run a browser,
+approval queue, release, or provider. It was removed. The shared sample
+preview is unchanged.
+
+The address is not yet persisted in a delivery receipt. A future
+integration must commit the address with the exact acknowledgment before
+settlement, then verify that entry with the exact audit reader under
+the appropriate authority. Do not infer historical addresses from timestamps or append
+a replacement simply because retention removed a known row.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
