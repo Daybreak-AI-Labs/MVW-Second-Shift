@@ -4846,6 +4846,65 @@ the native UI. Repeating delivery did not duplicate the event or
 enrollment. No agent keys or providers were used. The isolated service
 was removed, and the sample preview is unchanged.
 
+## One hundred and third local verification pass
+
+For SS-06 and SS-10, dormant runtime `df78ee5` validates a Factory
+release against an exact, backend-supplied approval delivery snapshot.
+It rechecks the stored definition and test gate, uses the same target
+and parameter commitments as submission, and verifies the workspace,
+provenance, attachment, binding and original saved quorum. One-voter
+approvals require their actual final outbox record. Multi-person
+approvals require a delivered decision matching each saved signoff.
+Repeated identities and the requesting or editing person cannot fill
+the quorum. A delayed delivery is not re-expired from an audit timestamp.
+
+The validator makes no storage writes and does not authorize publishing.
+It confirms recorded delivery acknowledgments, not independent signatures
+or the historical role of an approver. Production still needs one exact
+scoped snapshot reader and a way to prove signed audit bytes if required
+for release. Existing delivery markers do not retain the audit day and
+row hash needed to verify an exact entry without searching retained log
+segments. No settlement, enrollment, export or rollback path was wired
+to this checker.
+
+The `codex/factory-exact-approved-receipt` candidate, with tests-only
+child `2972f98`, passed 219 focused SQLite tests with eight skips in
+each posture. The 21 new cases used native one- and two-person votes,
+independently verified signed audit, and rejected withheld delivery,
+wrong workspace or record binding, definition or test changes, missing
+or mismatched signoffs, and duplicate or barred identities. Ruff and
+whitespace checks passed.
+
+The offline-installed SQLite build accepted a real signed native vote
+from an independent approver. The submitting operator could not
+self-approve, and a Viewer could not open the exact queue request. The
+fixture paused the existing automatic Factory release and independently
+verified the matching signed audit entry. A new process opened the saved
+SQLite store and committed WAL read-only. The validator returned the
+exact attached version, Factory revision, approval, binding, decision
+and approver. Withholding the marker or changing the attachment in a
+copy was refused. The database, WAL, Factory record, roster and audit
+bytes did not change. No agent was enrolled or issued a key, and the
+isolated fixture was removed. There is no browser or Copilot action for
+the private validator itself.
+
+Three cases passed in each posture under restricted PostgreSQL 16 with
+eight-connection pools, sealed records and forced RLS. A scratch-only
+snapshot supplied real stored one- and two-person approvals and signed
+delivery receipts. The split case with an earlier delivery still
+outstanding was refused, as was a wrong workspace. The test kept the
+raw card workspace, encoded World vote namespace and governed Factory
+scope distinct. Stored rows, revisions and audit files were unchanged
+by validation. This is not a production PostgreSQL reader or a latency
+test. The fixture was removed and the sample preview remains unchanged.
+
+The next reader can take one bounded exact-workspace snapshot of the
+parent approval, signoffs and outbox without locking them. If independent
+signed proof is required, record the actual audit day and row hash from
+the durable append or a verified replay. The vote and delivery timestamps
+are not reliable file addresses, especially when delivery was retried
+after rollover. Neither follow-up is enabled here.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
