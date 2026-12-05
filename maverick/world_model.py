@@ -1886,6 +1886,45 @@ class WorldModel:
             )
             return int(cur.lastrowid)
 
+    def _finish_live_external_goal(
+        self, goal_id: int, *, agent_id: str, summary: str, outcome: str,
+        steps: list[str], cost_dollars: float, input_tokens: int,
+        output_tokens: int, tool_calls: int,
+    ) -> bool:
+        """Commit screened steps, one ended episode and terminal goal together."""
+        if outcome not in {"success", "failure"}:
+            raise ValueError("invalid live run outcome")
+        owner = f"agent:{agent_id}"
+        with self._writing() as conn:
+            # Reserve the database writer before the ownership and live-state
+            # read. The per-instance lock alone cannot serialize other workers.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT title FROM goals WHERE id=? AND owner=? AND status IN ('active', 'pending')",
+                (goal_id, owner),
+            ).fetchone()
+            if row is None:
+                return False
+            result = summary
+            if not result:
+                title = _dec_field(row[0], context="goals.title")
+                if title is None or title == _UNSEALED_WITHHELD:
+                    from .crypto_at_rest import EncryptionUnavailable
+
+                    raise EncryptionUnavailable("The saved run title could not be read.")
+                result = title
+            for step in steps:
+                self.append_event(goal_id, owner, "status", step)
+            episode_id = self.start_episode(goal_id)
+            self.end_episode(
+                episode_id, result, outcome,
+                cost_dollars=cost_dollars, input_tokens=input_tokens,
+                output_tokens=output_tokens, tool_calls=tool_calls,
+            )
+            self.set_goal_status(goal_id, "done" if outcome == "success" else "blocked", result=result)
+            return True
+
     # ---- projects ("matters"): a workspace grouping related goals ----------
 
     # -- backend-portable raw reads ------------------------------------------

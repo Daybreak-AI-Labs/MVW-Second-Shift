@@ -1819,31 +1819,25 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     principal = f"agent:{agent_id}"
     from .world_model import open_world
     w = (world_factory or open_world)()
+    not_live = "run is not live under this agent (finished, reclaimed, or not yours)"
     goal = w.get_goal(int(goal_id))
     if goal is None or goal.owner != principal or goal.status not in (
             "active", "pending"):
-        raise ExternalAgentsError(
-            "run is not live under this agent (finished, reclaimed, or "
-            "not yours)")
+        raise ExternalAgentsError(not_live)
     if contained:
         summary, outcome, steps = _CONTAINED_CLOSE, "failure", []
     else:
         summary, outcome, steps = _finished_run_text(run, shield)
-    for step in steps:
-        w.append_event(goal_id, principal, "status", step)
     cost = max(0.0, float(run.get("cost_dollars") or 0.0))
-    eid = w.start_episode(goal_id)
-    w.end_episode(
-        eid, summary or goal.title,
-        "success" if outcome == "success" else "failure",
+    committed = w._finish_live_external_goal(
+        int(goal_id), agent_id=agent_id, summary=summary, outcome=outcome, steps=steps,
         cost_dollars=cost,
         input_tokens=max(0, int(run.get("input_tokens") or 0)),
         output_tokens=max(0, int(run.get("output_tokens") or 0)),
         tool_calls=max(0, int(run.get("tool_calls") or 0)),
     )
-    w.set_goal_status(
-        goal_id, "done" if outcome == "success" else "blocked",
-        result=summary or goal.title)
+    if not committed:
+        raise ExternalAgentsError(not_live)
     agent = lookup(agent_id)
     duration = max(0.0, float(run.get("duration_seconds") or 0.0))
     wall_cap = agent.max_wall_seconds if agent else None

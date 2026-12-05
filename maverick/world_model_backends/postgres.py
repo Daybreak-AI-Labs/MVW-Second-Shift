@@ -2029,6 +2029,62 @@ class PostgresWorldModel:
             )
             return int(cur.fetchone()[0])
 
+    def _finish_live_external_goal(
+        self, goal_id: int, *, agent_id: str, summary: str, outcome: str, steps: list[str],
+        cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
+    ) -> bool:
+        """Finish an owned live run and its operating records in one transaction."""
+        if outcome not in {"success", "failure"}:
+            raise ValueError("invalid live run outcome")
+        from ..crypto_at_rest import EncryptionUnavailable
+        from ..world_model import _UNSEALED_WITHHELD
+
+        owner = f"agent:{agent_id}"
+        status = "done" if outcome == "success" else "blocked"
+        scope, params = _mutation_tenant_scope()
+        owned_live = f"id=%s AND owner=%s AND status IN ('active', 'pending') AND {scope}"
+        bound = (goal_id, owner, *params)
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT CASE WHEN %s THEN title END, tenant_id IS NULL FROM goals "
+                f"WHERE {owned_live} FOR UPDATE",
+                (not summary, *bound),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return False
+            result = summary or _unseal(row[0], "goals.title", legacy_row=bool(row[1]))
+            if not summary and (result is None or result == _UNSEALED_WITHHELD):
+                raise EncryptionUnavailable("The saved run title could not be read.")
+
+            now = time.time()
+            # Every write depends on the same locked, exact parent. Child
+            # rows get their tenant stamp from it, not from the caller.
+            cur.execute(
+                "WITH finished AS ("
+                " UPDATE goals SET completed_at=CASE WHEN %s='done' "
+                " THEN GREATEST(updated_at + 0.000001, %s) END, status=%s, result=%s, "
+                " updated_at=GREATEST(updated_at + 0.000001, %s) "
+                f" WHERE {owned_live} RETURNING id"
+                "), step_events AS ("
+                " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
+                " SELECT finished.id, %s, 'status', step.content, %s FROM finished "
+                " CROSS JOIN unnest(%s::text[]) WITH ORDINALITY AS step(content, ordinal) "
+                " ORDER BY step.ordinal"
+                "), completed_episode AS ("
+                " INSERT INTO episodes(goal_id, started_at, ended_at, summary, outcome, "
+                " cost_dollars, input_tokens, output_tokens, tool_calls) "
+                " SELECT id, %s, %s, %s, %s, %s, %s, %s, %s FROM finished"
+                "), invalidated_signoffs AS ("
+                " DELETE FROM signoffs USING finished WHERE signoffs.goal_id=finished.id"
+                ") SELECT id FROM finished",
+                (status, now, status, _seal(result, "goals.result"), now, *bound,
+                 owner, now, [_seal(step, "goal_events.content") for step in steps],
+                 now, now, _seal(result, "episodes.summary"), _seal(outcome, "episodes.outcome"),
+                 cost_dollars, input_tokens, output_tokens, tool_calls),
+            )
+            return cur.fetchone() is not None
+
     def get_goal(self, goal_id: int) -> PGGoal | None:
         frag, params = _tenant_scope()
         sql = (
