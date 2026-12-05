@@ -304,12 +304,17 @@ def _decode_sidecar(text: str | None, *, strict: bool) -> dict[str, dict]:
 
 
 def _save_sidecar(entries: dict[str, dict]) -> None:
-    from .record_documents import at
-
-    # Callers read with the lenient loader, which turns an unreadable or
+    # Some callers read with the lenient loader, which turns an unreadable or
     # corrupt sidecar into ``{}``. Writing that back would replace every other
     # agent's enrollment, containment flag and meters, so refuse instead.
     _load_sidecar(strict=True)
+    _write_sidecar_payload(entries)
+
+
+def _write_sidecar_payload(entries: dict[str, dict]) -> None:
+    """Persist entries after validation of the stored record."""
+    from .record_documents import at
+
     at(registry_path()).write_text(json.dumps(entries, indent=2, sort_keys=True))
 
 
@@ -1653,14 +1658,21 @@ def _create_run_goal(w: Any, agent_id: str, idem: str, title: str,
 def _settle_spend(agent_id: str, gid: int, *, cost: float, idem: str,
                   over_wall: bool, cap: float | None) -> bool:
     """Meter one run against the sidecar: spend, period rollover, run count,
-    wall violations, idempotency ledger, and the over-budget flag. Shared by
-    after-the-fact ingest and the live finish path."""
+    wall violations, idempotency ledger, and the over-budget flag."""
+    from .record_documents import using_postgres
+
     with _sidecar_locked():
-        sidecar = _load_sidecar()
+        sidecar = _load_sidecar(strict=True)
         over_budget = _meter_spend(sidecar.setdefault(agent_id, {}), gid,
                                    cost=cost, idem=idem, over_wall=over_wall,
                                    cap=cap)
-        _save_sidecar(sidecar)
+        if using_postgres():
+            # The same row lock protects the strict read and write, so a
+            # second read cannot validate anything new before the commit.
+            _write_sidecar_payload(sidecar)
+        else:
+            # A file edited outside the app does not share the advisory lock.
+            _save_sidecar(sidecar)
     return over_budget
 
 
