@@ -88,7 +88,7 @@ for (const stop of [true, false]) {
     await ui.run(stop);
     const message = assertReport(ui, stop ? 'POST' : 'DELETE', stop ? 'armed' : 'clear', 'unknown');
     assert.match(message, stop ? /currently on/i : /currently off/i);
-    assert.match(message, /could not confirm.*audit record/i);
+    assert.match(message, /could not confirm.*installation-wide audit record/i);
     assert.match(message, /requested change was not confirmed/i);
   });
 }
@@ -101,12 +101,23 @@ test('a sign-in or permission refusal still directs the operator to check their 
   assert.doesNotMatch(message, /Synthetic private diagnostic/);
 });
 
+test('a second-factor refusal asks for a fresh sign-in without exposing the header value', async () => {
+  const rejected = new Response('{"detail":"Synthetic private diagnostic"}', {
+    status: 403, headers: {'X-Reauthenticate': '/auth/sign-in?synthetic-private-return'},
+  });
+  const ui = fixture('local', rejected, halt('local', true));
+  await ui.run(false);
+  const message = assertReport(ui, 'DELETE', 'armed', 'unknown');
+  assert.match(message, /sign in again with your second factor/i);
+  assert.doesNotMatch(JSON.stringify(ui.reports), /synthetic-private-return|Synthetic private diagnostic/);
+});
+
 test('a fail-soft audit result reports missing audit separately from a confirmed cluster stop', async () => {
   const ui = fixture('cluster', result(204, 'false'), halt('cluster', true));
   await ui.run(true);
   const message = assertReport(ui, 'POST', 'armed', 'not_written');
   assert.match(message, /currently on/i);
-  assert.match(message, /audit record was not written/i);
+  assert.match(message, /installation-wide audit record was not written/i);
 });
 
 test('an audited failed request is not proof that work was stopped everywhere', async () => {
@@ -114,7 +125,7 @@ test('an audited failed request is not proof that work was stopped everywhere', 
   await ui.run(true);
   const message = assertReport(ui, 'POST', 'partial', 'written');
   assert.match(message, /not confirmed everywhere/i);
-  assert.match(message, /audit recorded the result of this request/i);
+  assert.match(message, /audit recorded the result of this request in the installation-wide trail/i);
   assert.doesNotMatch(message, /Synthetic private diagnostic/);
 });
 

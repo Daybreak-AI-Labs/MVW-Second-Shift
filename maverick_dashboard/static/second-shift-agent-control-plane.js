@@ -1942,12 +1942,14 @@
     }
     var requestConfirmed = false;
     var requestStatus = null;
+    var needsFreshSignIn = false;
     var auditReceipt = "unknown";
     try {
       await requestAt("/api/v1/halt", expectedActive
         ? { method: "POST", body: JSON.stringify({ reason: reason }) }
         : { method: "DELETE" }, function (response) {
         requestStatus = response.status;
+        needsFreshSignIn = requestStatus === 403 && Boolean(response.headers.get("X-Reauthenticate"));
         // An error can still carry the audit of a failed or partial attempt.
         // Capture only this response's receipt, even if its body is unreadable.
         var written = response.headers.get("X-Second-Shift-Audit-Written");
@@ -1972,13 +1974,15 @@
       unknown: "Second Shift could not check the current emergency stop state."
     }[current];
     var receiptText = {
-      written: "Audit recorded the result of this request.",
-      not_written: "The audit record was not written for this request.",
-      unknown: "Second Shift could not confirm whether this request has an audit record."
+      written: "Audit recorded the result of this request in the installation-wide trail.",
+      not_written: "The installation-wide audit record was not written for this request.",
+      unknown: "Second Shift could not confirm whether this request has an installation-wide audit record."
     }[auditReceipt];
     var expectedState = expectedActive ? "armed" : "clear";
     var message = stateText + " " + receiptText;
-    if (requestStatus === 401 || requestStatus === 403) {
+    if (needsFreshSignIn) {
+      message += " Sign in again with your second factor before reviewing another change.";
+    } else if (requestStatus === 401 || requestStatus === 403) {
       message += " Sign in again or check your permission before reviewing another change.";
     } else if (!requestConfirmed) {
       message += " The requested change was not confirmed. Check the current state before reviewing another change.";
