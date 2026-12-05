@@ -3318,6 +3318,7 @@ denied review sent the copied URL only to same-origin subrequests and showed
 no approval content. Keep the denied exact review private and no-store, and
 suppress its referrer without changing full-queue or decision behavior. Verify
 signed allowed, denied and stale reviews in a browser before closing this item.
+[Closed in the seventy-second pass](#seventy-second-local-verification-pass).
 
 For SS-12, a separate local harness draft prepares all 200 page requests
 before the fresh timing anchors and the shared release barrier. It sends
@@ -3327,6 +3328,46 @@ Twelve fake tests passed, including request parity on the pinned HTTPX
 version. The draft has not run against the app. It neither measures a speed
 gain nor explains the missing writes in the preceding diagnostic. Keep the
 connection-age checks when qualifying a live run.
+
+## Seventy-second local verification pass
+
+For SS-06, exact native approval reviews use the same `private, no-store`
+and `no-referrer` policy whether the app displays a card, refuses access,
+redirects to sign in, or reports that the request is unavailable. The default
+for the full queue, other routes and write requests is unchanged. This does
+not change permissions, vote validation, or the existing sign-in destination.
+[Exact review response tests](../tests/new/test_native_exact_approval_review.py).
+
+On an installed `19f6bed` build with encrypted PostgreSQL and forced RLS,
+signed Chromium opened exact allowed, denied and unavailable reviews. Their
+live subrequests sent no exact review URL as a referrer. The full queue kept
+its usual policy, and the exact views made no bulk queue read. Both Cancel
+paths sent no writes. An authorized native approval submitted once with the
+normal same-origin check and produced one signed audit entry. A fresh app
+process read back that decision and the unchanged pending neighbor.
+
+Signed desktop and mobile Chromium on installed SQLite verified the same
+privacy headers for all three outcomes. None of the 231 observed loopback
+requests carried an exact review URL as a referrer. The viewer saw no card,
+and Cancel wrote nothing. A signed operator's native rejection used the
+usual same-origin POST. Restart preserved that one audited decision and the
+other same-title request remained pending. The full queue and Back navigation
+still worked.
+
+On `19f6bed`, the full default and secure PostgreSQL suites each passed 5,808
+tests with 63 skips. Ruff was clean. The local sample preview restarted with
+both health probes returning 200 and kept six agents, four approvals, the
+original SQLite records, settings and eight audit history files. The live
+read-only smoke verified the policy for all four exact cards, an unavailable
+card and the trailing-slash redirect. The full queue kept its regular policy.
+
+For SS-12, two frozen local diagnostic bundles are ready for an isolated
+run. One adds named first-write failures and timing stages without changing
+the send path. The other also prebuilds the 200 page requests. Both preserve
+the workload, first-write gate, receipt checks and original evidence. Only
+the socket-free staging and fake checks have run. Start with the unchanged
+send path to diagnose a missing or late first write before making a timing
+comparison.
 
 ## Previous work carried forward
 
