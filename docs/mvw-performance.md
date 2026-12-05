@@ -2373,6 +2373,41 @@ object decoder and still checks that the whole line is valid JSON. The
 same strict second parse still checks exact-link candidates for duplicate
 fields. The comparison did not run HTTP or replace a missed latency gate.
 
+#### Audit index decoder in native HTTP
+
+The separate list-only draft `2ca1d5f` uses the object decoder in the
+list reader. It does not include the display prefilter or the signed-link
+counter draft. A four-arm comparison ran `efee7b1`, `2ca1d5f`, `2ca1d5f`,
+then `efee7b1`. The two retained signed days had 1,000 and 10,000 rows,
+sealed in the original whole-blob format. Each arm read both the rare
+Agent and date-only views serially, 64 full gzip responses per view and
+16 per pinned native worker. The app, restricted PostgreSQL and driver
+used two, one and one local cores, respectively, under the shared cap.
+
+| Local full-response p95 | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 rows, rare Agent | 57.94 ms | 88.76 ms | 94.72 ms | 49.94 ms |
+| 1,000 rows, date only | 64.35 ms | 59.67 ms | 80.26 ms | 62.87 ms |
+| 10,000 rows, rare Agent | 450.05 ms | 233.46 ms | 276.28 ms | 340.01 ms |
+| 10,000 rows, date only | 139.49 ms | 145.99 ms | 221.63 ms | 233.46 ms |
+
+The 10,000-row date-only view missed the required p95 improvement in
+both orders. Mean whole-worker CPU per date-only response went from
+112.53 to 103.89 ms and from 134.27 to 131.94 ms. The rare view went from
+247.51 to 206.19 ms and from 227.27 to 249.48 ms. Thus neither the 5 ms
+CPU confirmation across both large views and both orders nor the p95
+nonregression across all views passed. The isolated parser CPU result
+did not translate into a dependable native page speedup.
+
+All 1,024 timed responses preserved the ordered records and expected
+signed links. The 24 untimed comparisons checked pagination, filters,
+exact links and refusal outcomes. Issued sessions and the encrypted
+day files stayed unchanged. Explicit Verify was checked separately
+in signed Chromium, not timed. No shared-limit throttling was observed.
+The fixture and ports were cleared, the complete comparison was not
+repeated, and the draft stayed off the preview. No mixed, browser-paint
+or hosted Round 4 latency is qualified by this comparison.
+
 ### Reuse the strict decoder for exact Audit entry reads
 
 An exact-entry read still parses every visited line in its bounded

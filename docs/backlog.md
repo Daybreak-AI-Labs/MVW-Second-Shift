@@ -3784,6 +3784,64 @@ and the 200 ms first-write gate. It is designed to refuse early or
 partial readiness and never replace an original attempt. All seven fake
 tests and the syntax checks passed. The real HTTP adapter is unchanged.
 
+## Eighty-first local verification pass
+
+For SS-12, Audit list parser draft `2ca1d5f` passed Ruff on the changed
+files and 193 focused tests in each SQLite posture, without skips or
+failures. Its 34 new cases per posture checked the original JSON
+whitespace and object rules, exact-candidate duplicate-field refusal,
+coverage reporting, UTF-8 and bounds. The tests checked plaintext and
+sealed data and left the original file bytes unchanged. The exact
+entry reader and signature verification are unchanged. The integrated draft
+(`14754d1`) matches the tested source outside the performance notes
+and backlog. It is not in the sample preview.
+
+The offline-installed SQLite wheel of `2ca1d5f` passed signed Chromium
+checks for date, rare Agent and Person filters, wrong-date empty results,
+and native exact isolation and expiry links. The Copilot expiry lookup
+opened the same native entry. Only explicit Verify checked the full day.
+A viewer could not open either path. Restart preserved two sealed days
+and all 135 signed rows byte-for-byte. The browser made no writes or
+outbound requests. The disposable app and data were removed.
+
+The matched native comparison completed 1,024 full responses and
+24 untimed parity controls. It kept the expected ordered rows and
+signed links, unchanged sessions and unchanged sealed days. The
+10,000-row date-only p95 went from 139.49 to 145.99 ms and from
+221.63 to 233.46 ms. CPU went down in the first large rare-filter
+pair but up in reverse. The predeclared CPU, p95 nonregression and
+primary date-only improvement requirements did not pass. The run was
+not repeated. The local preview is unchanged. SS-12 remains open.
+[Audit index comparison](mvw-performance.md#audit-index-decoder-in-native-http).
+
+For SS-12, the next common-page candidate is the full PostgreSQL
+Approvals queue. It opens one database lease for pending cards and
+another for approved votes. Test whether a single snapshot can collect
+votes for governance cards after the same queue authorization, with
+the existing filtered follow-up read for visible private cards.
+Retain the workspace and owner checks, exact review, write-time
+validation and SQLite behavior. Compare sparse and 26-card queues
+and a bounded signed burst before claiming faster responses. This
+is a proposed experiment, not a product change.
+
+For SS-12, the mixed driver now has a dry proof using the archived
+Workload and HTTPX mock transport. Four new and seven existing
+socket-free tests passed. The prepared Start and Teams requests kept
+the original method, headers, body and timeout, while retries and
+following actions still used the real Workload reply data. No new
+connection or transport send happened before the dry release. The
+real adapter, native socket custody and 211-request comparison are
+still open. This did not measure any page or workflow latency.
+
+For SS-05 and SS-10, the Factory compatibility design now lists the
+read paths that must hide a staged enrollment, including the batched
+Home summary, Drift and switching membership. Filtering the raw store
+loader would also affect existing writes and could discard a staged
+record when saving. The proposed guard keeps raw writes and seat
+reservations unchanged and excludes pending Factory records only from
+the relevant projections and generic recovery. The guard and its rollback
+bridge have not been implemented or verified.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
