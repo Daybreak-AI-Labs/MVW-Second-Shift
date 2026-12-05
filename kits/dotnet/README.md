@@ -7,13 +7,13 @@ mock gateway. The library uses the .NET runtime libraries.
 Enroll the agent on the Second Shift **Outside agents** page, mint its REST
 access key, and put the origin and key in your agent's secret-backed
 configuration. Use HTTPS in production. This ten-line example assumes
-`LookupAsync` and the declared build metadata come from your agent.
+`LookupAsync`, the saved `startKey`, and the declared build metadata come from your agent.
 
 ```csharp
 using SecondShift;
 using var client = new SecondShiftClient(Environment.GetEnvironmentVariable("SECOND_SHIFT_URL")!,
     Environment.GetEnvironmentVariable("SECOND_SHIFT_ACCESS_KEY")!);
-var run = await client.StartRunAsync(new RunStart("Lookup"));
+var run = await client.StartRunAsync(new RunStart("Lookup") { IdempotencyKey = startKey });
 if (!await client.HeartbeatAsync(run.GoalId)) throw new InvalidOperationException("Stop the run");
 var approved = await client.ScreenAsync("lookup", "Look up the current record", Risk.Low);
 var allowed = approved && await client.HeartbeatAsync(run.GoalId);
@@ -25,6 +25,12 @@ await client.FinishRunAsync(run.GoalId, new RunResult(allowed ? "success" : "fai
 - Screen the exact action each time and act only on `true`. The client polls
   with the binding from the screen response. Approval wait defaults to 60
   seconds. Pass `approvalWait` to shorten it or extend it up to 15 minutes.
+- Choose and save one `RunStart.IdempotencyKey` and the exact request before
+  each new live start. If the reply is lost or the gateway returns an uncertain
+  503, call `StartRunAsync` again explicitly with the same key and unchanged
+  request. Do not act until it confirms a run. A gateway 409 means the keyed
+  start changed or expired. Check the Operating Record before starting separate
+  work, and do not blindly retry an unkeyed start with an uncertain result.
 - Send heartbeats at the returned `HeartbeatSeconds` interval, including
   while waiting for a decision or doing a long step. A `false` heartbeat
   means stop and cancel running work where possible. Check again after

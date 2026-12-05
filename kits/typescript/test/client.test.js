@@ -101,8 +101,50 @@ test("starts, checks stop, finishes, and reports the complete run", async t => {
   assert.deepEqual(requests.map(row => row[1]), [
     "/runs/start", "/runs/42/heartbeat", "/runs/42/heartbeat", "/runs/42/finish", "/runs",
   ].map(path => root + path));
+  assert.deepEqual(requests[0][3], { title: "Check item" });
   assert.deepEqual(requests[3][3], { ...result, tool_calls: 2 });
   assert.deepEqual(requests[4][3], { title: "Check item", ...result, tool_calls: 2 });
+});
+
+test("a keyed start retries only when asked and sends the same request", async t => {
+  const receipt = { ok: true, goal_id: 42, heartbeat_seconds: 5 };
+  const [client, requests] = await mock(t,
+    [503, receipt, { "Retry-After": "0" }], [201, receipt], [409, receipt]);
+  const start = {
+    title: "Check item", summary: "Waiting for admission", department: "Support",
+    declared: result.declared, idempotencyKey: "start.Key-42_~",
+  };
+  const expected = {
+    title: start.title, summary: start.summary, department: start.department,
+    declared: start.declared, idempotency_key: start.idempotencyKey,
+  };
+  const problem = { message: "Second Shift did not return a usable response." };
+
+  await assert.rejects(client.startRun(start), problem);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(await client.startRun(start), { goalId: 42, heartbeatSeconds: 5 });
+  assert.deepEqual(requests.slice(0, 2), Array(2).fill([
+    "POST", root + "/runs/start", "Bearer " + key, expected,
+  ]));
+  await assert.rejects(client.startRun({ ...start, title: "Changed work" }), problem);
+  assert.equal(requests.length, 3);
+});
+
+test("finish and report keep their own keys and never forward the start key", async t => {
+  const receipt = { ok: true, goal_id: 42 };
+  const [client, requests] = await mock(t, [200, receipt], [201, receipt], [201, receipt]);
+  assert.equal(await client.finishRun(42, {
+    ...result, idempotencyKey: "start-key", idempotency_key: "finish-key",
+  }), 42);
+  assert.equal(await client.reportRun({
+    title: "Check item", ...result, idempotencyKey: "start-key", idempotency_key: "report-key",
+  }), 42);
+  assert.equal(await client.reportRun({ title: "Check item", ...result, idempotencyKey: "start-key" }), 42);
+  assert.deepEqual(requests.map(row => row[3]), [
+    { ...result, idempotency_key: "finish-key", tool_calls: 2 },
+    { title: "Check item", ...result, idempotency_key: "report-key", tool_calls: 2 },
+    { title: "Check item", ...result, tool_calls: 2 },
+  ]);
 });
 
 test("retries only a marked gateway capacity refusal", async t => {

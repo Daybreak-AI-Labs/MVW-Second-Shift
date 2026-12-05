@@ -5,6 +5,8 @@ export interface RunStart {
   department?: string;
   /** Your build, told to Second Shift before the first action so drift knows it. */
   declared?: { version: string; config_digest: string; model: string };
+  /** Stable, caller-chosen identifier for retries of this exact live start. */
+  idempotencyKey?: string;
 }
 export interface RunResult {
   outcome: "success" | "failure";
@@ -124,7 +126,12 @@ export class SecondShiftClient {
   }
 
   async startRun(run: RunStart): Promise<{ goalId: number; heartbeatSeconds: number }> {
-    const reply = await this.#request("/runs/start", run);
+    const { title, summary, department, declared, idempotencyKey } = run;
+    const reply = await this.#request("/runs/start", {
+      title, summary, department,
+      declared: declared === undefined ? undefined : { ...declared },
+      idempotency_key: idempotencyKey,
+    });
     const interval = reply.heartbeat_seconds;
     if (reply.ok !== true || !positiveId(reply.goal_id) ||
         typeof interval !== "number" || !Number.isFinite(interval) || interval <= 0) {
@@ -152,8 +159,9 @@ export class SecondShiftClient {
     return this.#receipt(await this.#request("/runs", this.#result(run)));
   }
 
-  #result(result: RunResult) {
-    return { ...result, tool_calls: result.tools.length };
+  #result(result: RunResult & Pick<RunStart, "idempotencyKey">) {
+    const { idempotencyKey: _startKey, ...body } = result;
+    return { ...body, tool_calls: result.tools.length };
   }
 
   #receipt(reply: Json, expected?: number): number {
