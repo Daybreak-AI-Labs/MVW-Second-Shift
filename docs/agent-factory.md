@@ -36,6 +36,13 @@ A key is never stored in a setting, a record, a page or a log.
 3. **Test.** A test case is an input plus checks: must use a skill, must not use a skill, the answer must or must not contain a phrase, must produce a docx, pptx or xlsx file, must cost less than an amount. Run tests runs every case through the runtime with the configured model and a stand-in for Second Shift inside the server. The stand-in records every screen call and allows what the definition's own ratings allow. No outside agent is created and a test never counts as the agent's activity. Results show the checks, steps, tools used, cost and time.
 4. **Release.** Submit for release is possible only when every case passed on that exact version. It creates an approval (provenance `factory_release`) on the Approvals page. The person who last changed the version, and the person who submitted it, cannot approve it. On approval the agent is enrolled with platform `custom`, its skills as allowed tools at their ratings, the longest run time from its limits as the wall-time limit, and the highest skill rating as the riskiest action allowed. The version becomes released and its `config_digest` becomes the approved configuration for drift checks. Releasing a new version updates the enrollment, retires the previous version, and refuses skills that were taken out. The per-run cost limit stays in the definition (the runtime enforces it); the monthly budget is still set on the Outside agents page.
 
+On **Approvals**, the exact release card tells the last editor and the
+submitter why they cannot approve. This rule still applies when the
+installation permits self-approval for other kinds of request. Eligible
+reviewers who did not edit or submit can review the version as usual.
+**Reject** remains available to eligible reviewers. Copilot can find the
+exact request and open the native card, but does not decide a Factory release.
+
 Retiring a released agent needs the admin permission and removes its enrollment.
 
 ## Exporting a released agent

@@ -223,7 +223,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit and run-expiry records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit and run-expiry lookup opens the same native record. Bulk control and emergency-stop Copilot coverage are still open. | [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. Per-platform setup and test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer exact Models register and detail navigation verified. My agents, Owner notes, spend and drift are implemented. | Exact read-only Model lookup and native navigation verified. Ownership, spend and drift paths and applicable confirmed actions remain open. | [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
-| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Factory and export are implemented. Browser export and local build evidence are open. | Pending. Track lookup, navigation and confirmed version-specific actions. | [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
+| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, exact review and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
 The review binds the pending card, actor, decision round, confirmation
@@ -353,18 +353,22 @@ changing its settings, trust or key state. Verify this under the existing
 enrollment lock, including when an independent enrollment is already present
 at the point of settlement. Preserve retry after a partial save using exact
 Factory ownership evidence, and allow later versions to update only their
-original enrollment. Native Factory release is the path to verify first.
-In-panel release remains open.
+original enrollment. A legacy pending enrollment without that evidence needs
+reconciliation, not automatic adoption. Native Factory release is the path
+to verify first.
+Retirement and export-time key creation also need that ownership check
+before changing an enrollment. Verify those separately. In-panel release
+remains open.
 [Factory settlement](../maverick/factory/release.py) ·
 [Existing enrollment writer](../maverick/external_agents.py).
 
 For SS-06 and SS-10, **P1 · Show the existing Factory reviewer limits**.
-The native release card should explain when the last editor or submitter
-cannot approve. Source review found that the ordinary requester and quorum
-hints can skip that warning, even though the vote path refuses the approval.
-Verify the exact card and status for both ineligible roles and an unrelated
-approver, including a policy that allows self-approval for other requests.
-Keep legitimate rejection and the existing server restrictions unchanged.
+The native release card and its status explain when the last editor or
+submitter cannot approve, even if the installation permits self-approval
+for other request types. Verify both ineligible roles and an unrelated
+approver, with legitimate rejection and the existing server restrictions
+unchanged. The browser and automated evidence is in the
+[fifty-sixth verification pass](#fifty-sixth-local-verification-pass).
 [Approval display policy](../maverick_dashboard/approval_decisions.py) ·
 [Factory role tests](../tests/new/test_agent_factory.py).
 
@@ -2567,6 +2571,51 @@ The preview restarted and passed both probes and a read-only Approvals
 check. It serves the verified receipt controller and retained the original
 SQLite rows, settings, eight audit history files, six sample agents, and
 four pending approvals.
+
+## Fifty-sixth local verification pass
+
+For SS-06 and SS-10, the exact native Factory release card and its status
+response now use the existing Factory reviewer rule. The last editor and
+the submitter each see why they cannot approve. This does not depend on
+which one requested the release or whether other approvals allow a person
+to vote on their own request. Reject remains available and an unrelated
+eligible approver can review the same version. The vote and settlement rules
+did not change. Copilot can still find the request and open its native
+card, without an in-panel release decision.
+[Exact role tests](../tests/new/test_agent_factory.py) ·
+[Factory review walkthrough](agent-factory.md#building-an-agent).
+
+The installed `4e410c7` wheel passed signed Chromium checks on SQLite. One
+reviewer edited the Factory definition, a distinct reviewer submitted the
+locally tested version, and neither could approve. Their exact-card notes
+matched the scoped status response. A third, eligible reviewer could
+approve, and a viewer received 403. Approve and Reject cancellations sent
+no vote. Copilot opened the same native card, with no in-panel decision.
+After a clean restart the exact version and binding were still pending
+with zero votes. No agent was released, and no provider call was made.
+Both focused test postures passed 278 tests with 7 skips each.
+
+Both full PostgreSQL postures passed 5,746 tests with 63 skips each on
+frozen `4e410c7`. Ruff and whitespace checks passed. The sample preview
+restarted and passed `/livez`, `/readyz`, and the native Approvals read.
+It retained the original SQLite rows, settings, eight audit history files,
+six sample agents and four pending approvals.
+
+For SS-12, sizing from 13 previous signed Approvals requests found a mean
+9.5 ms of worker CPU in card preparation and row rendering, excluding
+vote reads. Even optimistic equal-cost scaling left less than 0.4 ms for
+23 compact summaries before missing the proposed 8 ms savings, before any
+extra review request. This is an estimate, not a measured improvement.
+Do not change the default queue on that evidence. Test a single fresh native
+review next when the user already has an exact request ID, without replacing
+existing links or changing who can read or decide the request. The isolated,
+untimed prototype `8f543d1` has not been installed or tested. Require one
+exact row lookup with no queue read, at least 8 ms lower mean worker CPU,
+and at least 25% and 20 ms lower decision-ready p95 in both desktop and
+mobile comparisons. Verify role, freshness, write, and restart parity
+before changing an existing workflow. Check where an exact URL appears
+in browser history, referrers and deployment access logs. Hosted latency
+qualification remains open.
 
 ## Previous work carried forward
 
