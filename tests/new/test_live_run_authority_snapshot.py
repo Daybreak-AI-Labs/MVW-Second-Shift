@@ -136,6 +136,7 @@ def authority(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "audit_event", lambda kind, **_kwargs: current.audits.append(kind) or True)
     monkeypatch.setattr(xa, "_emergency_stop_on", stopped)
     monkeypatch.setattr(live_run_expiry, "live_run_window_seconds", lambda: 60.0)
+    monkeypatch.setattr(live_run_expiry, "live_expiry_signing_required", lambda: False)
     current.invoke = invoke
     try:
         yield current
@@ -175,7 +176,9 @@ def test_pg_live_operation_uses_a_joint_snapshot_at_each_admission_boundary(auth
         assert authority.audits == [audit.EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED]
     else:
         assert reply == {"continue": True, "reason": "ok"}
-        assert authority.world_calls == [("heartbeat", _GOAL, {"agent_id": _AGENT, "window": 60.0})]
+        assert authority.world_calls == [
+            ("heartbeat", _GOAL, {"agent_id": _AGENT, "window": 60.0, "expiry_signing_required": False}),
+        ]
         assert authority.audits == []
 
 

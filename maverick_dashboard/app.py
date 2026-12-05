@@ -455,6 +455,7 @@ async def _expiry_reminder_loop() -> None:
 
 
 _LIVE_RUN_EXPIRY_MAX_DELAY = 15.0
+_LIVE_RUN_EXPIRY_AUDIT_BATCH_DELAY = 3.0
 
 
 def _sweep_live_runs_once() -> float:
@@ -467,7 +468,7 @@ def _sweep_live_runs_once() -> float:
     try:
         if not external_agents.enabled():
             return _LIVE_RUN_EXPIRY_MAX_DELAY
-        from maverick.live_run_expiry import live_run_window_seconds
+        from maverick.live_run_expiry import live_expiry_signing_required, live_run_window_seconds
 
         deployment = set_tenant(current_tenant_id_strict())
         try:
@@ -476,7 +477,9 @@ def _sweep_live_runs_once() -> float:
                 return _LIVE_RUN_EXPIRY_MAX_DELAY
             # Use the initialized dashboard store, so a routine tick does not
             # reconnect and repeat its backend schema/readiness checks.
-            _world()._expire_live_external_goals(window=window, limit=50)
+            _world()._expire_live_external_goals(
+                window=window, limit=50, expiry_signing_required=live_expiry_signing_required(),
+            )
         finally:
             reset_tenant(deployment)
         return min(_LIVE_RUN_EXPIRY_MAX_DELAY, max(1.0, window / 4.0))
@@ -496,6 +499,43 @@ async def _live_run_expiry_loop() -> None:
             raise
         except Exception:
             log.warning("scheduled live-run expiry check failed")
+        await asyncio.sleep(delay)
+
+
+def _drain_live_expiry_audits_once(after: tuple[int, str] | None) -> tuple[int, str] | None:
+    """Deliver saved evidence in the deployment workspace, even when expiry is off."""
+    from maverick.live_run_expiry import drain_live_expiry_audits
+    from maverick.paths import current_tenant_id_strict, reset_tenant, set_tenant
+
+    inherited = set_tenant(None)
+    try:
+        deployment = set_tenant(current_tenant_id_strict())
+        try:
+            return drain_live_expiry_audits(_world(), after=after)
+        finally:
+            reset_tenant(deployment)
+    finally:
+        reset_tenant(inherited)
+
+
+async def _live_run_expiry_audit_loop() -> None:
+    """Audit delivery may wait for the sink, but must not delay saving new stops."""
+    from functools import partial
+
+    from maverick.control_plane_lease import finish_background_call
+
+    await asyncio.sleep(1.0)
+    after = None
+    while True:
+        delay = _LIVE_RUN_EXPIRY_MAX_DELAY
+        try:
+            after = await finish_background_call(partial(_drain_live_expiry_audits_once, after))
+            if after is not None:
+                delay = _LIVE_RUN_EXPIRY_AUDIT_BATCH_DELAY
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("scheduled live-run expiry audit delivery could not read pending work")
         await asyncio.sleep(delay)
 
 
@@ -584,7 +624,7 @@ async def _lifespan(app: FastAPI):
             pass
         factories = (
             _drift_check_loop, _platform_check_loop, _expiry_reminder_loop,
-            _live_run_expiry_loop, _owner_note_loop, delivery_loop,
+            _live_run_expiry_loop, _live_run_expiry_audit_loop, _owner_note_loop, delivery_loop,
         )
         if root is None:
             async with timers(factories):

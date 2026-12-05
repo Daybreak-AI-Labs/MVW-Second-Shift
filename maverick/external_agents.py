@@ -1842,7 +1842,7 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
     if meta is None or meta.get("contained"):
         return {"continue": False,
                 "reason": "agent is contained or unenrolled"}
-    from .live_run_expiry import LIVE_RUN_EXPIRY_MESSAGE, live_run_window_seconds
+    from .live_run_expiry import LIVE_RUN_EXPIRY_MESSAGE, live_expiry_signing_required, live_run_window_seconds
     from .world_model import open_world
 
     window = live_run_window_seconds()
@@ -1850,6 +1850,7 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
         return {"continue": False, "reason": "The live run check-in setting could not be read."}
     state = (world_factory or open_world)()._heartbeat_live_external_goal(
         int(goal_id), agent_id=agent_id, window=window,
+        expiry_signing_required=window == 0 or live_expiry_signing_required(),
     )
     if state == "expired":
         return {"continue": False, "reason": LIVE_RUN_EXPIRY_MESSAGE}
@@ -1919,7 +1920,7 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     from .agent_trust import decide_inbound, lookup, record_denied
     from .goal_mutations import LIVE_FINISH_RECOVERY_OPERATION
     from .live_finish_delivery import deliver_live_finish, prepare_live_finish_receipt
-    from .live_run_expiry import live_run_window_seconds
+    from .live_run_expiry import live_expiry_signing_required, live_run_window_seconds
 
     decision = decide_inbound(agent_id, enforced=True)
     if not decision.allowed:
@@ -1976,6 +1977,7 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     committed = w._finish_live_external_goal(
         goal_id, agent_id=agent_id, summary=summary, outcome=outcome, steps=steps, request_hash=request_hash,
         operation_id=LIVE_FINISH_RECOVERY_OPERATION, receipt=prepared, heartbeat_window=window,
+        expiry_signing_required=window == 0 or live_expiry_signing_required(),
         cost_dollars=cost,
         input_tokens=max(0, int(run.get("input_tokens") or 0)),
         output_tokens=max(0, int(run.get("output_tokens") or 0)),

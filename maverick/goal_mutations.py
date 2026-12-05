@@ -20,6 +20,17 @@ from .live_run_expiry import LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 LIVE_FINISH_RECEIPT_KIND = "external_live_finish"
 LIVE_FINISH_RECEIPT_OPERATION = "v1"
 LIVE_FINISH_RECOVERY_OPERATION = "v2"
+LIVE_EXPIRY_RECEIPT_KIND = "external_live_expiry"
+LIVE_EXPIRY_PENDING_SIGNED = "pending-signed"
+LIVE_EXPIRY_PENDING_UNSIGNED = "pending-unsigned"
+LIVE_EXPIRY_DELIVERED = "delivered"
+LIVE_EXPIRY_PENDING = (
+    f"kind='{LIVE_EXPIRY_RECEIPT_KIND}' AND receipt IN ('{LIVE_EXPIRY_PENDING_SIGNED}', '{LIVE_EXPIRY_PENDING_UNSIGNED}')"
+)
+LIVE_EXPIRY_PENDING_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_live_expiry_pending "
+    f"ON goal_mutation_receipts(request_hash,goal_id,operation_id) WHERE {LIVE_EXPIRY_PENDING}"
+)
 LIVE_START_RECEIPT_KIND = "external_live_start"
 LIVE_START_PENDING_ORIGIN = "external_live_start_pending"
 START_RETRY_KEY_PATTERN = r"^[A-Za-z0-9._~-]{1,128}$"
@@ -44,6 +55,60 @@ SCHEMA = (
     "receipt TEXT NOT NULL, created_at DOUBLE PRECISION NOT NULL, "
     "PRIMARY KEY(goal_id, kind, operation_id, actor))"
 )
+
+
+@dataclass(frozen=True)
+class LiveExpiryAuditReceipt:
+    goal_id: int
+    event_id: int
+    agent_id: str
+    occurred_at: float
+    signing_required: bool
+
+
+def live_expiry_workspace_binding(tenant: str | None) -> str:
+    # Child RLS follows the current goal. Bind to the *original* workspace so
+    # reassigning a goal cannot deliver its old event into a new Audit trail.
+    raw = json.dumps(["external-live-expiry-workspace/v1", tenant], separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def live_expiry_pending_state(signing_required: bool) -> str:
+    return LIVE_EXPIRY_PENDING_UNSIGNED if signing_required is False else LIVE_EXPIRY_PENDING_SIGNED
+
+
+def valid_live_expiry_audit_receipt(receipt: LiveExpiryAuditReceipt) -> bool:
+    from .agent_trust import valid_agent_id
+
+    return (isinstance(receipt, LiveExpiryAuditReceipt) and valid_agent_id(receipt.agent_id)
+            and type(receipt.goal_id) is int and 0 < receipt.goal_id < (1 << 63)
+            and type(receipt.event_id) is int and 0 < receipt.event_id < (1 << 63)
+            and valid_heartbeat(receipt.occurred_at) and receipt.occurred_at <= 253402300799
+            and type(receipt.signing_required) is bool)
+
+
+def decode_live_expiry_audit_page(rows, limit: int) -> tuple[list[LiveExpiryAuditReceipt], tuple[int, str] | None]:
+    """Advance over inspected SQL candidates even when a receipt cannot be trusted."""
+    next_page = (rows[limit - 1][0], rows[limit - 1][1]) if len(rows) > limit else None
+    read = []
+    for goal_id, operation_id, owner, occurred_at, state, event_id, event_time in rows[:limit]:
+        if (not isinstance(owner, str) or not owner.startswith("agent:")
+                or event_id is None or str(event_id) != operation_id or event_time != occurred_at
+                or state not in (LIVE_EXPIRY_PENDING_SIGNED, LIVE_EXPIRY_PENDING_UNSIGNED)):
+            continue
+        receipt = LiveExpiryAuditReceipt(goal_id, event_id, owner.removeprefix("agent:"), occurred_at,
+                                         state == LIVE_EXPIRY_PENDING_SIGNED)
+        if valid_live_expiry_audit_receipt(receipt):
+            read.append(receipt)
+    return read, next_page
+
+
+def live_expiry_page_limit(after: tuple[int, str] | None, limit: int) -> int:
+    if after is not None and not (isinstance(after, tuple) and len(after) == 2
+                                  and type(after[0]) is int and -(1 << 63) <= after[0] < (1 << 63)
+                                  and isinstance(after[1], str)):
+        raise ValueError("The live expiry page position is invalid.")
+    return max(0, min(int(limit), 50))
 
 
 class LiveStartConflict(ValueError):

@@ -75,9 +75,13 @@ _live_logs_lock = threading.Lock()
 _APPEND_LOCK_STRIPES = tuple(threading.Lock() for _ in range(64))
 _LIVE_FINISH_EVENT_ID = "live_finish_event_id"
 _LIVE_START_EVENT_ID = "live_start_event_id"
-_LIVE_START_AUDIT_FIELDS = frozenset({
-    "v", "ts", "kind", "agent", "goal_id", "external_agent", _LIVE_START_EVENT_ID, "occurred_at",
-})
+_LIVE_EXPIRY_EVENT_ID = "live_expiry_event_id"
+_LIVE_BOUNDARY_EVENT_IDS = {
+    EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED: _LIVE_START_EVENT_ID,
+    EventKind.EXTERNAL_RUN_EXPIRY_RECORDED: _LIVE_EXPIRY_EVENT_ID,
+}
+_LIVE_BOUNDARY_FIELDS = frozenset({"v", "ts", "kind", "agent", "goal_id", "external_agent", "occurred_at"})
+_CHAIN_FIELDS = frozenset({"prev_hash", "hash", "sig", "key_id"})
 
 
 class AuditWriteRefused(AuditRefused):
@@ -184,12 +188,13 @@ def _audit_idempotency_identity(
     payload: dict[str, Any],
 ) -> tuple[str, str] | None:
     """Return the governed sink identity for events that require append-once."""
-    if payload.get("kind") == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+    field = _LIVE_BOUNDARY_EVENT_IDS.get(payload.get("kind"))
+    if field is not None:
         from ..agent_trust import valid_agent_id
 
-        value, occurred_at, goal_id = (payload.get(key) for key in (_LIVE_START_EVENT_ID, "occurred_at", "goal_id"))
+        value, occurred_at, goal_id = (payload.get(key) for key in (field, "occurred_at", "goal_id"))
         if (
-            payload.keys() != _LIVE_START_AUDIT_FIELDS
+            payload.keys() != (_LIVE_BOUNDARY_FIELDS | {field})
             or payload.get("agent") != "external_agents"
             or type(goal_id) is not int or goal_id <= 0
             or not valid_agent_id(payload.get("external_agent"))
@@ -197,8 +202,8 @@ def _audit_idempotency_identity(
             or any(char not in "0123456789abcdef" for char in value)
             or type(occurred_at) not in (int, float) or not 0 < occurred_at < math.inf
         ):
-            raise ValueError("live start admission audit fields are invalid")
-        return _LIVE_START_EVENT_ID, value
+            raise ValueError("live run evidence audit fields are invalid")
+        return field, value
     if payload.get("kind") == EventKind.EXTERNAL_RUN_INGESTED and _LIVE_FINISH_EVENT_ID in payload:
         value = payload[_LIVE_FINISH_EVENT_ID]
         occurred_at = payload.get("occurred_at")
@@ -249,28 +254,30 @@ def _is_live_finish_identity(identity: tuple[str, str] | None) -> bool:
     return identity is not None and identity[0] == _LIVE_FINISH_EVENT_ID
 
 
-def _is_live_start_identity(identity: tuple[str, str] | None) -> bool:
-    return identity is not None and identity[0] == _LIVE_START_EVENT_ID
+def _is_live_boundary_identity(identity: tuple[str, str] | None) -> bool:
+    return identity is not None and identity[0] in (_LIVE_START_EVENT_ID, _LIVE_EXPIRY_EVENT_ID)
 
 
 def _is_exact_live_identity(identity: tuple[str, str] | None) -> bool:
-    return _is_live_start_identity(identity) or _is_live_finish_identity(identity)
+    return _is_live_boundary_identity(identity) or _is_live_finish_identity(identity)
 
 
 def _governed_identity_lock(audit_dir: Path, identity: tuple[str, str] | None):
     if identity is None:
         return contextlib.nullcontext()
-    if _is_live_start_identity(identity):
-        # A live start and finish cannot supply each other's evidence. They
-        # keep separate identity locks but share the signer/day append locks.
+    # Each live boundary has its own identity namespace, while all events
+    # still share the signer/day append locks for the same physical segment.
+    if identity[0] == _LIVE_START_EVENT_ID:
         return cross_process_lock(audit_dir / ".governed-live-start-admission", strict=True)
+    if identity[0] == _LIVE_EXPIRY_EVENT_ID:
+        return cross_process_lock(audit_dir / ".governed-live-run-expiry", strict=True)
     return cross_process_lock(
         audit_dir / ".governed-audit-idempotency",
         strict=_is_live_finish_identity(identity),
     )
 
 
-def _sync_retained_finish(path: Path) -> None:
+def _sync_retained_evidence(path: Path) -> None:
     """Confirm durability even if an earlier append was visible after a failed flush."""
     fd = open_private_read(path)
     try:
@@ -280,7 +287,7 @@ def _sync_retained_finish(path: Path) -> None:
 
 
 def _has_chain_fields(row: dict) -> bool:
-    return any(key in row for key in ("prev_hash", "hash", "sig", "key_id"))
+    return not _CHAIN_FIELDS.isdisjoint(row)
 
 
 def _locked_event_identity_row(
@@ -322,6 +329,9 @@ def _locked_event_identity_row(
             raise ValueError(
                 "audit idempotency identity is bound to an unsigned prior row"
             )
+        if field == _LIVE_EXPIRY_EVENT_ID:
+            retained = {key: item for key, item in existing.items() if key not in _CHAIN_FIELDS}
+            _audit_idempotency_identity(retained)
         # Retries get a fresh transport timestamp, while ``occurred_at`` is the
         # transactional business time. Every other logical field must match;
         # accepting the same identity for different content would hide a
@@ -374,7 +384,7 @@ def _prior_day_identity_exists(
                     require_signed=require_signed,
                 ):
                     if live_finish:
-                        _sync_retained_finish(path)
+                        _sync_retained_evidence(path)
                     return True
     return False
 
@@ -391,8 +401,8 @@ def _strict_signed_identity_exists(
     The governed identity lock is held by the caller. Take each segment's
     rewrite lock across both the identity scan and cryptographic verification,
     so an erase/re-anchor cannot swap the file between those two decisions.
-    Deliberately unsigned start admission accepts exact unsigned evidence, but
-    still verifies a retained row that carries signing fields.
+    Deliberately unsigned live boundary events accept exact unsigned evidence,
+    but still verify a retained row that carries signing fields.
     """
     from .sealing import segment_text
     from .signing import verify_chain
@@ -412,8 +422,8 @@ def _strict_signed_identity_exists(
                 )
             if existing is None:
                 continue
-            if _is_live_start_identity(identity) and not text.endswith("\n"):
-                raise ValueError("live start evidence is in an incomplete audit segment")
+            if _is_live_boundary_identity(identity) and not text.endswith("\n"):
+                raise ValueError("live run evidence is in an incomplete audit segment")
             if require_signed or _has_chain_fields(existing):
                 breaks = (
                     verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
@@ -426,7 +436,7 @@ def _strict_signed_identity_exists(
                         f"signed chain ({first.reason})"
                     )
             if exact_live:
-                _sync_retained_finish(path)
+                _sync_retained_evidence(path)
             return True
     return False
 
@@ -523,7 +533,7 @@ class AuditLog:
         self._lock = threading.Lock()
         self._current_path: Path | None = None
         self._current_day: str | None = None
-        self._signing_enabled = _resolve_signing(sign)
+        self._signing_configured = self._signing_enabled = _resolve_signing(sign)
         self._signer: Any = None
         self._signer_path: Path | None = None
         with _live_logs_lock:
@@ -563,6 +573,13 @@ class AuditLog:
         signer initialization.
         """
         return self._signing_enabled
+
+    @property
+    def live_expiry_signing_required(self) -> bool:
+        """Signing policy to persist with an expiry, before any legacy fallback."""
+        from ..compliance_profiles import FLOOR_AUDIT_LOG, requires_floor
+
+        return self._signing_configured or requires_floor(FLOOR_AUDIT_LOG)
 
     def _ensure_dir(self) -> bool:
         try:
@@ -620,6 +637,9 @@ class AuditLog:
         anonymizer before it is serialized or signed. Redaction failure is
         non-fatal: the event still writes, but a warning logs.
         """
+        if event.kind == EventKind.EXTERNAL_RUN_EXPIRY_RECORDED:
+            if self.live_expiry_signing_required:
+                return self.record_strict_signed(event)
         if event.kind == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
             from ..compliance_profiles import FLOOR_AUDIT_LOG, requires_floor
 
@@ -665,12 +685,12 @@ class AuditLog:
     ) -> bool:
         """Append to ``path`` unless an earlier day already holds the identity."""
         with _governed_identity_lock(self.audit_dir, identity):
-            if identity is not None and _is_live_start_identity(identity):
+            if identity is not None and _is_live_boundary_identity(identity):
                 # Only the deliberately unsigned route reaches this branch.
                 # A retained signed row still requires verified proof.
                 if _strict_signed_identity_exists(self.audit_dir, payload, identity, require_signed=False):
                     return True
-                return self._append_unsigned_start_admission(path, payload)
+                return self._append_unsigned_live_boundary(path, payload)
             if identity is not None and _prior_day_identity_exists(
                 self.audit_dir,
                 path,
@@ -695,12 +715,12 @@ class AuditLog:
         from .signing import verify_chain
 
         with cross_process_lock(path, strict=True):
-            if payload.get("kind") == EventKind.EXTERNAL_RUN_START_ADMISSION_RECORDED:
+            if payload.get("kind") in _LIVE_BOUNDARY_EVENT_IDS:
                 from .sealing import segment_text
 
                 text = segment_text(path, fail_soft=False)
                 if text and not text.endswith("\n"):
-                    raise ValueError("live start destination ends with an incomplete audit row")
+                    raise ValueError("live run destination ends with an incomplete audit row")
                 breaks = verify_chain(path, segment=text, _reuse_live_finish_prefix=True)
             else:
                 breaks = (
@@ -746,7 +766,7 @@ class AuditLog:
                     "audit: strict signed write requested while signing is disabled"
                 )
             try:
-                signer = self._signer_for(path)
+                signer = self._strict_signer_for(path, identity)
             except AuditRefused:
                 raise
             # failure-policy: fail_closed
@@ -799,7 +819,7 @@ class AuditLog:
                 rolled = self._rotate_if_needed()
                 if rolled is None or rolled == path:
                     return False
-                signer = self._signer_for(rolled)
+                signer = self._strict_signer_for(rolled, identity)
                 if signer is None:
                     return False
             with _governed_identity_lock(self.audit_dir, identity):
@@ -851,7 +871,7 @@ class AuditLog:
                 os.fsync(fileobj.fileno())
         return True
 
-    def _append_unsigned_start_admission(self, path: Path, payload: dict[str, Any]) -> bool:
+    def _append_unsigned_live_boundary(self, path: Path, payload: dict[str, Any]) -> bool:
         """Append only to the current, deliberately unsigned, existing day file."""
         from .signing import _today_utc
 
@@ -861,7 +881,7 @@ class AuditLog:
             ensure_private_file(path, 0o600)
             with open(path, "r+", encoding="utf-8", newline="") as fileobj, _file_append_lock(fileobj):
                 # A deployment changing its signing policy must not append an
-                # unsigned start to a day containing signed evidence.
+                # unsigned live evidence to a day containing signed evidence.
                 for line in fileobj:
                     if not line.endswith("\n"):
                         return False  # Do not append onto a torn line.
@@ -875,7 +895,14 @@ class AuditLog:
                 os.fsync(fileobj.fileno())
         return True
 
-    def _signer_for(self, path: Path) -> Any:
+    def _strict_signer_for(self, path: Path, identity: tuple[str, str] | None) -> Any:
+        # Expiry must not turn a transient signing dependency failure into an
+        # unsigned configuration for the next attempt (or unrelated writes).
+        if identity is not None and identity[0] == _LIVE_EXPIRY_EVENT_ID:
+            return self._signer_for(path, allow_unsigned_fallback=False)
+        return self._signer_for(path)
+
+    def _signer_for(self, path: Path, *, allow_unsigned_fallback: bool = True) -> Any:
         """Lazily build (and rotate with the day file) the AuditSigner.
 
         Falls back to unsigned only when the optional crypto dependency is
@@ -932,6 +959,8 @@ class AuditLog:
                 # optional-dependency fallback. Integrity/custody failures are
                 # not availability choices and must never downgrade the stream.
                 if isinstance(e, ImportError):
+                    if not allow_unsigned_fallback:
+                        raise AuditWriteRefused("audit: required signing support is unavailable") from e
                     log.error(
                         "audit: signing enabled but 'cryptography' not installed; "
                         "writing UNSIGNED. Run: python -m pip install -e "
@@ -1150,7 +1179,8 @@ def record(
 
     When ``goal_id`` is not given, falls back to the goal bound by the run loop
     (:func:`set_goal_context`) so consent/approval and other deep events still
-    attribute to the active run. An explicit ``goal_id`` always wins.
+    attribute to the active run. Expiry evidence always requires an explicit
+    ``goal_id`` from its saved intent, never the caller's current run.
 
     ``_require_signed=True`` requires the same tenant-selected writer to use
     its strict signed path. It does not enable disabled signing or change the
@@ -1158,7 +1188,7 @@ def record(
     """
     if type(_require_signed) is not bool:
         raise TypeError("_require_signed must be a bool")
-    if goal_id is None:
+    if goal_id is None and kind != EventKind.EXTERNAL_RUN_EXPIRY_RECORDED:
         goal_id = _current_goal.get()
     event = AuditEvent(
         ts=time.time(),

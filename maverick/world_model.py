@@ -45,15 +45,26 @@ from .file_lock import (
     prepare_private_directory,
 )
 from .goal_mutations import (
+    LIVE_EXPIRY_DELIVERED,
+    LIVE_EXPIRY_PENDING,
+    LIVE_EXPIRY_PENDING_INDEX,
+    LIVE_EXPIRY_PENDING_SIGNED,
+    LIVE_EXPIRY_RECEIPT_KIND,
     LIVE_FINISH_RECEIPT_KIND,
     LIVE_START_INDEX,
     LIVE_START_PENDING_ORIGIN,
     LIVE_START_RECEIPT_KIND,
     LIVE_START_RECEIPT_SELECT,
+    LiveExpiryAuditReceipt,
     LiveStartConflict,
     LiveStartSnapshot,
+    decode_live_expiry_audit_page,
     decode_live_start_snapshot,
+    live_expiry_page_limit,
+    live_expiry_pending_state,
+    live_expiry_workspace_binding,
     seal_live_start_receipt,
+    valid_live_expiry_audit_receipt,
     validate_live_start_address,
 )
 from .goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
@@ -78,7 +89,7 @@ log = logging.getLogger(__name__)
 # intentional override from the untouched compatibility constant.
 _INITIAL_DEFAULT_DB = data_dir("world.db")
 DEFAULT_DB = _INITIAL_DEFAULT_DB
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 61
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 WAL_SWITCH_BUSY_TIMEOUT_MS = 50
 WAL_SWITCH_RETRY_SECONDS = 5.0
@@ -477,6 +488,8 @@ def _bootstrap_schema(conn: sqlite3.Connection) -> str:
 
 
 MIGRATIONS: dict[int, list[str]] = {
+    # v61: bounded workspace-local work queue for durable expiry audit facts.
+    61: [LIVE_EXPIRY_PENDING_INDEX],
     # v60: an exact outside run start address can reserve only one goal.
     60: [LIVE_START_INDEX],
     # v59: commit the optional reason with the vote that rejected an approval.
@@ -2029,55 +2042,134 @@ class WorldModel:
              LIVE_FINISH_RECEIPT_KIND, LIVE_RUN_EXPIRY_KIND),
         ).fetchone()
 
-    def _mark_live_external_expired(self, conn: sqlite3.Connection, goal_id: int, now: float) -> None:
-        """Commit the status and durable event together, without metering a run."""
+    def _live_expiry_workspace_binding(self) -> str:
+        from .paths import current_tenant_id_strict
+
+        tenant = current_tenant_id_strict()
+        if tenant != self._event_admission_tenant:
+            raise ValueError("The live expiry workspace could not be confirmed.")
+        return live_expiry_workspace_binding(tenant)
+
+    def _mark_live_external_expired(self, conn: sqlite3.Connection, goal_id: int, agent_id: str,
+                                    now: float, *, workspace_binding: str, signing_required: bool) -> None:
+        """Commit stop, Operating Record event and pending audit together."""
+        owner = f"agent:{agent_id}"
         changed = conn.execute(
             "UPDATE goals SET status='blocked', completed_at=NULL, result=?, "
-            "updated_at=MAX(updated_at + 0.000001, ?) WHERE id=? AND status='active'",
-            (_enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_id),
+            "updated_at=MAX(updated_at + 0.000001, ?) WHERE id=? AND owner=? AND status='active'",
+            (_enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_id, owner),
         )
         if changed.rowcount != 1:
             raise RuntimeError("The live run expiry could not be saved.")
         conn.execute("DELETE FROM signoffs WHERE goal_id=?", (goal_id,))
-        conn.execute(
+        event = conn.execute(
             "INSERT INTO goal_events(goal_id, agent, kind, content, ts) VALUES(?, ?, ?, ?, ?)",
             (goal_id, "external_agents", LIVE_RUN_EXPIRY_KIND,
              _enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now),
         )
+        if event.rowcount != 1 or event.lastrowid is None:
+            raise RuntimeError("The live run expiry event could not be saved.")
+        audit = conn.execute(
+            "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (goal_id, LIVE_EXPIRY_RECEIPT_KIND, str(event.lastrowid), owner, workspace_binding,
+             live_expiry_pending_state(signing_required), now),
+        )
+        if audit.rowcount != 1:
+            raise RuntimeError("The live run expiry audit could not be staged.")
         self._goal_changed(goal_id)
 
-    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float) -> str:
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float,
+                                      expiry_signing_required: bool = True) -> str:
+        workspace_binding = self._live_expiry_workspace_binding() if window > 0 else None
         with self._writing() as conn:
             row = self._locked_live_external_goal(conn, goal_id, agent_id)
             if row is None or not valid_heartbeat(row[0]):
                 return "inactive"
             now = time.time()
-            if window > 0 and row[0] <= now - window:
-                self._mark_live_external_expired(conn, goal_id, now)
+            if workspace_binding is not None and row[0] <= now - window:
+                from .agent_trust import valid_agent_id
+
+                if not valid_agent_id(agent_id):
+                    return "inactive"
+                self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                 signing_required=expiry_signing_required)
                 return "expired"
             conn.execute("UPDATE goals SET heartbeat_at=MAX(heartbeat_at, ?) WHERE id=?", (now, goal_id))
             return "live"
 
-    def _expire_live_external_goals(self, *, window: float, limit: int = 50) -> int:
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50,
+                                    expiry_signing_required: bool = True) -> int:
         """Stop at most one batch of overdue marked runs in this workspace."""
+        from .agent_trust import valid_agent_id
+
         bound_limit = max(0, min(int(limit), 50))
         if not 0 < window < float("inf") or not bound_limit:
             return 0
+        workspace_binding = self._live_expiry_workspace_binding()
         with self._writing() as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             now = time.time()
             rows = conn.execute(
-                "SELECT g.id FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
+                "SELECT g.id,o.ref FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
                 "WHERE o.kind=? AND 'agent:' || o.ref=g.owner AND g.heartbeat_at>0 "
+                "AND length(o.ref)<=64 AND o.ref GLOB '[a-z0-9]*' AND o.ref NOT GLOB '*[^a-z0-9._-]*' "
+                "AND instr(o.ref,char(0))=0 "
                 "AND g.heartbeat_at<=? AND " + _UNFINISHED_EXTERNAL_RUN +
                 " ORDER BY g.heartbeat_at, g.id LIMIT ?",
                 (LIVE_RUN_ORIGIN_KIND, now - window, LIVE_FINISH_RECEIPT_KIND,
                  LIVE_RUN_EXPIRY_KIND, bound_limit),
             ).fetchall()
-            for (goal_id,) in rows:
-                self._mark_live_external_expired(conn, goal_id, now)
-            return len(rows)
+            expired = 0
+            for goal_id, agent_id in rows:
+                if valid_agent_id(agent_id):
+                    self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                     signing_required=expiry_signing_required)
+                    expired += 1
+            return expired
+
+    def _pending_live_expiry_audits(
+        self, *, after: tuple[int, str] | None = None, limit: int = 8,
+    ) -> tuple[list[LiveExpiryAuditReceipt], tuple[int, str] | None]:
+        """Inspect one bounded workspace page, including unreadable candidates."""
+        bound_limit = live_expiry_page_limit(after, limit)
+        if not bound_limit:
+            return [], None
+        keyset = " AND (goal_id,operation_id)>(?,?)" if after is not None else ""
+        rows = self._read_all(
+            "WITH pending AS (SELECT goal_id,operation_id,actor,created_at,receipt FROM goal_mutation_receipts "
+            f"WHERE {LIVE_EXPIRY_PENDING} AND request_hash=?{keyset} ORDER BY goal_id,operation_id LIMIT ?) "
+            "SELECT p.goal_id,p.operation_id,p.actor,p.created_at,p.receipt,e.id,e.ts FROM pending p "
+            "LEFT JOIN goals g ON g.id=p.goal_id "
+            "LEFT JOIN goal_events e ON e.id=CAST(p.operation_id AS INTEGER) AND e.goal_id=g.id "
+            "AND e.kind=? AND e.agent='external_agents' ORDER BY p.goal_id,p.operation_id",
+            (self._live_expiry_workspace_binding(), *(after or ()), bound_limit + 1, LIVE_RUN_EXPIRY_KIND),
+        )
+        return decode_live_expiry_audit_page(rows, bound_limit)
+
+    def _set_live_expiry_audit_state(self, receipt: LiveExpiryAuditReceipt, state: str) -> bool:
+        if not valid_live_expiry_audit_receipt(receipt):
+            return False
+        workspace_binding = self._live_expiry_workspace_binding()
+        with self._writing() as conn:
+            changed = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=? WHERE goal_id=? AND kind=? AND operation_id=? "
+                "AND actor=? AND request_hash=? AND receipt=? AND created_at=? "
+                "AND EXISTS (SELECT 1 FROM goal_events e JOIN goals g ON g.id=e.goal_id "
+                "WHERE e.id=? AND g.id=goal_mutation_receipts.goal_id "
+                "AND e.kind=? AND e.agent='external_agents' AND e.ts=goal_mutation_receipts.created_at)",
+                (state, receipt.goal_id, LIVE_EXPIRY_RECEIPT_KIND, str(receipt.event_id), f"agent:{receipt.agent_id}",
+                 workspace_binding, live_expiry_pending_state(receipt.signing_required),
+                 receipt.occurred_at, receipt.event_id, LIVE_RUN_EXPIRY_KIND),
+            )
+            return changed.rowcount == 1
+
+    def _require_live_expiry_audit_signing(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_PENDING_SIGNED)
+
+    def _ack_live_expiry_audit(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_DELIVERED)
 
     def _list_live_external_goals(self, agent_id: str) -> list:
         """Read the latest live or idle-stopped records for the exact agent."""
@@ -2097,18 +2189,24 @@ class WorldModel:
         steps: list[str], cost_dollars: float, input_tokens: int,
         output_tokens: int, tool_calls: int, request_hash: str,
         operation_id: str = "v1", receipt: str = "null", heartbeat_window: float = 0.0,
+        expiry_signing_required: bool = True,
     ) -> bool:
         """Commit the terminal run with a pending finish receipt."""
         if outcome not in {"success", "failure"}:
             raise ValueError("invalid live run outcome")
         owner = f"agent:{agent_id}"
+        workspace_binding = self._live_expiry_workspace_binding() if heartbeat_window > 0 else None
         with self._writing() as conn:
             row = self._locked_live_external_goal(conn, goal_id, agent_id, with_title=not summary)
             if row is None or not valid_heartbeat(row[0]):
                 return False
             now = time.time()
-            if heartbeat_window > 0 and row[0] <= now - heartbeat_window:
-                self._mark_live_external_expired(conn, goal_id, now)
+            if workspace_binding is not None and row[0] <= now - heartbeat_window:
+                from .agent_trust import valid_agent_id
+
+                if valid_agent_id(agent_id):
+                    self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                     signing_required=expiry_signing_required)
                 return False
             result = summary
             if not result:

@@ -42,8 +42,8 @@ def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
         return enabled
 
     class CachedWorld:
-        def _expire_live_external_goals(self, *, window, limit):
-            sweeps.append((paths.current_tenant_id_strict(), window, limit))
+        def _expire_live_external_goals(self, *, window, limit, expiry_signing_required):
+            sweeps.append((paths.current_tenant_id_strict(), window, limit, expiry_signing_required))
             return 0
 
         def close(self):
@@ -61,6 +61,7 @@ def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
     monkeypatch.setattr(external_agents, "enabled", feature)
     monkeypatch.setattr(dashboard, "_world", cached_world)
     monkeypatch.setattr(world_model, "open_world", reopen_world)
+    monkeypatch.setattr(live_run_expiry, "live_expiry_signing_required", lambda: True)
     if not enabled:
         def unnecessary_check():
             pytest.fail("Expiry settings should not be read when the agent API is disabled")
@@ -76,7 +77,7 @@ def test_expiry_checks_only_the_deployment_workspace_and_bounds_its_cadence(
 
     assert checked == ["installation"]
     assert worlds == ([] if expected_window is None else ["installation"])
-    assert sweeps == ([] if expected_window is None else [("installation", expected_window, 50)])
+    assert sweeps == ([] if expected_window is None else [("installation", expected_window, 50, True)])
 
 
 @pytest.mark.asyncio
@@ -129,6 +130,7 @@ async def test_live_run_expiry_is_registered_with_the_existing_timer_owner(
     async with dashboard._lifespan(dashboard.app):
         await asyncio.wait_for(called.wait(), timeout=1)
         assert entered.count(dashboard._live_run_expiry_loop) == 1
+        assert entered.count(dashboard._live_run_expiry_audit_loop) == 1
 
 
 @pytest.mark.asyncio

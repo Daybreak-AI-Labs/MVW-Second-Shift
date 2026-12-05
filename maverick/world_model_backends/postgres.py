@@ -45,6 +45,11 @@ from ..event_admission import (
     execution_binding_lock,
 )
 from ..goal_mutations import (
+    LIVE_EXPIRY_DELIVERED,
+    LIVE_EXPIRY_PENDING,
+    LIVE_EXPIRY_PENDING_INDEX,
+    LIVE_EXPIRY_PENDING_SIGNED,
+    LIVE_EXPIRY_RECEIPT_KIND,
     LIVE_FINISH_RECEIPT_KIND,
     LIVE_FINISH_RECEIPT_OPERATION,
     LIVE_START_INDEX,
@@ -52,10 +57,16 @@ from ..goal_mutations import (
     LIVE_START_PENDING_ORIGIN,
     LIVE_START_RECEIPT_KIND,
     LIVE_START_RECEIPT_SELECT,
+    LiveExpiryAuditReceipt,
     LiveStartConflict,
     LiveStartSnapshot,
+    decode_live_expiry_audit_page,
     decode_live_start_snapshot,
+    live_expiry_page_limit,
+    live_expiry_pending_state,
+    live_expiry_workspace_binding,
     seal_live_start_receipt,
+    valid_live_expiry_audit_receipt,
     validate_live_start_address,
 )
 from ..goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
@@ -923,6 +934,8 @@ MIGRATIONS.append((59, [
 ]))
 # v60: an exact outside run start address can reserve only one goal.
 MIGRATIONS.append((60, [LIVE_START_INDEX]))
+# v61: bounded workspace-local work queue for durable expiry audit facts.
+MIGRATIONS.append((61, [LIVE_EXPIRY_PENDING_INDEX]))
 #: Rows of an event or episode table filled per transaction when row-level
 #: security is turned on (``PostgresWorldModel._fill_stamped_tenants``).
 _STAMP_FILL_BATCH = 10_000
@@ -1212,6 +1225,7 @@ def _mutation_tenant_scope(column: str = "tenant_id") -> tuple[str, list]:
 
 
 _VALID_EXTERNAL_HEARTBEAT = "g.heartbeat_at>0 AND g.heartbeat_at<'Infinity'::double precision"
+_VALID_EXPIRY_AGENT_OWNER = """g.owner COLLATE "C" ~ '^agent:[a-z0-9][a-z0-9._-]{0,63}$'"""
 _NOT_STAGED_LIVE_START = (
     " AND NOT EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=goals.id AND o.kind=%s)"
 )
@@ -2190,41 +2204,55 @@ class PostgresWorldModel:
             return activated
 
     @staticmethod
-    def _expire_locked_live_external_goals(cur, goal_ids: list[int], *, now: float, window: float) -> int:
-        """Commit the expiry and its event together while the caller holds goal locks."""
+    def _expire_locked_live_external_goals(cur, goal_ids: list[int], *, now: float, window: float,
+                                          workspace_binding: str, signing_required: bool) -> int:
+        """Commit stop, Operating Record event and pending audit together."""
         live, params = _live_external_goal_filter()
         cur.execute(
             "WITH expired AS ("
             " UPDATE goals g SET status='blocked', result=%s, completed_at=NULL, "
             " updated_at=GREATEST(g.updated_at + 0.000001, %s) "
-            f" WHERE g.id=ANY(%s::int[]) AND g.heartbeat_at<=%s AND {live} RETURNING g.id"
+            f" WHERE g.id=ANY(%s::int[]) AND g.heartbeat_at<=%s AND {live} "
+            f" AND {_VALID_EXPIRY_AGENT_OWNER} RETURNING g.id,g.owner"
             "), expiry_events AS ("
             " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
-            " SELECT id, 'external_agents', %s, %s, %s FROM expired RETURNING goal_id"
+            " SELECT id, 'external_agents', %s, %s, %s FROM expired RETURNING goal_id,id,ts"
+            "), expiry_audit AS ("
+            " INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+            " SELECT e.goal_id,%s,e.id::text,x.owner,%s,%s,e.ts "
+            " FROM expiry_events e JOIN expired x ON x.id=e.goal_id RETURNING goal_id"
             "), invalidated_signoffs AS ("
             " DELETE FROM signoffs USING expired WHERE signoffs.goal_id=expired.id"
-            ") SELECT (SELECT count(*) FROM expired), (SELECT count(*) FROM expiry_events)",
+            ") SELECT (SELECT count(*) FROM expired), (SELECT count(*) FROM expiry_events), "
+            "(SELECT count(*) FROM expiry_audit)",
             (_seal(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_ids, now - window, *params,
-             LIVE_RUN_EXPIRY_KIND, _seal(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now),
+             LIVE_RUN_EXPIRY_KIND, _seal(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now,
+             LIVE_EXPIRY_RECEIPT_KIND, workspace_binding,
+             live_expiry_pending_state(signing_required)),
         )
-        expired, events = cur.fetchone()
-        if expired != events:
+        expired, events, receipts = cur.fetchone()
+        if expired != events or expired != receipts:
             raise RuntimeError("The live run expiry was not saved.")
         return int(expired)
 
-    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float) -> str:
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float,
+                                      expiry_signing_required: bool = True) -> str:
         """Refresh a truly live exact run, or record an overdue stop."""
         live, params = _live_external_goal_filter()
         owned_live = f"g.id=%s AND g.owner=%s AND {live}"
         bound = (goal_id, f"agent:{agent_id}", *params)
+        workspace_binding = live_expiry_workspace_binding(_active_workspace()) if window > 0 else None
         with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
             cur.execute(f"SELECT g.heartbeat_at FROM goals g WHERE {owned_live} FOR UPDATE", bound)
             row = cur.fetchone()
             if row is None or not valid_heartbeat(row[0]):
                 return "inactive"
             now = time.time()
-            if window > 0 and row[0] <= now - window:
-                stopped = self._expire_locked_live_external_goals(cur, [goal_id], now=now, window=window)
+            if workspace_binding is not None and row[0] <= now - window:
+                stopped = self._expire_locked_live_external_goals(
+                    cur, [goal_id], now=now, window=window, workspace_binding=workspace_binding,
+                    signing_required=expiry_signing_required,
+                )
                 return "expired" if stopped else "inactive"
             # Recheck terminal markers on the fresh UPDATE snapshot. A wait
             # for an earlier writer can make the original snapshot stale.
@@ -2235,15 +2263,18 @@ class PostgresWorldModel:
             )
             return "live" if cur.fetchone() is not None else "inactive"
 
-    def _expire_live_external_goals(self, *, window: float, limit: int = 50) -> int:
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50,
+                                    expiry_signing_required: bool = True) -> int:
         """Expire a bounded batch, skipping goals other workers are touching."""
         bound_limit = max(0, min(int(limit), 50))
         if not 0 < window < math.inf or not bound_limit:
             return 0
         live, params = _live_external_goal_filter()
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
         with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
             cur.execute(
                 f"SELECT g.id FROM goals g WHERE g.heartbeat_at<=%s AND {live} "
+                f"AND {_VALID_EXPIRY_AGENT_OWNER} "
                 "ORDER BY g.heartbeat_at, g.id LIMIT %s FOR UPDATE OF g SKIP LOCKED",
                 (time.time() - window, *params, bound_limit),
             )
@@ -2252,7 +2283,60 @@ class PostgresWorldModel:
                 return 0
             # Recheck still-current rows and the clock after the lock; a
             # backward clock adjustment does not prematurely stop a run.
-            return self._expire_locked_live_external_goals(cur, goal_ids, now=time.time(), window=window)
+            return self._expire_locked_live_external_goals(
+                cur, goal_ids, now=time.time(), window=window, workspace_binding=workspace_binding,
+                signing_required=expiry_signing_required,
+            )
+
+    def _pending_live_expiry_audits(
+        self, *, after: tuple[int, str] | None = None, limit: int = 8,
+    ) -> tuple[list[LiveExpiryAuditReceipt], tuple[int, str] | None]:
+        """Inspect one bounded workspace page, including unreadable candidates."""
+        bound_limit = live_expiry_page_limit(after, limit)
+        if not bound_limit:
+            return [], None
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
+        keyset = " AND (goal_id,operation_id)>(%s,%s)" if after is not None else ""
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "WITH pending AS (SELECT goal_id,operation_id,actor,created_at,receipt FROM goal_mutation_receipts "
+                f"WHERE {LIVE_EXPIRY_PENDING} AND request_hash=%s{keyset} ORDER BY goal_id,operation_id LIMIT %s) "
+                "SELECT p.goal_id,p.operation_id,p.actor,p.created_at,p.receipt,e.id,e.ts FROM pending p "
+                f"LEFT JOIN goals g ON g.id=p.goal_id AND {scope} "
+                "LEFT JOIN goal_events e ON e.goal_id=g.id AND e.id::text=p.operation_id "
+                "AND e.kind=%s AND e.agent='external_agents' ORDER BY p.goal_id,p.operation_id",
+                (workspace_binding, *(after or ()), bound_limit + 1,
+                 *params, LIVE_RUN_EXPIRY_KIND),
+            )
+            rows = cur.fetchall()
+        return decode_live_expiry_audit_page(rows, bound_limit)
+
+    def _set_live_expiry_audit_state(self, receipt: LiveExpiryAuditReceipt, state: str) -> bool:
+        if not valid_live_expiry_audit_receipt(receipt):
+            return False
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "WITH owned AS (SELECT g.id FROM goals g WHERE g.id=%s AND " + scope + " FOR UPDATE) "
+                "UPDATE goal_mutation_receipts r SET receipt=%s FROM owned g "
+                "WHERE r.goal_id=g.id AND r.kind=%s AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s "
+                "AND r.receipt=%s AND r.created_at=%s "
+                "AND EXISTS (SELECT 1 FROM goal_events e WHERE e.id=%s AND e.goal_id=g.id "
+                "AND e.kind=%s AND e.agent='external_agents' AND e.ts=r.created_at) RETURNING r.goal_id",
+                (receipt.goal_id, *params, state, LIVE_EXPIRY_RECEIPT_KIND, str(receipt.event_id),
+                 f"agent:{receipt.agent_id}", workspace_binding,
+                 live_expiry_pending_state(receipt.signing_required), receipt.occurred_at,
+                 receipt.event_id, LIVE_RUN_EXPIRY_KIND),
+            )
+            return cur.fetchone() is not None
+
+    def _require_live_expiry_audit_signing(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_PENDING_SIGNED)
+
+    def _ack_live_expiry_audit(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_DELIVERED)
 
     def _list_live_external_goals(self, agent_id: str) -> list:
         """Report only the latest live or explicitly expired runs for this agent."""
@@ -2278,6 +2362,7 @@ class PostgresWorldModel:
         cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
         request_hash: str, operation_id: str = LIVE_FINISH_RECEIPT_OPERATION, receipt: str = "null",
         heartbeat_window: float = 0.0,
+        expiry_signing_required: bool = True,
     ) -> bool:
         """Finish an owned live run and reserve its receipt in one transaction."""
         if outcome not in {"success", "failure"}:
@@ -2292,6 +2377,7 @@ class PostgresWorldModel:
         live, params = _live_external_goal_filter()
         owned_live = f"g.id=%s AND g.owner=%s AND {live}"
         bound = (goal_id, owner, *params)
+        workspace_binding = live_expiry_workspace_binding(_active_workspace()) if heartbeat_window > 0 else None
         with self._tx() as cur:
             cur.execute(
                 "SELECT CASE WHEN %s THEN g.title END, g.tenant_id IS NULL, g.heartbeat_at FROM goals g "
@@ -2302,8 +2388,11 @@ class PostgresWorldModel:
             if row is None or not valid_heartbeat(row[2]):
                 return False
             now = time.time()
-            if heartbeat_window > 0 and row[2] <= now - heartbeat_window:
-                self._expire_locked_live_external_goals(cur, [goal_id], now=now, window=heartbeat_window)
+            if workspace_binding is not None and row[2] <= now - heartbeat_window:
+                self._expire_locked_live_external_goals(
+                    cur, [goal_id], now=now, window=heartbeat_window, workspace_binding=workspace_binding,
+                    signing_required=expiry_signing_required,
+                )
                 return False
             result = summary or _unseal(row[0], "goals.title", legacy_row=bool(row[1]))
             if not summary and (result is None or result == _UNSEALED_WITHHELD):
