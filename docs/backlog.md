@@ -3235,6 +3235,47 @@ comparison. It did not run the 200 signed page requests concurrently or
 measure latency. The fixed arrival schedule and frozen comparison with
 all three workloads, followed by the hosted Round 4 gates, remain open.
 
+## Seventieth local verification pass
+
+For SS-12, one disposable concurrent diagnostic offered all 211 requests
+from the same barrier on frozen `65f7def`. It reserved 200 original page
+sockets, 50 per native worker, and used a separate pool for the ten agent
+starts and one signed local Teams decision. It verified 199 actual first
+HTTP writes. None met the 200 ms submission window. The latest verified
+writes by branch fell between 254 and 262 ms. These are driver-side
+submission times, not app arrival or completion times.
+
+Of the 200 pages, 188 completed the signed content and original worker
+checks. The other 12 had no confirmed first-write witness and the driver
+did not capture a precise reason. That does not establish a reconnect or
+an app response failure. Home and Approvals showed only the coherent
+26-card or 25-card state as the Teams rejection committed. This run did
+not qualify for the mixed p95 comparison and was not repeated. A clean
+cleanup exit did not change the recorded `not-qualified` result. Next
+separate release-to-offer delay from first-write delay and record fixed,
+sanitized failure categories without loosening the submission window.
+A separate harness patch stages those checks and makes a qualification
+failure return a nonzero status even when cleanup is successful. Eight
+fake checks passed. It has not run against the app and does not identify
+the cause of the 12 original missing writes.
+
+Under that same overlap, all ten agent workflows and the local Teams
+rejection completed. After all requests drained, the database and signed
+Audit showed one start, finish, episode, and $0.125 synthetic charge per
+agent, and one terminal Teams vote with one delivered receipt and primary
+signed record. The other 25 approvals were unchanged. A fresh restricted
+database reader matched the durable records after shutdown. The restarted
+app returned the same Teams decision and approval queue without replay.
+All disposable resources were removed, and the preview stayed ready.
+
+For SS-06, a separate draft (`ff1a004`) makes Copilot's **Open approval** link go
+directly to the existing native one-card review instead of loading the
+whole queue. The API link and post-decision full-queue navigation stay
+unchanged. The new link assertion failed on the previous controller and
+passed on the draft. Focused default and secure suites each passed 16
+tests with six skips. Signed browser, PostgreSQL, and full release
+verification remain open. Nothing was promoted to the sample preview.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
