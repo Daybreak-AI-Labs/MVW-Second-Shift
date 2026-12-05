@@ -264,6 +264,30 @@ or edited, still require review. No new approval or client key is needed.
 [.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
 
+For SS-05 and SS-07, **P1 · Safely retry an interrupted live-run start**.
+An enrolled agent must not receive an active run if its admission audit
+could not be confirmed. Today the database commits the live goal before
+the audit write, and a false write result is ignored. The start endpoint
+has no exact retry key, so a second submission after a lost response can
+create another run. These paths are open.
+
+- **Acceptance** — Keep the prepared run inactive until required audit is
+  durably confirmed. A failed or uncertain response must not return a goal
+  ID, and heartbeat and finish must not accept the prepared
+  run. After a failed or lost acknowledgment, an exact keyed retry in the
+  same enrollment resumes one run with one audit entry, including after
+  restart and across a day boundary. Changed inputs and other enrollments
+  cannot recover it. Recheck current containment and stop state at activation.
+- **Manual coverage** — Verify the operator's native scorecard against
+  the agent protocol on SQLite and PostgreSQL. Prepared work should not
+  look active. Preserve the existing healthy request shape while testing
+  safe retries separately.
+- **Copilot coverage** — A viewer can open the exact native scorecard and
+  see the saved state. Copilot does not start agent-protocol runs.
+- **Evidence** — [Start implementation](../maverick/external_agents.py) ·
+  [Current live-run tests](../tests/new/test_run_reports_and_links.py).
+  Failure and restart proof are pending. Keep this distinct from finish retry.
+
 For SS-05 and SS-07, **P1 · Expire live runs that stop checking in**. A
 forgotten run should stop authorizing work when its heartbeat window elapses,
 and its owner should see the resulting state. The baseline accepted a late
@@ -280,6 +304,17 @@ history to the signed Audit surface separately from the Operating Record.
 [Outside agent lifecycle](../maverick/external_agents.py) ·
 [Idle-run behavior](connect-an-agent.md#live-runs-and-check-ins) ·
 [Expiry verification](#forty-sixth-local-verification-pass).
+
+For SS-08, break exact Copilot navigation out from editing. A signed
+administrator should be able to open one Settings section or one supported
+platform card directly, with that panel displayed and focus at the selected
+heading. Unknown cards, viewers and operators must not get an admin link.
+Lookups can use fixed section and platform IDs without reading credentials
+or invoking providers. The native confirmation remains responsible for
+saves. Verify desktop and mobile navigation, role refusal, a mocked
+connection failure and a saved setting after restart. This remains open.
+[Native Settings navigation](../maverick_dashboard/static/second-shift-settings.js) ·
+[Settings tests](../tests/new/test_settings_page.py).
 
 ## Release, load and external verification
 
@@ -2113,6 +2148,58 @@ check must still reread current bytes and trusted keys under the existing
 locks, verify the suffix or fall back to a full scan, and flush the signed row
 before success. Keep failed live-start audit acknowledgment, signed expiry
 delivery and the hosted page gates open.
+
+## Forty-ninth local verification pass
+
+For SS-07 and SS-12, a one-day baseline recorded a prefix miss on all four
+workers' actual first live-finish proofs. The three misses inside the timed
+burst rehashed 228–234 rows and held the shared identity guard for
+792–828 ms. The other 22 timed finishes reused exact prefixes and
+rehashed a median of two suffix rows. The baseline traced both untagged
+priming and measured calls so a first timed request was not assumed cold.
+
+The experimental `5907ec1` moves one bounded prefix verification per
+local writer and audit day ahead of that shared guard. It reads at most
+two MiB from a private descriptor and uses only complete rows. It neither
+reads retained days speculatively nor adds a cloud unwrap for deployments
+with a wrapped signing key. Other audit paths and rollover recovery are
+unchanged.
+
+The write or receipt acknowledgment still rereads current audit bytes,
+resolves trusted keys, and checks the exact receipt under the existing
+locks. It verifies any suffix or scans again when the proof does not match,
+and durable flush is still required. Tests cover a valid appended suffix,
+a same-size rewrite, changed trust, an exact receipt added while warming,
+single-flight behavior alongside an ordinary start, and a speculative
+read failure that falls back to normal proof. A delayed warmer cannot
+replace a newer successful proof. The nine added tests are in
+`tests/new/test_live_finish_proof_prewarm.py` on the experiment.
+On frozen `5907ec1`, the full default and secure-default PostgreSQL suites
+each passed 5,574 tests with 63 skips. Ruff and whitespace checks passed.
+
+The offline installed wheel was verified on SQLite and encrypted PostgreSQL.
+In each fresh restarted process, a new outside agent's first signed finish
+verified the prefix speculatively, then the authoritative verifier matched
+17 lines under the guard. Restart preserved the new run's one signed start,
+one signed finish and $0.17 charge. It also preserved the separate original
+run and its $0.37 charge after a lost audit acknowledgment and exact retry.
+Wrong result, request key and agent could not recover the original receipt.
+The signed viewer reached the same native scorecard through Copilot without
+write access. PostgreSQL row-level security stayed enforced.
+
+The two matched run orders cut shared-guard wait from 1,698 to 312 ms and
+from 2,056 to 319 ms p95. But finish HTTP p95 improved by 566 ms in one pair
+and regressed by 722 ms in the other. The slowest page improved by 317 ms
+in one pair and regressed by 2,129 ms in the other. Retained audit behavior
+and reduced lock time are not proof of a reliably faster product. The
+candidate is preserved on `codex/experiment-live-proof-prewarm` and did
+not replace the current runtime or the sample preview. The sample remained
+healthy on loopback without restart. [Cold prefix timings](mvw-performance.md#verify-the-first-live-finish-prefix-before-the-shared-guard).
+
+SS-12 remains open. Qualify changes against user-facing p95 under controlled
+resources before promoting them. First separate proof work from document
+admission and CPU contention in the comparison. SS-05 and SS-07 still need
+failed live-start audit recovery and signed expiry delivery.
 
 ## Previous work carried forward
 

@@ -1778,3 +1778,60 @@ span. That suggests a cold verification cost, but the trace did not count
 prefix hits or verified suffix rows. Measure those directly in a separate
 cold-versus-warmed test before changing the shared guard. A warm result
 cannot acknowledge a receipt by itself.
+
+### Verify the first live-finish prefix before the shared guard
+
+A one-day run on `be713c7` tagged the first observed proof for each of four
+workers, including untagged priming. All four first proofs missed the
+prefix cache. Three landed in the timed 500-document, 25-workflow burst.
+They rehashed 228, 231 and 234 rows and held the shared identity guard for
+828, 818 and 792 ms. Their verifier wall times were 713, 700 and 746 ms,
+versus 89, 90 and 77 ms of thread CPU. The other 22 timed finishes all hit
+the exact prefix. They had a median of two rehashed suffix rows, 18.6 ms
+of verification and 84.6 ms holding the identity guard.
+
+Experimental `5907ec1` takes one speculative pass per active day and process-local
+writer, outside the sink, identity and day locks. It reads at most two MiB
+through a private descriptor, verifies only complete rows, and can
+publish only a valid prefix when the cache is still cold. It makes no
+extra wrapped-key lookup. The locked writer still reads current bytes
+and trusts only current keys. It must match the exact prefix and verify
+any suffix or perform a full proof. Retained lookup, rollover and flush
+continue to use the same authority.
+
+The exact four-arm comparison used `be713c7`, `5907ec1`, `5907ec1`, then
+`be713c7`. Each arm used four native workers, the same priming, 500 pinned
+signed documents, 25 measured live workflows and one signed Teams vote.
+All work completed in all arms without HTTP failures.
+
+| Local measurement | Baseline A | Candidate A | Baseline B | Candidate B |
+| --- | ---: | ---: | ---: | ---: |
+| First authoritative prefix reuse | 0/4 | 4/4 | 0/4 | 4/4 |
+| First timed proof rehashed rows, median | 230 | 3 | 231 | 4 |
+| First timed identity guard hold, median | 702 ms | 130 ms | 818 ms | 110 ms |
+| All timed identity guard hold, p95 | 702 ms | 158 ms | 818 ms | 356 ms |
+| All timed identity guard wait, p95 | 1,698 ms | 312 ms | 2,056 ms | 319 ms |
+| Live start HTTP p95 | 2.135 s | 1.396 s | 1.745 s | 2.865 s |
+| Heartbeat HTTP p95 | 560 ms | 502 ms | 707 ms | 994 ms |
+| Live finish HTTP p95 | 3.667 s | 3.101 s | 3.754 s | 4.475 s |
+| Slowest signed page HTTP p95 | 7.893 s | 7.576 s | 7.859 s | 9.988 s |
+
+Three timed speculative proofs in each candidate arm moved most of the
+cryptographic work outside the guard. They still took 884 and 801 ms median
+there. On the shared four-CPU environment, aggregate measured CPU moved
+from 30.6 to 29.5 seconds and from 31.0 to 38.2 seconds between the paired
+arms. This does not identify the cause of the page regression. Shorter
+lock holds were reproducible, but shorter HTTP response times were not.
+The experiment is not enabled in the default runtime. It does not change
+the evidence for the hosted 5.19-second page result or pass a Round 4 gate.
+
+In these four runs, signed documents reused already accepted connections.
+Across all three routes, p95 wait for a page slot ranged from 7.31 to
+9.59 seconds. P95 after admission through headers was 0.45 to 0.70 seconds,
+and p95 from client start to ASGI dispatch was 0.06 to 0.43 seconds. These
+are separate distributions, not pieces to subtract from a page's p95.
+Compare page-only and mixed runs with separate fixed resource budgets before
+changing admission or attributing page tails to live audit work. This
+workspace has a four-CPU aggregate quota, so it cannot independently give
+the app four CPUs and reserve separate database and driver capacity. Label
+a scaled local comparison as such and leave release qualification open.
