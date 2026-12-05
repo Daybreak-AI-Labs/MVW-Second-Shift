@@ -197,9 +197,10 @@ class SegmentSnapshot:
             self.validate()
             self.tail_covers_segment = self.size == 0
             return []
-        suffix, end = b"", self.size
-        while end and suffix.count(b"\n") <= n:
-            if len(suffix) >= MAX_TAIL_BYTES:
+        chunks: list[bytes] = []
+        suffix_bytes, newlines, end = 0, 0, self.size
+        while end and newlines <= n:
+            if suffix_bytes >= MAX_TAIL_BYTES:
                 raise SegmentReadError("audit tail exceeds its suffix byte bound")
             if self.frames is not None:
                 index = (end - 1) // FRAME_SIZE
@@ -216,7 +217,11 @@ class SegmentSnapshot:
                     if len(chunk) != end - start:
                         raise SegmentReadError("audit segment was truncated")
                 end = start
-            suffix = chunk + suffix
+            chunks.append(chunk)
+            suffix_bytes += len(chunk)
+            newlines += chunk.count(b"\n")
+        suffix = b"".join(reversed(chunks))
+        chunks.clear()
         self.validate(allow_append=True)
         if not suffix.endswith(b"\n"):
             self.report.problem(self.path, "incomplete_final_row")
