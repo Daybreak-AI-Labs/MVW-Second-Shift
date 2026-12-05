@@ -1476,6 +1476,49 @@ marker in the fixture. The vote-progress query selects no sealed fields.
 Live-run completion spent a median 246–548 ms settling spend. That span
 includes lock acquisition. The lock sub-timer missed the acquisition
 because it began after the context manager acquired the fence and row lock.
-Before changing completion, measure these waits separately without changing
-lock order. Verify recovery and audit consistency on an interrupted finish
-before treating fewer transactions as a safe improvement.
+The [follow-up trace](#live-run-finish-waits-at-the-authority-fence) measures
+these waits separately without changing lock order.
+
+### Live-run finish waits at the authority fence
+
+The spend meter now requires a readable enrollment record before changing
+it. If the first read failed and a second read succeeded, the former
+lenient read could build an update from an empty record and overwrite other
+enrollments. PostgreSQL now reads the record once, strictly, and writes it
+under the same row lock. File-backed deployments still check the stored
+record immediately before writing because an outside file edit does not
+take the app's advisory lock. The authority fence, lock order, and signed
+finish audit call are unchanged.
+
+The mixed fixture retained 500 pinned signed pages, 25 live agent workflows
+and one signed Teams decision per arm. The trace separates entry into the
+authority fence, the local mutex and OS file lock, PostgreSQL record lock
+setup, and elapsed time inside the fence until the record commit. These
+spans overlap and include host scheduling. They should not be added or
+interpreted as PostgreSQL engine execution time.
+
+| Arm in measurement order | Finish p95 | Slowest document p95 | Median time to acquire fence | Median record hold through commit |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline `ef42ae3` | 2.321 s | 7.089 s | 656 ms | 70 ms |
+| Strict snapshot `388dc42` | 1.784 s | 7.088 s | 198 ms | 52 ms |
+| Strict snapshot `388dc42` | 1.553 s | 7.019 s | 251 ms | 44 ms |
+| Baseline `ef42ae3` | 1.738 s | 6.815 s | 423 ms | 50 ms |
+
+All 2,000 documents, 100 agent workflows, and four Teams decisions completed.
+Every finish kept the same record lock setup and one payload write. All 50
+revised finishes performed one strict locked record read rather than two
+reads. Whole-request median driver counts fell from 28 to 27 execute calls
+and from 15 to 14 fetch calls. Median spend-settlement time fell from 766 to
+271 ms and from 562 to 351 ms. Finish p95 improved in both run orders.
+Slowest-document p95 was flat in one order and increased by 204 ms in the
+other. The wait reductions depend on shared load and scheduling, so the
+table does not imply the one statement alone accounts for every saved
+millisecond or improves hosted page latency. Only document connections were
+pinned. The workers that received live finishes varied across arms, and the
+shared CPU quota was throttled more in both revised arms.
+
+On the baseline, record lock entry took medians of 26–32 ms and connection
+checkout stayed near 0.02 ms. Waiting to enter the application authority
+fence was the larger delay. That fence is also used to protect authorization
+changes from racing an external action. The next completion work should
+remove partial commits and repeated work without removing that protection.

@@ -250,7 +250,16 @@ any Copilot lookup should agree with the saved outcome. Copilot does not
 submit agent-protocol requests. The current completion path checks the
 goal, writes the episode and final status, and then updates spend and audit
 separately. The report-only idempotency tests do not verify recovery of a
-live completion. [Live finish implementation](../maverick/external_agents.py) ·
+live completion. Both connection kits advise retrying live completion with
+the same goal ID and result. The current terminal-state refusal cannot
+confirm whether that first completion succeeded. First make the exact owned
+live goal, steps, episode, and completion receipt one transaction. Then use
+the receipt to resume spend and signed audit delivery without adding a
+second increment or audit entry. A repeat response must match the original
+request and authorized enrollment. A changed result or another agent must
+not be able to read or complete it. No new approval or required client key
+is needed. [TypeScript retry guidance](../kits/typescript/README.md) ·
+[.NET retry guidance](../kits/dotnet/README.md) ·
 [Live-run tests](../tests/new/test_run_reports_and_links.py).
 
 ## Release, load and external verification
@@ -1700,11 +1709,49 @@ health probes passed. The original SQLite records, settings, and eight
 audit history files stayed intact, with six agents and four pending
 approvals available for local testing.
 
-Next, separate wait to enter the spend-settlement authority fence from
-PostgreSQL row-lock setup and the work done under the locks. Keep the order
-and the authorization checks intact. Continue the live-completion recovery
-item and compare the unchanged Round 4 speed gates on the target resources
-before marking SS-12 complete.
+The [next pass](#forty-second-local-verification-pass) separates wait to enter
+the spend-settlement authority fence from PostgreSQL row-lock setup and the
+work done under the locks.
+
+## Forty-second local verification pass
+
+For SS-05, SS-07 and SS-12, live-run spend now refuses an unreadable initial
+enrollment record rather than building a write from an empty snapshot.
+After the store recovers, the spend update uses the saved values and keeps
+other agents' records intact. PostgreSQL validates that saved snapshot once
+under the existing row lock. The file-backed path keeps its additional
+check before writing. The authority fence, permission checks and signed
+audit call are unchanged. This protects the meter update, not recovery of a
+full live completion after a lost reply.
+
+The lock trace found 423–656 ms median to enter the baseline authority
+fence, versus 26–32 ms to enter the record lock. In two matched run orders,
+removing one locked PostgreSQL read lowered finish p95 from 2.321 to 1.784
+seconds and from 1.738 to 1.553 seconds. Slowest-page p95 did not improve
+consistently. All 2,000 documents, 100 agent workflows, and four Teams
+decisions completed. This is not a new hosted result.
+[Timing evidence](mvw-performance.md#live-run-finish-waits-at-the-authority-fence) ·
+[Storage and retry tests](../tests/new/test_external_agents_records.py).
+
+The exact `388dc42` wheel started cleanly on SQLite and encrypted PostgreSQL.
+Signed Chromium followed the exact native approval and live run, refused
+wrong-role and wrong-origin decisions and a different agent's finish, and
+reopened the same completed run after restart. One episode, the reported
+spend, token counts, and both verified audit entries survived. A separately
+enrolled agent with the same display label retained its existing run,
+credential status, and balance. PostgreSQL enforced row-level security on
+the goals and episodes and stored the run text as ciphertext. No Copilot
+behavior changed. Both PostgreSQL suites passed 5,381 tests with 63 skips
+each. Ruff and diff checks passed.
+
+The refreshed loopback sample preview passed both health probes and kept
+the original settings, SQLite rows and eight audit history files. Six
+agents and four pending approvals remain available for local testing.
+
+Next, make the world-model portion of live completion atomic under the exact
+owner and workspace check. Keep recovery open until an exact retry can also
+reconcile spend and signed audit delivery without duplication. Recheck page
+latency on the target resources before marking the Round 4 gates passed.
 
 ## Previous work carried forward
 
