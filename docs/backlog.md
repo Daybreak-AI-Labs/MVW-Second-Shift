@@ -4092,6 +4092,54 @@ controls. Syntax, Ruff and whitespace passed. The new cases await the
 write guards. The Factory writer and rollback proof are still open.
 The local preview did not change.
 
+## Eighty-eighth local verification pass
+
+For SS-05 and SS-10, the dormant `83b2b19` draft on
+`codex/factory-reservation-trust-guard` guards ordinary Trust restore
+and unregister. The exact marker in either stored record is enough to
+refuse the action before a trust or gateway write, audit, or drift
+change. The check stays under the existing operation locks and the
+effect fence used by installation writers. It is not a coordination
+guarantee for out-of-band database writers or uncoordinated replicas.
+Unreadable authority refuses the action with an unavailable response.
+Missing records keep their existing not-found response, and security
+containment protections and restrictive Block behavior are unchanged.
+
+Both focused SQLite postures passed 112 tests, with 12 PostgreSQL-only
+skips each. The new signed cases covered paired and single-record
+reservations, a tagged roster with ordinary managed trust, unreadable
+authority, missing records, and successful ordinary restore and removal.
+Existing protected-release, trust administration and reviewed Copilot
+control checks also passed. Repository Ruff and whitespace checks passed.
+Two additional fake-model checks per posture passed for ordinary Factory
+retirement and updating the existing enrollment from a later version.
+
+The same 16 signed cases passed in each posture against a disposable
+PostgreSQL 16 installation using restricted logins and the actual named
+record table. Refused actions left the stored record revisions unchanged.
+Successful ordinary changes persisted when read through fresh connection
+pools. This was serial fixture verification, not a load or concurrency
+test. The disposable database was removed.
+
+On the installed SQLite wheel, signed Chromium repeated both refusals
+for all four reservation shapes across a clean restart. They returned
+the same sanitized conflict, preserved the stored records, and did not
+change audit, incidents, keys, or drift history. Viewer, Auditor and
+Responder could not perform either action. An Administrator restored
+an ordinary enrollment through the signed API and the change persisted.
+On the native Outside agents page, Undo sent no remove request. The
+confirmed removal sent one request after the undo window and remained
+saved through a second restart. The Auditor verified exactly two signed
+trust events. All three process starts passed liveness and readiness.
+
+Responder Resume and protected Release, Fleet and scheduled controls,
+rollback, and the Factory staging writer are separate gates. The
+tests-only draft `d315cca` specifies eight signed native Resume cases,
+including a reservation that is first visible inside the revocation
+writer's lock. Syntax, Ruff and whitespace passed. The new cases await
+the Resume guard and have not run. No writer was enabled and the local
+preview did not change.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
