@@ -939,3 +939,44 @@ four also trailed both stock runs. The experiment rules out these caps
 as a reliable way to distribute the burst, so the dashboard keeps the
 stock accept behavior. The hosted 5.19-second comparison still needs the
 separate application and PostgreSQL resource budgets.
+
+### Policy checks before rendering
+
+Home, Outside agents and Approvals now run the workspace, MFA and visibility
+checks at the start of the same worker call that renders each page. Identity
+verification and tenant binding still finish first. Outside agents reads its
+optional query filters after those checks. The trace verified one policy
+database checkout and both policy checks on every sampled request. It sampled
+13 signed requests per page in each arm. Each request used three worker calls
+with the change and four on `f88dcbd`.
+
+Each burst used 500 simultaneous signed page requests, 25 live-agent workflows,
+one local Teams decision and four per-worker listeners with four display slots
+each. The dashboard, PostgreSQL and the driver shared four CPUs. Every page,
+agent workflow and Teams decision completed in all four runs.
+
+| Pair and run order | Home p95 | Outside agents p95 | Approvals p95 | Page queue p95 | Pages under 2 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First pair, baseline | 6.86 s | 6.86 s | 7.00 s | 6.61 s | 63 / 500 |
+| First pair, combined | 6.35 s | 6.29 s | 6.39 s | 5.93 s | 99 / 500 |
+| Second pair, combined | 6.09 s | 5.87 s | 6.03 s | 5.67 s | 78 / 500 |
+| Second pair, baseline | 6.17 s | 6.22 s | 6.19 s | 5.88 s | 87 / 500 |
+
+The slowest page p95 fell by 609 ms in the first pair and 125 ms in the second.
+Median time from page admission to response headers moved from 231 to 183 ms
+and from 169 to 160 ms. The p95 of those sampled times moved from 404 to 432 ms
+and from 418 to 394 ms. The hosted 5.19-second comparison still needs separate
+application and database resource limits.
+
+On the default shared listener, all 100 simultaneous pages finished within
+1.01 seconds. The slowest page p95 was 994 ms. With 500 active people and 100
+agents, all 2,000 pages finished within one second and the slowest page p95
+was 81 ms. All 400 screens, 400 run reports and ten local Teams decisions
+completed without errors. These checks shared the Cloud CPU quota.
+
+The first serial run completed 71 of 72 calls under 200 ms. Each page and
+agent call met the target. One Teams decision took 232 ms. In the matched
+repeat on the default shared listener, the baseline reached 70 of 72 calls
+under 200 ms, with two Teams decisions over the limit and a maximum of 229 ms.
+The updated build completed all 72 calls under 200 ms, with a maximum of
+184 ms on a Teams decision.

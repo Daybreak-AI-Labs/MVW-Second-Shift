@@ -18,6 +18,7 @@ import secrets
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import unquote
@@ -43,6 +44,8 @@ from .auth import (
     SELF_AUTH_SIGNIN_RECOVERY_PATHS,
     SELF_AUTH_WEBHOOK_PATHS,
     _authenticate_request,
+    _check_display_page_access,
+    _verify_and_bind_identity,
     caller_role,
     constant_time_equals,
     has_global_permission,
@@ -661,11 +664,39 @@ async def enforce_expected_workspace_tenant(
         )
 
 
+_DISPLAY_POLICY_ENDPOINTS: list[Callable[[Request], HTMLResponse]] = []
+
+
+def _checks_policy_before_render(request: Request) -> bool:
+    endpoint = request.scope.get("endpoint")
+    return (is_read_only_display_page(request.scope)
+            and any(endpoint is checked for checked in _DISPLAY_POLICY_ENDPOINTS))
+
+
+def _display_page_with_policy(render: Callable[[Request], HTMLResponse]) -> Callable[[Request], HTMLResponse]:
+    """Guard a read-only GET before it reads data or renders its template."""
+    # Keep a Request-only signature so page-specific input validation stays
+    # behind the policy check. Preserve the name for reverse routing.
+    def checked(request: Request) -> HTMLResponse:
+        if _checks_policy_before_render(request):
+            _check_display_page_access(request, request.state.display_policy_principal, enforce_page_visibility)
+        return render(request)
+
+    checked.__name__ = render.__name__
+    checked.__qualname__ = render.__qualname__
+    checked.__doc__ = render.__doc__
+    _DISPLAY_POLICY_ENDPOINTS.append(checked)
+    return checked
+
+
 async def _require_dashboard_access(
     request: Request = None,  # type: ignore[assignment]
     websocket: WebSocket = None,  # type: ignore[assignment]
 ) -> None:
     if request is not None and is_read_only_display_page(request.scope):
+        if _checks_policy_before_render(request):
+            request.state.display_policy_principal = await _verify_and_bind_identity(request, websocket)
+            return
         # These GETs have no expected-workspace write check. Both current
         # policy reads can run in order on one worker after the tenant is pinned.
         await _authenticate_request(request, websocket, page_check=enforce_page_visibility)
@@ -1869,9 +1900,8 @@ app.add_middleware(_TenantPinningMiddleware)
 
 
 @app.get("/external-agents", response_class=HTMLResponse)
-def external_agents_page(
-    request: Request, level: str = "", platform: str = "", add: str = "", connect: str = "",
-) -> HTMLResponse:
+@_display_page_with_policy
+def external_agents_page(request: Request) -> HTMLResponse:
     """Outside-agent console: one roster of agents found on other platforms,
     added here and connected, with the add form, access keys and the guided
     connect path. ``level`` and ``platform`` filter the roster; ``add`` is the
@@ -1880,6 +1910,9 @@ def external_agents_page(
     from maverick import connect_guide, entra_directory, outside_roster, starter_rules
     from maverick import external_agents as xa
 
+    query = request.query_params
+    level, platform = query.get("level", ""), query.get("platform", "")
+    add, connect = query.get("add", ""), query.get("connect", "")
     enabled = xa.enabled()
     agents = xa.roster()
     claimed = frozenset(str(agent.get("external_ref") or "").casefold() for agent in agents) - {""}
@@ -2186,6 +2219,7 @@ def _approval_queue_context(approvals: list, request: Request | None = None, *, 
 
 
 @app.get("/approvals", response_class=HTMLResponse)
+@_display_page_with_policy
 def approvals_page(request: Request) -> HTMLResponse:
     """Actions waiting for a person to approve or reject.
 
@@ -2212,6 +2246,7 @@ def approvals_page(request: Request) -> HTMLResponse:
 
 
 @app.get("/", response_class=HTMLResponse)
+@_display_page_with_policy
 def home(request: Request) -> HTMLResponse:
     """What needs the signed-in person today (see ``home_page``)."""
     from .home_page import build

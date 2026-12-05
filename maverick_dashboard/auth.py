@@ -1245,6 +1245,14 @@ def _check_display_page_access(
     page_check(request)
 
 
+async def _verify_and_bind_identity(
+    request: Request | None, websocket: WebSocket | None,
+) -> VerifiedPrincipal | None:
+    principal, pin_choice = await _verify_off_loop(request, websocket)
+    _bind_identity(request if request is not None else websocket, principal, pin_choice)
+    return principal
+
+
 async def _authenticate_request(
     request: Request | None, websocket: WebSocket | None,
     *, page_check: Callable[[Request], None] | None = None,
@@ -1254,12 +1262,11 @@ async def _authenticate_request(
         or route_path(request).startswith("/api/v1/external/")
     ):
         return None  # probes and external integrations have no browser principal
-    principal, pin_choice = await _verify_off_loop(request, websocket)
+    principal = await _verify_and_bind_identity(request, websocket)
     connection = request if request is not None else websocket
-    bound = _bind_identity(connection, principal, pin_choice)
     # The worker's copied context carries the workspace pinned by this task.
     if page_check is not None and request is not None:
         await run_in_threadpool(_check_display_page_access, request, principal, page_check)
-    elif bound:
+    elif principal is not None and connection is not None:
         await run_in_threadpool(_enforce_workspace_policies, connection, principal)
     return principal
