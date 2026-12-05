@@ -1633,14 +1633,14 @@ def approval_state(request: Request, approval_id: int) -> dict:
     approval = world.get_approval(approval_id)
     if st is None or approval is None:
         raise HTTPException(status_code=404, detail="no such approval")
+    from maverick.channel_approvals import FACTORY_RELEASE_PROVENANCE
+
     from .approval_decisions import own_request_note
 
     who = _supervisor(request)
     own = bool(st.get("requested_by")) and st.get("requested_by") == who
-    # What is actually enforced: the person who asked may approve unless
-    # someone else must (the separate-approver rule for a high-risk request,
-    # or two-person approval without self-approval); the note says why.
-    note = own_request_note(world, approval, who) if own else ""
+    # Factory also bars the last editor, who may not be the requester.
+    note = own_request_note(world, approval, who) if own or approval.provenance == FACTORY_RELEASE_PROVENANCE else ""
     from maverick.safety.dual_control import includes_person
 
     return {**st, "your_approval_recorded": includes_person(st.get("approvers", []), who),

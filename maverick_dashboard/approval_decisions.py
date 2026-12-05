@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from maverick.channel_approvals import (
     CONFIRM_RISKS,
+    FACTORY_RELEASE_PROVENANCE,
     SETTINGS_PROVENANCE,
     ChannelApprovalRefused,
     approval_requires_acknowledgement,
@@ -260,14 +261,19 @@ def other_eligible_approvers(world, approval, requester: str) -> list[str]:
 
 
 def own_request_note(world, approval, viewer: str) -> str:
-    """What the person who asked is told when their approval can't settle it.
+    """Why this viewer cannot approve a request they helped prepare, or ``""``.
 
-    ``""`` for anyone else, or when the requester may approve. With one
-    approver, the separate-approver rule (``[approval] separate_approver``);
-    with two or more, the requester's vote counts only when ``[security]
+    A Factory release always needs someone other than the last editor or
+    submitter. For other requests, check only the requester. With one approver,
+    use the separate-approver rule (``[approval] separate_approver``). With two
+    or more, the requester's vote counts only when ``[security]
     allow_self_approval`` is on."""
     who = " ".join(str(viewer or "").split())
-    if not who or who != " ".join(str(getattr(approval, "requested_by", "") or "").split()):
+    if not who:
+        return ""
+    if getattr(approval, "provenance", None) == FACTORY_RELEASE_PROVENANCE:
+        return separate_approver_refusal(world, approval, who)
+    if who != " ".join(str(getattr(approval, "requested_by", "") or "").split()):
         return ""
     if max(1, int(getattr(approval, "approvals_required", 1) or 1)) > 1:
         from maverick.safety.dual_control import allow_self_approval
