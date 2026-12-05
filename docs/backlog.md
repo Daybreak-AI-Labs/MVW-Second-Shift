@@ -189,9 +189,12 @@ An access-gated item stays open until an authorized environment is available.
     resume the listed pauses. The separate roster Pause, Resume and Undo
     buttons still apply to the selected records individually.
 11. To try Fleet **Pause**, choose a sample group and enter a reason before
-    selecting **Review group**. Confirm the displayed IDs and reason, or
-    cancel without changing the group. Editing the reason requires a new
-    review. The result shows each target separately.
+    selecting **Review group**. A platform such as **Microsoft Foundry** can
+    be selected even when its agents are not on the current roster page.
+    Confirm only the displayed IDs and reason, or cancel without changing
+    the group. Editing the group or reason requires a new review. If there
+    are no eligible targets, choose a different group. The result shows
+    each target separately.
 12. As an administrator, choose **Settings** in Copilot. Pick a named section
     or platform card, choose **Find in Settings**, then **Open Settings**.
     The panel opens at that exact heading. Any edit still uses the native
@@ -2955,21 +2958,66 @@ Confirming a specific stop occurrence requires a separate authority check.
 Deployment-wide writes in Copilot remain open and must keep those same
 review, scope, role and audit requirements.
 
-**Open · P1 · Review a platform across the whole Fleet.** Native group review
+**P1 · Review a platform across the whole Fleet.** Native group review
 already computes exact targets in the current workspace, but its platform
-picker comes from the current roster page. An operator needs to select a
+picker came from the current roster page. An operator needs to select a
 platform even when its agents are on a later page, keep that scope during
-pagination, and see the same exact review and per-agent outcome. A separate
-local candidate uses the public platform options without extra reads.
-Ten focused tests passed in each posture. Signed browser cancellation,
-apply and restart with the exact target still need verification before the
-change ships. Copilot group controls remain open.
+pagination, and see the same exact review and per-agent outcome. The
+[following pass](#sixty-fourth-local-verification-pass) carries this work
+forward. Copilot group controls remain open.
 
 For SS-12, the next mixed-load driver now has a draft check for completed
 client writes. It rejects reconnects, late or missing writes, and different
 launch timing across the compared builds. Twelve fake-fixture cases passed.
 Real socket ownership, saved receipts, and the mixed run itself remain
 open. There is no new latency measurement from this pass.
+
+## Sixty-fourth local verification pass
+
+For SS-07, the **Group** picker in Agent controls shows the supported platforms
+up front and retains the choice while the roster changes pages. It uses
+public platform names and makes no new provider or roster request. **Review
+group** still computes the exact eligible targets in the current workspace.
+Changing the group or action requires a fresh review. An empty platform
+does not widen the selection or write anything. Neither access rules nor
+Copilot group actions changed.
+[Platform choice and scope tests](../tests/new/test_fleet_platform_scope.py).
+
+Signed Chromium exercised installed `b56911a` with a responder, a viewer,
+and an auditor on SQLite. The first page held 100 native owners, with the
+tested Foundry agent on the second page. Foundry stayed selected across
+Next and Previous. An empty Workday group showed no match and left Apply
+disabled. Switching from Foundry to Custom and back invalidated the old
+review. Cancel produced no write or signed Pause record. A fresh review
+and one confirmed Pause changed only the exact Foundry agent. After cold
+restart, it was still paused, the same-name Custom agent was still active,
+and the auditor verified the matching signed record. The viewer could not
+review or apply, and the fixture did not contact any providers.
+
+On encrypted PostgreSQL with row-level security enforced, a reviewed
+selection also retained its exact ID and reason while paging in either
+direction. A second workspace's same-name Foundry agent remained active.
+Its own responder could review only that workspace's target and could not
+open the original workspace's exact record. A viewer could not review or
+apply. After restart, the authorized Pause remained in place and the
+auditor verified the same signed record. No provider was contacted.
+
+Both full PostgreSQL suites passed on `b56911a` with 5,798 passed and
+63 skipped in each. Ruff and browser script syntax validation passed.
+After restart, the local preview served the matching script and all ten
+platform options. Both health probes passed. The sample's SQLite rows,
+settings, and eight Audit history files were preserved. No group action
+was sent to the sample preview.
+
+The native emergency-stop receipt follow-up remains open. A separate draft
+passed 15 offline cases separating the verified current state from the
+receipt on a rejected, interrupted, or partially applied request. It still
+needs integration, signed browser and restart checks, and both full suites.
+
+For SS-12, a second draft adapter checks that client connections are owned
+by the intended local workers before the mixed run. Five fake-fixture
+cases passed. Live connection capture, timing impact, and saved receipts
+still need verification. No benchmark ran in this pass.
 
 ## Previous work carried forward
 
