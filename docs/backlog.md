@@ -6153,16 +6153,85 @@ and whitespace checks passed.
 
 For SS-09 and SS-12, **P1 · Remove unused reads from the empty My agents
 page**. The empty page does not render the weekly note status, but the
-native handler still dispatches it after loading the owned list. Count the
-status call on signed zero- and one-card requests. If the empty-view read
-is unnecessary, skip only that read. Preserve the same empty-state HTML,
-verified role checks, real one-card weekly note status and exact Copilot
-behavior. Use longer balanced sparse samples and a same-build control.
-The trial does not require promoting the enrollment snapshot. Do not infer
-recovery of the prior hosted result from this route alone.
-Native, Copilot and restart evidence is pending.
+baseline handler dispatched it after loading the owned list. Preserve the
+same empty-state HTML, verified role checks, real one-card weekly note
+status and exact Copilot behavior. This change is independent of promoting
+the enrollment snapshot. Do not infer recovery of the prior hosted result
+from this route alone.
+[Verification](#one-hundred-and-twenty-eighth-local-verification-pass) ·
 [Page handler](../maverick_dashboard/my_agents_page.py) ·
 [Empty page template](../maverick_dashboard/templates/my_agents.html).
+
+## One hundred and twenty-eighth local verification pass
+
+For SS-09 and SS-12, candidate `e1b4210` skips the weekly-note status check
+only when a successful strict ownership lookup returns no cards. It removes
+the thread-pool dispatch and the note configuration and readiness checks
+from that response. The empty-state copy already omitted the note. People
+with cards still see the same note at the same permission level. There is
+no change to note scheduling or delivery, ownership authority, private
+response headers, unreadable-roster handling, or exact Copilot navigation.
+
+The baseline failed the signed no-owned-cards case because it called the
+note status once for a same-email user with a different directory ID, even
+though the page properly hid the card. Tests-only child `118c2aa` verifies
+the candidate makes zero status calls on that route and one on the original
+owner's one-card page, where the note schedule still renders. The full suite
+reported 5,732 passes and 384 skips in each secure-default posture with
+`python -m pytest -q -n 3 --dist loadfile --timeout=90` and
+`MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff
+and whitespace checks passed. [Signed page tests](../tests/new/test_my_agents_page.py).
+
+SQLite completed 768 signed native full-page requests across four starts,
+with 96 measured responses per role per start and the role order reversed
+in the second pair. The real note status calls fell from one to zero for
+the empty page and stayed at one for a populated page. Normalized response
+bodies and saved state matched. The two empty-page p95 pairs were 16.7 to
+66.7 ms and 13.9 to 13.9 ms, while the median changed by +1.5 and −0.5 ms.
+The unchanged one-card path nevertheless improved at p95 by 14.5 and 2.7 ms
+in the two comparisons. The two baseline starts, with different role order,
+also differed at p95. Six empty responses in the first candidate start
+exceeded 50 ms, versus none in the other empty-page starts. These
+measurements do not establish a repeatable SQLite latency improvement or
+isolate a cause for the tail. No timing was discarded. This is not the
+hosted mixed workload or the Round 4 speed gate.
+
+Restricted PostgreSQL 16 also completed 768 full signed responses.
+The real note-status dispatches fell from one to zero on empty pages and
+stayed at one on populated pages. An active saved schedule still rendered.
+The joined authority, enrollment display, Drift and Watch SQL and pool
+checkouts were unchanged. There were no delivery, ledger, business or
+session changes. Empty-page p95 went from 46.2 to 44.8 ms and from 50.7 to
+41.0 ms. The median rose in the first order and fell in the second, and
+the unchanged one-card path moved by −26.7 and +41.4 ms at p95. The physical
+evidence shows less work for the empty page, not a reliable speedup across
+backends. The shared preview was not updated.
+
+An installed Chromium build used the actual local sign-in callback with a
+synthetic provider and two signed Viewer sessions. The same-email different-ID
+Viewer saw no cards or note and no status calls, even with a copied card
+fragment. The owner saw one card and the configured Thursday 13:00 UTC note
+with one status call. Copilot opened the owner's exact card and gave the same
+private refusal for the nonowned and missing IDs. Original cookies, matching
+views, enrollment and configuration bytes, and the signed audit chain all
+verified after a cold start. No email delivery, browser write or real
+provider ran. This was functional verification, not browser timing.
+
+For SS-09 and SS-12, **P1 · Profile pending requests on populated My agents
+pages**. The page creates a World instance and reads the workspace's pending
+approvals before showing each owner's counts. Source review found that the
+PostgreSQL open runs current backend, login, migration, and row-policy
+checks before the pending query. Separate those phases from the scoped
+query, pool checkout and decoding in a signed 0-, 1- and 12-card fixture.
+If initialization is material, preserve the current backend config,
+tenant, encryption, and availability checks in any alternative. The
+dashboard's existing instance cache does not by itself prove that parity.
+Keep the approval read fresh and the unavailable state for corrupt records.
+Check exact owned counts, inaccessible and unrelated requests, Copilot
+navigation, and restart. Do not replace the decoded read with a raw count
+that misses record errors. Profile, browser and timing evidence are pending.
+[Owned cards](../maverick/agent_owners.py) ·
+[Dashboard storage](../maverick_dashboard/_shared.py).
 
 ## Previous work carried forward
 
