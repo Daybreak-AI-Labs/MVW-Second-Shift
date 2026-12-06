@@ -6004,9 +6004,90 @@ the same local SQLite and restricted PostgreSQL fixtures. Require a
 repeatable p95 improvement for twelve cards with no material regression for
 one. Verify the native page and existing exact Copilot link across restart.
 The Copilot lookup already skips model summaries and should remain unchanged.
-Read counts, latency and browser evidence are pending. This does not replace
-the Round 4 gates. [Owner views](../maverick/agent_owners.py) ·
+The candidate reduces repeated reads and improves twelve-card latency. The
+comparison gate is still open and the sample preview was not updated. This
+does not replace the Round 4 gates.
+[Verification](#one-hundred-and-twenty-sixth-local-verification-pass) ·
+[Owner views](../maverick/agent_owners.py) ·
 [Model register](../maverick/model_register.py).
+
+## One hundred and twenty-sixth local verification pass
+
+For SS-09 and SS-12, baseline `d1bd6ee` listed the governed model register
+once per card on **My agents**. In the first signed regression, two visible
+owned cards caused two listings. Candidate `d205af9` reads the bounded
+register once inside that response after selecting the owner's cards. It
+uses the same workspace-bound store and per-agent rules for current links
+and open findings. Zero cards still read no model records. The single-card
+path, weekly summaries, and exact Copilot lookup keep their existing reads.
+This is not a cross-request cache or a joint transaction with the roster.
+
+In the signed SQLite native HTTP comparison, the physical model listings
+for 0, 1 and 12 cards went from 0, 1 and 12 to 0, 1 and 1. Each listing
+read the same 40 saved model records. Inputs, signed users and normalized
+page bodies matched across 384 measured documents from four clean starts,
+with the original and candidate run in both orders. The twelve-card p95
+fell from 299.6 to 62.4 ms in one order and from 391.6 to 76.1 ms in the
+other. Two sparse checks missed the predeclared bound. One card went from
+46.6 to 53.4 ms in the first order, and zero cards went from 19.8 to 25.2 ms
+in the reverse order despite neither build listing models for zero cards.
+The sparse gate did not pass. The large-card result is not evidence that
+response times stayed within the bound for every owner.
+
+In restricted PostgreSQL 16 with forced row-level security, the actual model
+SELECT and pool checkout counts both fell from 0, 1 and 12 to 0, 1 and 1.
+The signed full-page responses matched after normalization. On the native
+HTTP comparison, twelve-card p95 went from 446.8 to 272.8 ms and from 399.9
+to 328.3 ms in the two orders. The second gain was 17.9%, below the local
+20% comparison target. The zero-card checks missed the sparse bound in both
+orders, and the one-card check missed it in the reverse order. The first
+baseline process had one extra untimed fingerprint request per role before
+the same four warmups. Keep the local comparison gate open. These were local
+single-page tests, not the hosted mixed workload or Round 4 speed gates.
+
+A separate SQLite calibration kept the baseline code unchanged for all four
+starts and measured 256 signed zero- and one-card responses. One-card p95
+still moved by +16.1 and +16.7 ms while both medians fell slightly, and a
+zero-card p95 moved by +10.0 ms in one order. No shared CPU quota throttling
+was observed in the sampled cells. This setup can produce sparse tail
+shifts without a code change. That does not establish the cause of the
+original comparison misses or waive those misses. For the next pass, size
+the sparse-tail variation separately before making a rollout decision.
+
+An installed Chromium build exercised four Viewer identities through the
+real local sign-in callback with an offline synthetic provider. It showed
+the exact open model counts and names for two linked identities sharing an
+email, an email-only owner, and a person with no owned cards. Acknowledged
+and unrelated findings were absent. Copilot opened the exact permitted
+cards, and refused a neighbor just as it refused a missing ID. A cold
+process restart kept the original signed sessions, unchanged saved model
+records, and the valid signed audit chain. This verified functionality and
+persistence, not browser-paint timing. The shared sample stayed unchanged.
+
+The tests-only child `20050c6` checks current and historical assignments,
+open and acknowledged findings, exact same-label and same-email ownership,
+no unnecessary sparse reads, and the unchanged exact Copilot link. A
+register outage shows **Could not be read** for the affected Model sections
+and the next request can recover. A malformed finding on one model does
+not hide a different agent's readable findings. The full suite reported
+5,722 passes and 384 skips in each secure-default posture with
+`python -m pytest -q -n 3 --dist loadfile --timeout=90` and
+`MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff
+and whitespace checks passed. [Signed page tests](../tests/new/test_my_agents_page.py).
+
+For SS-09 and SS-12, **P1 · Profile the two enrollment reads on one owned
+card**. Source review found two strict enrollment sidecar reads after
+ownership selection, one for the agent's drift and one for its saved
+platform status. Count those separately from the joined authority read.
+If material, compare sharing just the two display reads inside one native
+response. Keep the joined ownership authority and exact Copilot path
+unchanged. Verify model and platform facts, stale and replaced enrollment
+behavior, and independent unavailable states before timing. Include a
+same-build sparse control, full signed response p95 and cold restart.
+Counts, timings and browser evidence for this next item are pending.
+[Owner card](../maverick/agent_owners.py) ·
+[Drift readers](../maverick/agent_drift.py) ·
+[Platform reader](../maverick/agent_watch.py).
 
 ## Previous work carried forward
 
