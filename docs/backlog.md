@@ -7428,6 +7428,68 @@ and fallbacks, label modes and titles, and the once-a-minute relative
 label update. This is a new hypothesis. The Added-only roster did not
 exercise it.
 
+## One hundred and forty-eighth local verification pass
+
+**SS-12 · P1 · Measure timestamp formatting on a connected roster.**
+Used the unchanged installed `4485511` wheel on a guarded encrypted
+SQLite fixture with 24 Connected agents across six platforms and 26
+waiting approvals. The local seed wrote each agent's contact with the
+existing bookkeeping helper. The stored dates were 25 hours to 25 hours
+23 minutes old at setup, so they stayed in the same relative day. No
+agent held an access key. The display confirmed the exact 24 saved
+timestamps, localized absolute titles, the visible relative label and
+the whole-roster 0 Watched, 0 Added and 24 Connected counts.
+
+Twelve warm native Outside agents visits used a signed approver and
+Chromium 156.0.8078.79 at 1360 × 850, en-US and UTC with dark Glass.
+They did not instrument the formatter. CSS, UI script and Manrope had
+zero transfer with positive decoded size on every visit. Document
+completion took 35.0 ms at the median. FCP took 546 ms from navigation
+(480–720 ms), or 508 ms after the same visit's document completed at
+the median (451–684 ms). Latest LCP at the fixed load-plus-400 ms
+cut matched FCP. One of 104 warm CPU quota periods was throttled for
+0.364 ms. These are local Connected-only observations, not an
+estimate of the effect of adding timestamps to the earlier Added-only
+roster. Timing report SHA-256
+`ad71023d9ce2922fde08add125acde7cf1b1686a833c1d137008e03e736b5779`.
+
+The separate attribution run alternated three visits that timed only
+the first native timestamp pass and three that also wrapped the Intl
+calls during that pass. In all six, formatting finished before FCP
+within the 8 ms clock tolerance. The scope-only median was 54.8 ms
+(35.7–57.4 ms). The wrapped median was 32.1 ms (22.4–63.9 ms).
+These wall times cannot establish instrumentation overhead or CPU cost.
+Every wrapped visit made 24 default-zone date formatter constructions,
+24 relative formatter constructions and 48 browser locale-support
+checks. The median bounded sums were 3.0 ms for date construction,
+0.8 ms for relative construction and 25.7 ms for locale checks.
+The locale sums ranged from 15.5 to 48.1 ms, with only three to seven
+nonzero clock intervals per visit. They are a noisy attribution lead,
+not a promise of 25.7 ms saved. Attribution report SHA-256
+`67e50e69c89e75cdeff4373573d60cf5f7aef97bb9d1a01286a69525e1d6d8c0`.
+
+Signed native role checks confirmed all 24 saved timestamps and titles,
+the exact four matching rows in the Copilot Studio platform filter,
+unchanged totals, and admin-only management controls. The roster,
+approval, Audit and session state were unchanged across measurements.
+No browser activity wrote records or contacted a provider. The isolated
+app and browser shut down and their fixture state was removed. The
+Outside roster, display access and Copilot startup tests passed 44 with
+three skipped on this unchanged build. No app code, active preview,
+or hosted performance claim changed.
+
+**Next · SS-12 · Test reusing the browser locale choice within one
+timestamp pass.** Use the Connected fixture and keep all 24 rows fixed.
+Measure a matched whole-pass control or a narrow paired native change
+that avoids repeating only the same supported-browser locale lookup
+inside a single synchronous `mvFormatTimes(root)` invocation. Keep
+formatter construction, translated-interface selection, explicit zones,
+standalone helpers, fallback text and minute refresh behavior unchanged.
+No result may survive into another pass or a changed locale. Verify
+visible labels, hover titles and `datetime` across supported and
+fallback languages before comparing unwrapped paint. Do not claim a gain
+from constructor or locale call counts alone.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
