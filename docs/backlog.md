@@ -6303,9 +6303,10 @@ proof. Verify restricted startup, unreadable or outdated policy and
 startup failure, native owned tallies, Copilot read-only links and restart.
 Measure actual catalog calls and pool checkouts and then compare full
 native responses with the same signed fixture. Keep the existing decoded
-query. Separately verify how an owned World closes before changing its
-lifetime, and never close a borrowed tenant instance.
+query. Verify how an owned World closes before changing its lifetime, and
+never close a borrowed tenant instance.
 [Candidate](#one-hundred-and-thirtieth-local-verification-pass) ·
+[Pool lifetime](#one-hundred-and-thirty-first-local-verification-pass) ·
 [PostgreSQL storage](../maverick/world_model_backends/postgres.py).
 
 ## One hundred and thirtieth local verification pass
@@ -6377,6 +6378,57 @@ reported 5,741 passes and 384 skips in each secure-default posture with
 `MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff
 and whitespace checks passed. [Batch policy tests](../tests/new/test_postgres_batch_rls.py) ·
 [Existing policy tests](../tests/core/test_postgres_rls_unit.py).
+
+## One hundred and thirty-first local verification pass
+
+For SS-09 and SS-12, unchanged runtime `d6d01c0` creates a private World
+and PostgreSQL pool when a populated **My agents** request reads pending
+approvals. It returns the transaction's checkout, including on error.
+Although the page does not explicitly call `close()`, the installed
+pool driver can stop its workers on finalization. The diagnostic asked
+whether those request-created objects, sessions or workers accumulate.
+
+A restricted PostgreSQL 16 fixture ran 54 healthy signed requests across
+zero-, one- and twelve-card views, plus a simulated pending-read error and
+recovery. Requests were serial, with two warmups and 16 repeats per role.
+The tracer held only weak references to the new Worlds and pools and did
+not force garbage collection. None of the 38 request-created World and
+pool pairs stayed alive at the first observed response checkpoint or the
+later idle checks. The intentionally cached dashboard World stayed alive.
+After warmup, the watched application role had exactly nine idle database
+connections, none active or idle in a transaction, between requests and
+after up to three seconds idle. The process held ten threads including
+eight pool threads. After the test process exited, the connection count
+returned to the parent baseline of five. No explicit close was observed
+inside the signed request path.
+
+Exact owner totals, unrelated provenance and owner exclusions, and the
+unavailable state and fresh-request retry all held. Encrypted records,
+session data and audit bytes stayed unchanged. No product code or shared
+preview was changed. Earlier signed Chromium and both full test modes
+remain the latest build verification for this same runtime. The serial
+test shows repeated pool creation but no retained growth in this fixture.
+It does not establish pool lifetime during peak concurrency. An explicit
+close is not warranted by these observations alone. It could add a worker
+join to the request, or a WAL checkpoint on SQLite. Any future cleanup
+must distinguish fresh Worlds from cached or borrowed ones.
+
+For SS-12, **P1 · Run a scaled local mixed workload after the World
+changes**. Use 100 signed synthetic users and 25 synthetic agents paced
+over 120 seconds, with five verified local Teams decisions. The fixed
+schedule is 400 page reads and 100 screen-and-report turns. Do not execute
+the synthetic tools or send provider messages. Reuse reviewed credential
+issuance, verified signing, and exact audit, approval and terminal counter
+reconciliation. Use an isolated native listener for full HTTP latency.
+Record planned and actual offer times, successful completions per second,
+full-response p50 and p95 by route, failures, retries and drain time. Do
+not replace missed offers. The local app, database and driver share a
+four-CPU quota. This is a reduced diagnostic workload, not the Round 4
+gate or the historical hosted 5.19-second mixed HTTP measurement. Those
+still require matched settings, separate resources and authorized access.
+Schedule accounting is prepared. The guarded launcher, durable
+reconciliation and run evidence remain open.
+[Round 4 targets](../handoff/codex-round-4.md).
 
 ## Previous work carried forward
 
