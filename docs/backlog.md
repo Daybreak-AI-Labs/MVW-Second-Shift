@@ -361,6 +361,19 @@ Other in-panel confirmations and live-provider checks remain open.
 [Native Settings navigation](../maverick_dashboard/static/second-shift-settings.js) ·
 [Settings tests](../tests/new/test_settings_page.py).
 
+For SS-08, **P1 · Review the full effect of turning on a platform**.
+Enabling a new platform while scheduled checks are paused can resume the
+global schedule, but the current confirmation names only the selected
+platform. Show the effect on every enabled platform before the administrator
+confirms. If another save changes that effect during review, refuse the
+stale save and let the administrator review again. Cancel must change
+nothing. Preserve existing permissions, locks and audit requirements.
+Verify enabled and paused schedules, simultaneous edits, denied roles,
+audit failure and retry. In a signed browser, test the native card and
+Copilot's existing exact link across desktop, mobile and restart. No new
+in-panel write or real provider is required. Implementation and evidence
+are open. [Platform editor](../maverick/editable_settings.py).
+
 For SS-05 and SS-10, **P1 · Keep a Factory release bound to its own
 enrollment**. A Factory approver needs assurance that a first release
 creates its own enrollment rather than changing an independent one with the
@@ -5159,6 +5172,60 @@ independent signature check passed, verification did not write, and the
 Factory record remained waiting and unenrolled. No public proof route,
 provider, access key or publishing was enabled. The fixture was removed
 and the sample preview did not change.
+
+## One hundred and ninth local verification pass
+
+For SS-06 and SS-10, dormant runtime `f75cfa7` adds a private retry
+path for already accepted Factory votes. It reads one committed,
+bounded workspace snapshot and checks the identity, order and saved
+audit addresses of the full set before writing. It refuses a legacy
+unaddressed delivery, malformed or duplicate addresses, or an addressed
+vote after a still-pending older vote. It does not search for old audit
+rows or backfill them. Pending votes are processed by saved occurrence
+time and stable vote ID. The exact vote is reread before each append, and
+opaque rejection metadata is opened only when delivering its own vote.
+If a later vote cannot be delivered, earlier acknowledgments stay
+durable. An already acknowledged set is a read-only retry.
+
+The `codex/factory-signed-ordered-drain` candidate, with tests-only
+child `cd3f96e`, passed all 13 new SQLite cases in both default and
+secure modes. Run `python -m pytest -q tests/new/test_factory_signed_audit_drain.py`
+on that branch. The cases include ordered interruption and retry,
+legacy and duplicate markers, invalid vote IDs and times, an empty or
+wrong-scope read, and a real rejection reason in the signed row.
+The full `python -m pytest -q -n 3 --dist loadfile --timeout=90` run
+passed with 5,815 tests and 381 skips in each posture. Ruff and
+whitespace checks passed.
+
+Five cases passed in each posture on isolated PostgreSQL 16 with
+forced row-level security and a size-eight pool. A late guard refusal
+rolled back the first acknowledgment after its real database update,
+leaving both delivery markers unset and stopping before the second
+signature. Retry reused the first signed row and verified both exact
+addresses. Foreign or incompatible histories, including a duplicate
+physical marker, refused without new signatures or writes. Factory
+stayed waiting and the disposable database was removed.
+
+An installed SQLite wheel started cleanly with native signed Operator,
+Approver and Viewer sessions. Two independent native reviewers voted
+on the exact synthetic card. The Viewer could not read its queue and
+the submitter could not self-approve. A guarded run saved only the first
+vote's signed row and World acknowledgment, leaving the second pending.
+A new process signed and acknowledged only the second and preserved the
+first vote's exact bytes, timestamp and address. The signed chain and
+exact release receipt verified. A completed read-only retry made no
+guard, signer or acknowledgment calls. The Factory version remained
+waiting and unenrolled. The fixture was removed. No keys, providers or
+shared preview changes were needed.
+
+This confirms recorded delivery for the captured set, not retained
+signature proof, quorum approval, or authority to release. No manual
+or Copilot surface, approval route, schema or public settlement path
+changed. Before activation, a versioned delivery mode needs to be
+recorded at request creation and enforced at acknowledgment and at
+every settlement entry. The live path must also prevent new votes or
+clock skew from sorting a later acceptance before a committed vote.
+No Factory workflow was newly marked complete.
 
 ## Previous work carried forward
 
