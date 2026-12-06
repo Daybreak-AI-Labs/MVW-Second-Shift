@@ -5313,6 +5313,61 @@ fixtures were removed and the sample preview was unchanged. The Round
 browser burst workload and queue wait, not another Settings projection
 without a measured bottleneck.
 
+## One hundred and twelfth local verification pass
+
+For SS-12, the local `codex/home-revocation-snapshot-trial` compares
+`20590a7` with the current workflow baseline `5933638`. Home spent at
+least 96.7% of the slowest sampled responses waiting for a display slot
+in the earlier signed page trace. Home also read its PostgreSQL pause
+record separately after the roster and drift read. The candidate
+includes the exact pause record in that existing snapshot when drift
+is on and projects only the display membership in the paused-agents
+section. The regular enforcement, pause, resume and audit paths do not
+use this snapshot. It is not shared between requests.
+
+The display decoder uses the existing strict record parser. A known
+absent record does not add pauses. A malformed one leaves pause status
+unavailable instead of displaying an empty list. If the combined read
+cannot be obtained, the existing independent reads remain available.
+The file-backed and drift-disabled cases use the previous path.
+
+Twenty-four native signed Operator GETs across both pins and test modes
+matched each corresponding main HTML body. The fixture used a restricted
+PostgreSQL 16 login, forced row-level security on World approvals, and
+workspace-qualified paths for the named records. For the relevant records
+the healthy baseline used one three-key SELECT plus one standalone pause
+SELECT on two checkouts. The candidate used one four-key SELECT on one
+checkout. A committed resume appeared on the next request. Missing,
+corrupt and unavailable pause data were distinguished, and a damaged
+pause record did not hide the real drift or approval sections. Reasons
+and other private pause metadata stayed out of the response. The
+disposable database and fixtures were removed. These are counted
+database operations, not an HTTP latency result.
+
+The `53b92bf` tests-only child passed ten new cases in both test modes.
+Another 93 focused Home, revocation, session and display-policy tests
+passed with four skips in each mode. Ruff and whitespace checks passed.
+
+Four opposed local arms each completed 500 signed native HTTP pages on
+their original pinned connections. Four app workers used two cores and
+four page slots each. PostgreSQL and the load driver each used a separate
+core, all under the same shared Cloud CPU cap. Every arm used the same
+167/167/166 Home, Outside agents and Approvals mix. No agent or Teams
+workload overlapped the pages. The maximum paired driver-offer shift
+was 8.45 ms and no shared-quota throttling was recorded.
+
+Worst-route full-response p95 fell from 5.533 to 5.184 seconds in the
+first order and from 5.701 to 5.455 in reverse, improvements of 6.31%
+and 4.32%. Every route improved in both orders. Home's median slot hold
+fell by 13.88 and 10.45 ms, but the slowest Home requests still spent at
+least 95.64% of their own time waiting for a slot. The reverse order
+missed the predeclared 5% paired improvement rule. The candidate stays
+local, with no workflow newly marked complete and no candidate browser
+or restart run. The disposable database and app listeners were removed.
+The sample preview remains unchanged. This is not browser paint or a
+hosted or Round 4 qualification. The reported 5.19-second hosted p95
+and the independent-resource checks are still open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
