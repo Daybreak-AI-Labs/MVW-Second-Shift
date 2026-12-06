@@ -5441,6 +5441,39 @@ shape for both CPU layouts while still checking actual arrivals. A
 direct hosted comparison still needs independent budgets and the
 original workloads.
 
+## One hundred and fifteenth local verification pass
+
+For SS-12, the paced CPU-placement comparison keeps the same
+`20590a7` app, four native workers, four display slots per worker,
+stock signed Operator role and 20 groups of 25 original page requests.
+Both layouts use the same shared four-CPU quota with PostgreSQL on
+core 2 and the driver on core 3. The app can use cores 0–1 in one
+layout and cores 0–1 and 4 in the other. Each pair must match actual
+request offers and ASGI arrivals before comparing response times.
+Response p95 is measured from the actual offer to the complete body,
+separately from the common-release clock and the slot queue.
+
+The comparison stopped in its first three-core arm. The two-core
+baseline parked all 500 originals, opened all 20 groups and verified
+all 500 complete signed bodies on their original native connections.
+Its last group opened at 230.07 ms, and worst-route offer-to-body p95
+was 5.00 seconds. The slowest Home requests spent at least 96.35% of
+their time waiting for a slot. The three-core arm parked the same
+500, opened four groups and finished the 100 responses already sent.
+Its fourth group opened at 42.33 ms against a 36 ms target. The next
+group was due at 48 ms, but the scheduler refused to release it. The
+retained record does not distinguish a late wake from too little
+spacing after the previous group. No remaining originals were sent,
+neither reverse arm ran, and no paired p95 was produced.
+
+This is a measured placement refusal, not an untimed setup error. It
+was not repeated or reported as a speed comparison. The same-mode
+calibration remains valid for its own runs, but did not establish
+repeatability across app placements on the shared quota. Prioritize
+independent driver capacity before another placement comparison. The
+disposable database and both listeners were removed, and the sample
+preview remained up. No app code or deployment setting changed.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
