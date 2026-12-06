@@ -6776,6 +6776,68 @@ strict and migration behavior, identical digest and exact permission checks.
 Use matched signed and decoder evidence. The mixed PostgreSQL run still
 needs disposable storage. Exact Factory approval navigation is still queued.
 
+## One hundred and thirty-eighth local verification pass
+
+**SS-09/SS-12 · P1 · Reuse the authenticated opener's field metadata.**
+Candidate `e0e604b` passes the already-parsed sealing status and bound
+context to the World reader only after the entire batch opens. A failed
+batch never publishes partial metadata. The existing per-field fallback
+then classifies the original inputs, including when the decrypted text of a
+different field happens to look like an encrypted marker. Header checks,
+authenticated tenant and column binding, lazy strict and migration rules,
+permissions, storage layout and key lifetime stay unchanged.
+
+The baseline test reproduced extra parses without differences in null
+alignment, withheld values or authenticated open counts. Six result-set
+tests now cover one parse per healthy bound field, repeated ciphertext with
+different expected columns, legacy and strict handling, a late key or
+tenant failure and recovery, and an unmodified metadata collector when a
+later authentication fails. The focused group passed 56 tests in each SQLite
+posture. The default neighbor run passed 79 with six skipped. Ruff passed.
+Both full `python -m pytest -q -n 3 --dist loadfile` runs finished with
+5,768 passed and 384 skipped, without a PostgreSQL DSN. The second run set
+`MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+The exact decoder microbenchmark cut approval parses from 6,072 to 3,036
+with the same 3,036 authenticated decrypts and one key read. The median
+approval-projection CPU deltas were −0.82 and −4.94 ms across the two
+orders. Raw batch and scoped scalar parse counts stayed unchanged. The
+raw batch CPU control varied by +1.74 and −0.37 ms, so keep both orders and
+do not claim a general scalar or raw batch gain.
+
+In 384 paired signed in-process reads, both populated **My agents** views
+improved in both orders at 1,012 pending approvals, with the same exact
+counts. Relative to the immediately preceding `51e3d59`, median complete
+one-card responses were 3.90 and 2.02 ms faster. Twelve-card responses
+were 5.22 and 6.77 ms faster. The worker CPU for decoding rows fell by
+1.7–3.5 ms. All sparse page differences were within 1.1 ms. Normalized
+signed bodies and durable rows matched on four cold readbacks, and the
+existing failed-read and fresh-request retry still worked. This uses
+serial local strict SQLite, not browser p95 or hosted or PostgreSQL
+qualification. Do not add timings from earlier passes to these deltas.
+
+The exact offline wheel passed signed Chromium and a cold CLI restart on
+strict encrypted SQLite. The three viewers with the same verified email and
+distinct identity IDs kept their exact 0, 1 and 12 cards and waiting counts.
+The original cookies and both owned Copilot links reopened the same native
+cards. Wrong-owner, unknown and guest lookups did not reveal owned records,
+and the signed viewer could not open the Approvals queue. Approval and
+enrollment bytes stayed unchanged. The fixture authenticated all 42 bound
+fields and verified both signed terminal Audit entries. The only browser
+writes were normal session activity. No provider or off-fixture request ran.
+The sample on port 3000 was unchanged. Wheel SHA-256
+`6bf2d7d29ca292166d9995ab16e6daff6c494a87c52883a0758dd35a691dd5a5`.
+
+**Next · SS-06/SS-10 · Link a pending Factory version to its exact approval.**
+The bounded native navigation change is still open. A saved waiting status
+or request ID alone does not prove the current card is pending. Use the
+existing exact approval-card gate and check only the eligible waiting tip.
+Where practical, reuse a request-local read without changing settlement.
+Confirm that two pending versions, role refusals, cancellation and restart
+keep the same records and no vote. The scaled PostgreSQL load and matched
+hosted checks still need suitable storage and resources. Track them
+separately from this SQLite optimization.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
