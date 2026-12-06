@@ -5368,6 +5368,44 @@ The sample preview remains unchanged. This is not browser paint or a
 hosted or Round 4 qualification. The reported 5.19-second hosted p95
 and the independent-resource checks are still open.
 
+## One hundred and thirteenth local verification pass
+
+For SS-12, the last matched page-only burst used about 10.4–11.0
+app CPU-seconds in about five to six seconds with the app pinned to
+two cores. The app, database and driver still shared a four-CPU quota.
+The local placement diagnostic uses the exact same `20590a7` code,
+four native workers, sixteen page slots, database core and driver core
+in both arms. It varies only whether the app may also use the spare
+fifth visible core. There is no application or deployment change.
+
+The narrower Home source review did not find another duplicate healthy
+roster read. Skipping unused execution fields would also skip errors
+that currently make the Home section unavailable. The stock burst has
+no execution ledger entries to skip. The model register still needs a
+separate governed-store read and its full policy checks. No further
+Home data change was made.
+
+Four opposed arms completed 2,000 signed native page responses over the
+original connections. Actual worker thread affinities and all sixteen
+page slots were witnessed. With the third app core, raw worst-page p95
+fell from 5.752 to 4.441 seconds in one order and from 5.009 to 4.508
+in reverse. Home median slot hold fell by 29.85 and 7.37 ms. The shared
+quota stayed at four CPUs, with zero throttled periods in three arms and
+two periods totaling 26.41 ms in one three-core arm.
+
+Neither pair met the load-placement check. The largest driver-offer
+shift was 74.95 and 62.35 ms against a 50 ms limit. Descriptive analysis
+of the same request traces also found that p95 from common release to
+ASGI arrival moved from 75.99 to 179.32 ms and from 71.74 to 128.12 ms.
+The later arrival tail could change queueing, so the raw response
+improvements do not establish a speed gain at matched load. The captures
+were not repeated. The disposable database and listeners were removed,
+and the sample preview stayed up. Before a placement recommendation,
+match the original load release and native arrival distributions on
+separate driver capacity. The Azure budgets remain four app CPUs and
+two database CPUs in separate services. The hosted 5.19-second result
+and the Round 4 gates remain open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
