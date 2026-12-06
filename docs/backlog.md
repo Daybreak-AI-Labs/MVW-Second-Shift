@@ -6078,16 +6078,91 @@ and whitespace checks passed. [Signed page tests](../tests/new/test_my_agents_pa
 For SS-09 and SS-12, **P1 · Profile the two enrollment reads on one owned
 card**. Source review found two strict enrollment sidecar reads after
 ownership selection, one for the agent's drift and one for its saved
-platform status. Count those separately from the joined authority read.
-If material, compare sharing just the two display reads inside one native
-response. Keep the joined ownership authority and exact Copilot path
-unchanged. Verify model and platform facts, stale and replaced enrollment
-behavior, and independent unavailable states before timing. Include a
-same-build sparse control, full signed response p95 and cold restart.
-Counts, timings and browser evidence for this next item are pending.
+platform status. Count those separately from the authority read and compare
+sharing just the display reads inside one native response. Keep ownership
+and exact Copilot unchanged. Verify model and platform facts, stale and
+replaced enrollment behavior, independent unavailable states, and cold
+restart. Keep the earlier same-build sparse control separate from the
+comparison. [Verification](#one-hundred-and-twenty-seventh-local-verification-pass) ·
 [Owner card](../maverick/agent_owners.py) ·
 [Drift readers](../maverick/agent_drift.py) ·
 [Platform reader](../maverick/agent_watch.py).
+
+## One hundred and twenty-seventh local verification pass
+
+For SS-09 and SS-12, baseline `d205af9` already reads the model register
+once for a multi-card **My agents** page. Candidate `d297b42` removes a
+different repeat. After selecting owned cards through the original strict
+roster path, the native page shares one successful strict enrollment read
+across its Drift and Platform sections. It does not reuse the ownership
+read, share across requests, or cache failures. If Drift cannot load that
+record, Platform can independently retry. Distinct Drift and Platform saved
+record failures remain local to their section. Their enrollment timestamp
+and exact platform-reference checks are unchanged. This does not change the
+weekly note, exact Copilot lookup, or permissions.
+
+The signed SQLite comparison measured 384 full native responses across
+four starts. All 0-, 1-, and 12-card outputs matched, including linked and
+unlinked platform facts and exact Copilot denials. Actual enrollment file
+reads were 1, 3, and 25 on the baseline and 1, 2, and 2 on the candidate.
+The twelve-card p95 fell from 74.6 to 56.7 ms and from 63.3 to 53.9 ms in
+the two orders. The second improvement missed the 20% and 10 ms minimum.
+The zero-card checks met their bound, but one-card p95 went from 43.7 to
+60.7 ms and from 41.9 to 47.6 ms. Both missed the 5 ms bound. The
+comparison gate did not pass. Outputs, session rows, and saved data were
+unchanged in the timing runs.
+
+On restricted PostgreSQL 16, actual enrollment SELECTs and pool checkouts
+fell by the same amounts. The joined trust and enrollment ownership read
+stayed at one. For 0, 1 and 12 cards, the separate enrollment SELECTs fell
+from 0, 2 and 24 to 0, 1 and 1. Drift and linked Watch record reads were
+unchanged. The two twelve-card native p95 pairs were 310.1 to 278.5 ms and
+260.4 to 269.8 ms. All sparse checks met their bound, but neither pair
+met the twelve-card improvement gate. The signed pages, linked facts, exact
+Copilot links and saved state matched. There were no provider calls or
+observed shared CPU throttling periods in the timing blocks. This does not
+establish the cause of the differences. The sample preview was not updated.
+
+A separate same-build SQLite run used the linked fixture and 256 signed
+zero- and one-card responses across four clean starts. Identical one-card
+code moved from 74.0 to 46.1 ms and from 68.4 to 103.4 ms at p95, while
+medians changed by at most 2.7 ms. Zero-card p95 stayed within 5 ms. No CPU
+quota throttling was observed. The sparse p95 bound is not reproducible
+in this fixture at this sample size. The separate control did not retime,
+replace or waive either earlier A/B gate miss.
+
+The installed Chromium wheel passed signed Viewer checks across a cold
+process restart, with two, one, one, and zero owned cards for four identities.
+Drift, Platform and Models displayed the right records. A signed administrator
+reviewed and saved an exact platform relink. The next Viewer request and the
+restart kept the owner and ignored the saved platform check for the old
+reference. The saved Watch, Drift and Model records were unchanged. Copilot
+opened exact owned cards and refused a neighbor the same way as a missing ID.
+The signed audit chain verified with exactly one relink. No real provider
+or Viewer write was used. This was a functional test, not browser timing.
+
+The tests-only child `59e1634` covers zero, one and multiple cards, one
+successful read after authority selection, a transient read that can be
+retried by the other section, independent saved Drift and Platform errors,
+stale links and replaced enrollments, and unchanged weekly and Copilot
+paths. The full suite reported 5,730 passes and 384 skips in each
+secure-default posture with `python -m pytest -q -n 3 --dist loadfile --timeout=90`
+and `MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff
+and whitespace checks passed.
+[Signed page tests](../tests/new/test_my_agents_page.py).
+
+For SS-09 and SS-12, **P1 · Remove unused reads from the empty My agents
+page**. The empty page does not render the weekly note status, but the
+native handler still dispatches it after loading the owned list. Count the
+status call on signed zero- and one-card requests. If the empty-view read
+is unnecessary, skip only that read. Preserve the same empty-state HTML,
+verified role checks, real one-card weekly note status and exact Copilot
+behavior. Use longer balanced sparse samples and a same-build control.
+The trial does not require promoting the enrollment snapshot. Do not infer
+recovery of the prior hosted result from this route alone.
+Native, Copilot and restart evidence is pending.
+[Page handler](../maverick_dashboard/my_agents_page.py) ·
+[Empty page template](../maverick_dashboard/templates/my_agents.html).
 
 ## Previous work carried forward
 
