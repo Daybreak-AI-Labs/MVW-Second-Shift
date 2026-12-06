@@ -7279,6 +7279,71 @@ Use separate traces for HTML, script and layout attribution. The filter
 changes the rendered workflow, so this comparison diagnoses row cost and
 does not justify hiding records or changing the default page on its own.
 
+## One hundred and forty-sixth local verification pass
+
+**SS-12 · P1 · Size the cost of the native Outside agents roster.** Used
+the unchanged `4485511` installed wheel with a signed strict encrypted
+SQLite fixture containing 24 Added agents across six platforms and 26
+waiting approvals. No agent had a last-heard timestamp or an access key.
+The comparison used `/external-agents` and the existing
+`/external-agents?platform=copilot` filter. Copilot Studio was chosen over
+Foundry so both requests retained the four Copilot guide configuration
+checks as well as the full roster and platform reads. Only the four
+expected agent IDs were shown in the filtered view. Both views kept the
+whole-roster counts of 0 Watched, 24 Added and 0 Connected.
+
+Unthrottled 1360 × 850 Chromium made 12 pairs of warm visits in one
+signed approver context, six in each order after equal warmup. Every visit
+fetched a fresh signed no-store document and hit cache for CSS, the shared
+script and Manrope. No warm CPU quota period was throttled. The full and
+filtered documents took 25.7 and 25.5 ms to finish at the median, with FCP
+at 468 and 310 ms respectively. The view with four rows emitted 26,477
+fewer decoded HTML bytes (93,906 to 67,429), about 1 KB fewer transferred
+bytes, and 479 fewer document elements (1,192 to 713).
+
+| Paired filtered minus full median | Full then filtered | Filtered then full |
+| --- | ---: | ---: |
+| Document completion | +4.0 ms | −2.5 ms |
+| Navigation to FCP | −158 ms | −108 ms |
+| Document end to FCP | −176 ms | −105 ms |
+| Document end to latest LCP at the fixed cut | −176 ms | −158 ms |
+
+Eleven of 12 pairs improved on document-end-to-FCP. All 12 improved on
+document-end-to-LCP at the fixed load-plus-400 ms cut. These are local
+paired observations of two different native views, not a speedup of
+the full roster or an estimate of hosted p95. Timing report SHA-256
+`0110ccdd66c4565489e23d0d6278a832472b4125e25532a0eba407b39171d70e`.
+
+Four separate traces attributed 15–20 ms less HTML parsing and 9–26 ms
+less paint-pipeline work to the smaller view in the two opposite-order
+pairs after response start. The layout and overall traced paint changes
+were not consistent across both orders, and other renderer tasks were
+substantial. The traces do not isolate a unique layout, compositor, or
+script cause. There were no Last heard timestamps on the roster to exercise
+shared date formatting. Trace report SHA-256
+`cca7c1d2dbfe050c87286c664af58ab6b68a3db073103ed08b599efd44ae2506`.
+
+Separate signed browser checks used the actual filter form and **Show
+everything** to return to all 24 records at the same counts. A viewer read
+both views with no management controls. The isolated installed app passed
+health and original signed role checks. The workflow and roster data did
+not change, and no browser sent a write or provider request. The supported
+Outside roster, display access and Copilot tests passed 76 with 14 skipped.
+The trace parser tests passed. Copilot lookup while the filter was active
+was not separately browser-tested. No product code changed, and the
+shared sample stayed running.
+
+**Next · SS-12 · Test less non-content markup without dropping records.**
+Measure how much of the full roster's markup and text-node count is
+structural whitespace before choosing a targeted template trim. If the
+census supports it, test that trim alone on all 24 rows, preserving DOM
+elements, visible text, table headers, exact links, filter state and
+role-gated actions. Confirm desktop and phone, keyboard access to late
+rows, printing and Glass. Reject a change that hides or delays records,
+or whose paired warm results do not demonstrate a gain. Other candidates
+for separate tests are inert closed connection guides and date formatter
+reuse on a fixture with genuinely connected agents.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
