@@ -242,7 +242,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | --- | --- | --- | --- | --- |
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
-| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run-expiry, and new ordinary isolation records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run-expiry, and ordinary isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
+| **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation and individually reviewed isolation release records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation and ended isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. Per-platform setup and test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including current ownership after reassignment and restart. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified. Ownership edits, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, exact review and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
@@ -5561,9 +5561,10 @@ whitespace checks passed. The scratch server was removed and the
 sample preview remained unchanged.
 
 For SS-07, **P1 · Open the signed receipt for an ended isolation**.
-Native **End isolation** and its Copilot equivalent report that the
-change was recorded, but neither Audit surface yet opens the exact
-release receipt. An eligible auditor should be able to open one signed
+In the prior runtime, native **End isolation** and its Copilot
+equivalent report that the change was recorded, but neither Audit
+surface opens the exact release receipt. An eligible auditor should be
+able to open one signed
 **Isolation ended** entry for a completed individual reviewed release,
 in both the native list and the Copilot exact-entry finder. Keep the
 receipt historical, including after a new isolation of the same
@@ -5572,6 +5573,61 @@ legacy or untrusted entries. Acceptance requires refusal, cancellation
 and retry tests, signed Admin, Auditor and Viewer walkthroughs, and the
 same signed lookup after startup and restart. The release itself is
 already covered separately and must not change.
+
+## One hundred and eighteenth local verification pass
+
+For SS-07, candidate `ae1d70c` links the signed **Isolation ended**
+receipt from native Audit and the Copilot **Audit entry** finder. The
+existing successful control-plane audit event gets a fixed marker
+only after the individual reviewed release applies. Scheduled checks,
+Fleet actions, legacy rows and refused releases do not gain an exact
+release link. The same native and Copilot release controls, deployment
+signing setting and audit permission still apply.
+
+The exact receipt shows the outside-agent ID, the recording time and
+the past event. It does not show private fields or a current working
+state. The native and Copilot reads authenticate the selected row
+without doing a whole-day chain check. **Check this entry** remains
+the separate native action for that check.
+
+Signed desktop Chromium on the clean installed release recorded one
+native and one Copilot reviewed release for two same-description agents.
+Each created a distinct signed receipt. Audit and the auditor's pasted
+Copilot locator opened the same native entry with no actor, reason or
+raw fields. Cancel sent no write. A genuine newer containment caused
+the stale review to return 409 without a release receipt. Viewer
+access was refused and the Audit entry selector was absent. A later
+isolation and a fresh CLI restart preserved both old signed rows
+byte-for-byte. Both explicit chain checks and independent chain
+verification passed. The scratch app and fixture were removed.
+
+Restricted PostgreSQL 16 passed one signed scenario in each test
+posture on the exact candidate. A native Admin release produced one
+signed receipt. Auditor native Audit and Copilot returned the same
+canonical row before and after a newer protected isolation. A Viewer
+and a hidden Auditor could not read the row. An old review was refused
+and did not lift the newer protection. The neighboring enrollment,
+authority records and audit bytes did not change on reads. The
+disposable fixtures were removed.
+
+The tests-only child `9626785` reported 5,595 passes and 380 skips
+in each full-suite posture. The added cases cover source selection,
+unsuccessful effects, supported signature and policy refusals, and
+read retry without writes. Run `python -m pytest -q -n 3 --dist loadfile
+--timeout=90` with `MAVERICK_TEST_SECURE_DEFAULT` set to 0 and 1.
+Ruff, JavaScript syntax and whitespace checks passed. The port 3000
+sample preview remained ready on its existing build.
+
+For SS-12, **P1 · Establish a comparable hosted latency result**.
+The benchmark checks request counts and thresholds, but its current
+report does not prove the release identity, listener setup, arrival
+schedule or driver isolation. Do not label another shared-quota run a
+hosted improvement. Recover the retained result and its run manifest,
+then capture the same facts for an authorized repeat with independent
+app, PostgreSQL and driver budgets. Compare the matched historical
+mixed HTTP workload separately from browser paint and the three
+Round 4 gates. This pass did not contact the hosted runner or change a
+performance setting. [Historical benchmark run](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45883132124/job/140127136028)
 
 ## Previous work carried forward
 
