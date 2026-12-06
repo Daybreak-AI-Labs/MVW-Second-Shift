@@ -242,7 +242,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling, approval threshold, owner pair and department unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Department review](#one-hundred-and-twenty-fifth-local-verification-pass) · [Owner review](#one-hundred-and-twenty-third-local-verification-pass) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py) · [Access-key Audit recovery](#one-hundred-and-eighty-first-local-verification-pass). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. The [P0 enrollment Audit refusal fix](#one-hundred-and-sixty-sixth-local-verification-pass) prevents publication after Audit refuses. Signed SQLite and PostgreSQL verified the retry after signer recovery. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling, approval threshold, owner pair and department unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Department review](#one-hundred-and-twenty-fifth-local-verification-pass) · [Owner review](#one-hundred-and-twenty-third-local-verification-pass) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py) · [Access-key Audit recovery](#one-hundred-and-eighty-first-local-verification-pass) · [Requester's Check approval proof](#one-hundred-and-eighty-third-local-verification-pass). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. The [P0 enrollment Audit refusal fix](#one-hundred-and-sixty-sixth-local-verification-pass) prevents publication after Audit refuses. Signed SQLite and PostgreSQL verified the retry after signer recovery. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. The full queue and exact cards for Factory and screened outside-agent requests explain when an accepted final decision is waiting for Audit. Unvoted and partial requests remain actionable. The full queue and exact access-key review both explain a saved vote waiting for Audit. A fresh key request keeps its native controls. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. Exact Factory and screened outside-agent lookup show the same read-only pending-Audit status. Exact access-key lookup also shows the read-only Audit notice and links to native review. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Full queue access-key Audit proof](#one-hundred-and-eighty-second-local-verification-pass) · [Exact access-key Audit proof](#one-hundred-and-eighty-first-local-verification-pass) · [Stock queue, exact and Copilot proof](#one-hundred-and-eightieth-local-verification-pass) · [Exact review reuse proof](#one-hundred-and-seventy-sixth-local-verification-pass) · [Full-queue Audit notice proof](#one-hundred-and-sixty-first-local-verification-pass) · [Exact screened decision status](#one-hundred-and-fifty-first-local-verification-pass) · [Exact Factory decision status](#one-hundred-and-forty-third-local-verification-pass) · [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation, individually reviewed isolation release and reviewed outside-agent Pause and Resume receipts. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation, ended isolation and reviewed Pause and Resume lookups open their exact native records. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Copilot Pause receipt proof](#one-hundred-and-thirty-fourth-local-verification-pass) · [Reviewed Pause receipt proof](#one-hundred-and-thirty-third-local-verification-pass) · [Native reviewed Resume receipt proof](#one-hundred-and-fifty-eighth-local-verification-pass) · [Copilot reviewed Resume receipt proof](#one-hundred-and-fifty-ninth-local-verification-pass) · [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Ordinary Save and Reset require reload and readback after an unconfirmed write. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Settings draft recovery](#one-hundred-and-seventy-seventh-local-verification-pass) · [Unconfirmed Settings write proof](#one-hundred-and-sixtieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
@@ -10202,6 +10202,84 @@ statements' workspace scope, notice fallback, or which actionable cards get
 progress. Measure the checkout count and query plans first. Require matched
 full-page latency and CPU improvement before promotion. The hosted and
 500-arrival speed items remain open.
+
+## One hundred and eighty-third local verification pass
+
+**SS-05 · P1 · Explain the Audit wait to the requesting administrator.** A
+requester can reopen the same exact access-key request in the connection guide
+or roster and tell an unvoted request apart from a saved decision that Audit
+has not yet recorded. Key creation remains unavailable until approval is
+effective and the requester confirms the separate key action.
+
+**Confirmed and fixed.** With a real signed approval or rejection accepted and
+Audit delivery held, **Check approval** used to say the request was waiting for
+a decision. It now says a decision was saved, is waiting for Audit, and no key
+has been created. The private status endpoint still reports `pending` and
+adds only `decision_status: audit_pending` for a confirmed terminal vote. A
+fresh, approved or denied request keeps the original response shape. The read
+uses the same scoped store after the existing role, requester, agent, surface,
+workspace, expiration, and current unspent credential checks. A failed or
+inconclusive terminal read returns the existing private retry response. The
+browser refuses malformed or contradictory status and never treats it as
+approval. Neither issuance nor issuance recovery changed.
+
+**Automated.** Signed tests cover held approvals and rejections, a fresh
+neighbor, unreadable or inconclusive data and the same read after recovery.
+The existing resume refused to issue a key while Audit was pending. A second
+administrator, a wrong agent or surface, a non-admin and expired or replaced
+enrollments did not receive the notice. They were refused before its terminal
+read. Repeating the original review recorded one signed Audit decision and
+the requester saw the settled status. The JavaScript tests cover an interrupted
+read followed by a manual retry of the same request, malformed responses, the
+exact review link, and the separate confirmation even after actual approval.
+
+**Manual and Copilot browser paths.** The signed requester checked both exact
+records on the roster and in the connection guide. Only the held request
+showed the Audit wait. The held and fresh requests both kept **Check approval**
+and their own exact links, with no Create key control or token. A real tab
+reload recovered the held reference from session storage, and its link
+opened the matching native review without loading the full queue. A second
+signed administrator received the same 404 used for a missing request.
+Approver and Viewer received 403 at the requester endpoint. Approver still
+found both records in Copilot, with the held notice and the same exact
+native links. No browser write or off-origin attempt was observed.
+
+**Clean install and restart.** The same four roles repeated the checks after
+starting the offline-installed wheel and after a cold app restart. Both
+checks used the original signed sessions and persisted fixture. Independent
+readback confirmed the encrypted approval and outbox records, signoffs,
+signed Audit, enrollment and Trust state remained unchanged. No key or
+issuance receipt was created.
+
+**Full regression and release boundary.** Both full suites passed with
+5,943 passed and 400 skipped, and Ruff passed. Physical PostgreSQL 16.16 passed
+five focused cases in each mode under a restricted role with row-level
+security. The first secure attempt reached the runner timeout after four
+passes. A fresh private cluster passed all five on the unchanged revision,
+and the original timeout remains unexplained. All isolated test services
+were removed. The installed application matched local commit `a042259` on
+`codex/key-approval-requester-notice`. Existing sample previews remained
+ready and unchanged. No branch was pushed or merged and no deployment was
+updated.
+
+Browser and signed restart proof SHA-256
+`0e1edf97298f8d2f3792d013fe0f911cd14114909b92018806357e7687967fb6`.
+PostgreSQL evidence manifest SHA-256
+`2ecc39392f5572f3761d6cf365b7d39bebc10c1254c1c0f1b620ef74d67af280`.
+Full evidence manifest SHA-256
+`7bf247c94903c209102a441053586d6d58cb94271f9a2c7cb8bb938b46aff3d8`.
+
+**Next · SS-12 · Measure queue reads under signed PostgreSQL roles.** Count
+physical checkout and return operations for the existing batched notice and
+signoff queries separately from the pending list and named-document reads.
+Verify open, mixed, all-held, legacy-only, empty and Viewer cases before
+attempting any change. Do not hoist the fresh page permission check or
+request extra progress for held or hidden rows. Hold the candidate if one
+lease would change the independent failure fallbacks, keep an idle lease
+across unrelated work, or miss the prior matched 26-card performance screen.
+The hosted and 500-arrival speed items remain open.
+A socket-free observer prototype is ready for that check. Its six unit tests
+passed, but no signed physical checkout count or new timing was measured.
 
 ## Previous work carried forward
 
