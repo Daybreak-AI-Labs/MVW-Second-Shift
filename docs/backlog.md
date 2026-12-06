@@ -240,7 +240,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling and approval threshold unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling, approval threshold and owner pair unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Owner review](#one-hundred-and-twenty-third-local-verification-pass) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation and individually reviewed isolation release records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation and ended isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
@@ -5794,7 +5794,7 @@ neighbors, stale review, denied roles and persistence using the
 existing native save. This pass did not change any of those fields'
 edit semantics. The risk ceiling was verified on the next combined
 candidate. Handle owner email and directory identity as one separate
-field.
+field. See the [owner review](#one-hundred-and-twenty-third-local-verification-pass).
 
 ## One hundred and twenty-second local verification pass
 
@@ -5841,6 +5841,62 @@ readback, kept values with a starter, same-name agents, a signed
 newer **Limit**, and refusal of ambiguous or unreadable storage.
 Ruff, JavaScript syntax and whitespace checks passed. The sample
 preview remained ready on its existing build.
+
+## One hundred and twenty-third local verification pass
+
+For SS-05, candidate `19d9cc0` uses **Keep current owner** by default
+when editing an exact enrolled agent. The guarded save leaves both
+saved owner fields intact when the request omits them. **Change owner**
+and **Remove owner** remain explicit choices on the existing native
+path. The review explains when a typed email would remove the
+directory link. Creation and discovery keep their original owner
+controls and request shapes.
+
+The private revision binds the owner pair before saving. A valid later
+assignment requires fresh review, even if the user-facing email did
+not change. A malformed linked identity is refused without falling
+back to an email-only owner. The exact review and receipt expose only
+the safe owner summary, not a raw directory identifier or legacy
+label. Existing authorization, owned-agent matching and Copilot
+scope remain unchanged.
+
+Signed Chromium on the exact installed revision verified Keep during
+a department edit, warnings for an email-only change to a linked
+owner, and cancellation of both change and removal. A second
+administrator changed only the linked identity. The older review
+returned 409 with no change to the owner pair or audit bytes.
+The exact owner links in My agents and Copilot followed the saved
+assignment before and after that authorized change. A same-name
+neighbor was unchanged. After a cold restart, both records and the
+signed Audit chain verified. Linked identity in these tests came
+from verified synthetic OIDC bearer claims. The administrator used
+the existing signed browser session. No provider or shared preview
+was touched.
+
+Restricted PostgreSQL 16 passed a signed scenario in each test posture.
+The exact owner pair, same-generation stale refusal, unchanged
+neighbor, owned access and signed audit survived clean database
+reconnection. Those ownership reads also used verified synthetic
+bearer claims. The disposable fixtures were removed.
+
+The tests-only child `2e50f5a` reported 5,682 passes and 384 skips
+in each full-suite posture. The new coverage includes signed stale
+owner review, unchanged ownership under a metadata edit, safe
+summaries for historical records, invalid linked records, and
+ordinary enrollment compatibility. Ruff, JavaScript syntax and
+whitespace checks passed. The sample preview remained ready on
+its existing build.
+
+For SS-09, **P1 · Carry verified directory identity through browser
+sign-in**. The ownership check can use verified directory identity,
+but the ordinary browser session currently carries only the verified
+email. Keep the directory identity from the verified sign-in in the
+signed server session where appropriate. Verify both native My agents
+and exact Copilot owned links with signed browser sessions, plus
+verified-email-only ownership behavior, invalid claims, expired or
+revoked sessions, and persistence. Do not trust a directory identity
+provided by a form. The owner-preservation pass does not change
+sign-in or claim to verify linked identity through a cookie.
 
 ## Previous work carried forward
 
