@@ -451,7 +451,7 @@ from the general agent scorecard, spend and drift navigation.
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only roster asset proof](#one-hundred-and-fifty-second-local-verification-pass). One fewer request per fresh read-only roster visit. Hosted speed gates were not remeasured. |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only key asset proof](#one-hundred-and-fifty-second-local-verification-pass) · [Read-only enrollment asset proof](#one-hundred-and-fifty-third-local-verification-pass). Each change removed a separate request per fresh read-only roster visit. Hosted speed gates were not remeasured. |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -7791,6 +7791,80 @@ filters, as well as the exact connection and Copilot links. Admin
 filtering must still work after a roster refresh, with one handler and
 no change to enrollment, approval or receipt recovery. Verify the
 missing request independently of timing and leave Glass unchanged.
+
+## One hundred and fifty-third local verification pass
+
+**SS-12 · P1 · Keep enrollment code off the read-only roster.** The
+signed baseline already supported two-dimensional filters, reset and
+the exact connection guide. It loaded the full enrollment controller
+even for roles with no enrollment form. The only live read-only
+behavior in that script was automatic filter submission.
+
+Local candidate `997a514` on `codex/read-only-roster-enrollment-assets`
+moves the same filter handler to one nonce-bearing inline script on
+the roster. It listens on the document, outside the replaceable
+roster, so an administrator's refreshed table does not need a new
+handler. The native GET form remains usable without JavaScript.
+Only existing roster managers receive the versioned deferred
+enrollment script. This does not change the static asset allowlist,
+permissions, enrollment confirmation, receipts, exact guides or
+Glass. The empty admin roster still supports adding the first agent.
+
+The signed role, CSP and filter regression group passed six cases in
+each posture, including three Node cases. Both select changes submit
+exactly once on the current form, unrelated changes do not submit,
+and the installed handler still works after a replaced form. Signed
+Viewer and Governance Lead can filter and reset the exact roster,
+and disabled enrollment does not load the controller. The neighboring
+transport, roster, approval and Copilot group passed 62 with four
+skipped. Full suites passed 5,826 with 384 skipped in each SQLite
+posture, default in 173.29 seconds and strict in 167.90 seconds.
+Live PostgreSQL was not tested. Ruff, JavaScript syntax and
+whitespace checks passed.
+
+Signed Chromium on the exact installed baseline and candidate
+verified the Viewer and Approver roster no longer requests the
+controller. Each fresh baseline visit fetched it once, accounting
+for 54,064 decoded bytes, 12,704 encoded body bytes and 13,004
+reported transfer bytes. The candidate fetched it zero times in
+both roles. The administrator continued to request one versioned
+controller. This verifies a resource reduction, not browser paint
+or a hosted speed gate.
+
+The installed browser checked real changes to Level and Platform
+with one GET each, **Show everything**, and native **Show these**
+with JavaScript disabled. The roster, exact direct link and
+Copilot opened the same connection guide. The administrator could
+still cancel key confirmation and read the original pending
+approval after a cold startup with strict encrypted SQLite.
+A separate reviewed synthetic Admin enrollment returned 201. The
+native refresh replaced the roster and the next filter made one
+GET and showed only the expected Connected agent. Cold startup
+retained that signed enrollment and the original pending approval.
+No keys were issued or providers contacted. The isolated fixtures
+were removed and the shared sample preview was unchanged.
+
+The candidate wheel SHA-256 is
+`29210268821205d82fa934093a710709fba6f848b959c8b5e39cd71eff657632`.
+Browser report SHA-256 baseline
+`8b845a8db8ae1e44cb5478268ecfefc1828ce8601fbb3251b9267186f5752ae3` and candidate
+`359578f14f95201c3067fa6eb19a3ad77dbb73ea83ed78aa7d58635762148d32`.
+
+Admin refresh and persistence report SHA-256
+`913256a1eeac3167e0a2b960ad6560ed73f0e82504a3c5b2a565006b830482b3`.
+
+**Next · SS-12 · Measure the exact terminal-vote lookup on retained
+Audit history.** The exact pending approval notice uses an outbox
+presence test that can scan old rows because the existing indexes
+lead with delivery. Test that predicate on realistic retained
+SQLite data before proposing a migration. If a narrow terminal-vote
+index helps, check index construction, write overhead and exact
+workspace isolation without changing delivery or approval behavior.
+Keep an already-delivered final vote with an older pending entry
+in the comparison, as well as absent and partial-only cases. Measure live
+PostgreSQL with the restricted tenant role if a local fixture is
+available. Do not convert a query-plan change into a browser p95
+claim or change write/receipt paths to make the reads faster.
 
 ## Previous work carried forward
 
