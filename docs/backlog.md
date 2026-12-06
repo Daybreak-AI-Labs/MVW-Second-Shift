@@ -5489,6 +5489,10 @@ produce a result. Incident details stay on their existing authorized
 surface. Copilot offers no stop or resume write, and the native review,
 role checks, confirmation and audit behavior are unchanged.
 
+On the candidate, a signed user who can view Agent controls can open
+**Copilot**, select **Emergency stop**, choose **Check emergency stop**,
+and use **Open Emergency stop**. This check makes no change to work.
+
 On installed `2cbaa9e`, signed Chromium on SQLite verified the exact
 native heading from Home and from the controls page itself. The
 same-page link made a fresh native GET, then focused the heading when
@@ -5527,10 +5531,47 @@ paired and preserve neutral glass for normal controls. Verify readable
 stopped, clear and unavailable states across the supplied themes, mobile
 widths, and reduced transparency and motion preferences. Preserve the
 native confirmation, permissions and Audit checks. This is an open
-presentation fix with a local visual witness, not a change to stop
-authority. The CSS-only candidate `3c80f0f` passed a static cascade
-check and 12 focused native halt cases. Rendered browser checks are
-still open.
+presentation issue in the prior runtime, not a change to stop authority.
+
+## One hundred and seventeenth local verification pass
+
+For SS-07, the CSS-only candidate `3c80f0f` keeps the danger fill and
+text paired on the native **STOPPED** badge, including in Glass and
+reduced transparency. Reduced motion stops the badge dot from pulsing.
+Clear and unavailable states still have neutral treatment. The change
+does not affect authority, Copilot logic, confirmation or saved data.
+
+The static cascade check and 12 focused native halt cases passed.
+Signed Chromium on the fresh installed candidate checked 96 cases
+against 96 matching cases with the exact prior stylesheet. Each theme
+ran with and without Glass at desktop and 390 pixels, with standard
+preferences and browser-emulated reduced motion and transparency.
+All 32 candidate stopped states retained an opaque danger fill, and
+the four computed text contrast ratios were 7.57:1 dark, 6.44:1 light,
+9.85:1 solarized and 6.52:1 high contrast. All 64 clear and unavailable
+checks matched their prior style and accessibility signatures. The
+fixture exercised real local stop and clear and a simulated status 503.
+The browser confirmed reduced transparency emulation, not a native OS
+setting. The release did not add any persistence behavior, and the
+same signed stop and resume survived restart on the unchanged runtime
+in the previous pass. The candidate test build `32f4324` has the same
+runtime and assets as the visual proof. The complete suite reported
+5,567 passes and 372 skips in each posture on that build. Ruff and
+whitespace checks passed. The scratch server was removed and the
+sample preview remained unchanged.
+
+For SS-07, **P1 · Open the signed receipt for an ended isolation**.
+Native **End isolation** and its Copilot equivalent report that the
+change was recorded, but neither Audit surface yet opens the exact
+release receipt. An eligible auditor should be able to open one signed
+**Isolation ended** entry for a completed individual reviewed release,
+in both the native list and the Copilot exact-entry finder. Keep the
+receipt historical, including after a new isolation of the same
+agent. Do not add exact receipts for refused, scheduled, fleet,
+legacy or untrusted entries. Acceptance requires refusal, cancellation
+and retry tests, signed Admin, Auditor and Viewer walkthroughs, and the
+same signed lookup after startup and restart. The release itself is
+already covered separately and must not change.
 
 ## Previous work carried forward
 
