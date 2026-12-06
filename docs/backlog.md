@@ -245,7 +245,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation, individually reviewed isolation release and reviewed outside-agent Pause receipts. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation, ended isolation and reviewed Pause lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Copilot Pause receipt proof](#one-hundred-and-thirty-fourth-local-verification-pass) · [Reviewed Pause receipt proof](#one-hundred-and-thirty-third-local-verification-pass) · [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including ownership after reassignment and restart. Ordinary Entra browser sign-in distinguishes linked owners who share an email. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified, including linked ownership under the ordinary browser cookie. Ownership edits in Copilot, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Browser sign-in proof](#one-hundred-and-twenty-fourth-local-verification-pass) · [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
-| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, direct navigation from a waiting tip to its exact approval, and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Direct Factory approval link](#one-hundred-and-thirty-ninth-local-verification-pass) · [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
+| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, direct navigation from a waiting tip to its exact approval, and refusal. Ordinary signed settlement and no-key local Azure download are verified. Stronger branch-specific writer guards and live provider checks are separate. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed local release and export](#one-hundred-and-fortieth-local-verification-pass) · [Direct Factory approval link](#one-hundred-and-thirty-ninth-local-verification-pass) · [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
 The review binds the pending card, actor, decision round, confirmation
@@ -6893,6 +6893,63 @@ download the expected local artifact without minting an access key. Cover
 refusal or recovery on an unavailable dependency. Use offline model stand-in
 calls only. Live provider deployment and timed PostgreSQL acceptance still
 need their separately tracked prerequisites.
+
+## One hundred and fortieth local verification pass
+
+**SS-10 · P1 · Verify an approved Factory release and no-key local export.**
+The product runtime remains `d31c3f9`. The test-only child `1e9a430` adds a
+no-key regression on the actual approved and released version. Refusing
+the export request's audit append returns 503 without a package or key.
+The same exact approval, Factory record, enrollment and trust records
+stay unchanged. When audit recovers, a deliberate new request downloads
+the same approved definition without creating or replacing an access key.
+The test verifies the ZIP digest, exact runtime configuration digest and
+its request and completion audit records. This tests the request audit
+gate and deliberate retry. It does not make downloads idempotent or test a
+failure while writing the completion record. No product source changed.
+
+Factory, native approvals, exports, audit settlement and retry passed 112
+tests with ten skipped in each SQLite posture. The new no-key test passed
+in both postures and Ruff was clean. No live PostgreSQL or external
+provider was used.
+
+Both full `python -m pytest -q -n 3 --dist loadfile` runs finished with
+5,776 passed and 384 skipped without a PostgreSQL DSN, on the test-only
+child. The second run set `MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+The exact installed Factory wheel passed signed Chromium on strict encrypted
+SQLite. Copilot found the exact native card without deciding it. The editor
+and submitter could not approve, and a distinct signed approver confirmed
+one vote from the native card. The signed Audit decision and durable outbox
+agreed. Only the selected version was released and enrolled with its saved
+binding, definition and configuration digest. The other same-name version
+was still pending and unchanged. The Viewer could not approve, and neither
+the Viewer nor the Approver could export the package.
+
+The administrator downloaded an Azure ZIP with key issuance off. After a
+cold restart, the original six signed cookies remained valid and a fresh
+download matched the first by bytes and signed Audit SHA-256. Each
+deliberate download recorded one export request and one completion. There
+was no access key, real provider request or cloud deployment. An independent
+offline reader opened the retained 48,172-byte ZIP without extraction. All
+17 members matched the expected layout, all 12 included runtime files
+matched the pinned source, and the definition matched the exact approved
+version. The recipe used names, not credential values. Nothing from the
+archive was executed. The fixture and listener were removed and the shared
+sample stayed unchanged. Installed wheel SHA-256
+`ea58b2d64672fa3fd56c5d189474cbd80282c3bf01444a0d6bc115437d72d03f`.
+
+**Next · SS-10/SS-12 · Avoid recompressing the same Factory download.**
+The current verified source assembles the archive once for its description
+and again for the response. Revalidate the earlier compress-once assembly
+change from `7b166b4` against this runtime, without importing the previous
+branch's separate enrollment guards. Pass one byte buffer to digest, size
+and response encoding. Preserve exact bytes and request-audit, optional
+credential, failure and completion ordering. Measure the assembly as a
+local CPU change, not as hosted download or page latency. Separately,
+reconcile the Factory durable approval-writer and expiry protections still
+documented on their own branches. A successful ordinary release on this
+runtime does not verify those branch-specific recovery paths.
 
 ## Previous work carried forward
 
