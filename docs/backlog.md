@@ -6951,6 +6951,63 @@ reconcile the Factory durable approval-writer and expiry protections still
 documented on their own branches. A successful ordinary release on this
 runtime does not verify those branch-specific recovery paths.
 
+## One hundred and forty-first local verification pass
+
+**SS-10/SS-12 · P1 · Compress each Factory download once.** Candidate
+`a16663d` retains one archive buffer for the download body, its size and
+SHA-256. The public package description still compresses once when called
+on its own. The export still validates the requested version and records
+the request before compression, then handles optional credential creation
+and the completion audit in the original order. No access policy,
+settlement rule or package recipe changed.
+
+The focused red reproduced two real compressions on the baseline `1e9a430`.
+The candidate tests passed in both SQLite postures. They confirmed one
+real compression and identical archive bytes, digest, size and members
+for Azure, AWS and Foundry, and unchanged public description behavior.
+Permission or request-audit refusal did not reach compression or minting.
+A compression failure after the request audit produced no credential or
+completion event. A deliberate retry preserved the existing order using a
+mock credential provider. The three-target export and recovery focused
+group passed 27 tests in each posture. The wider Factory, approval-audit
+and local export group passed 81. Ruff and whitespace checks passed.
+Both full `python -m pytest -q -n 3 --dist loadfile` runs finished with
+5,782 passed and 384 skipped, without a PostgreSQL DSN. The second run set
+`MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+The isolated assembly comparison used 120 pairs on the same packages in
+both orders. It verified exact archive bytes, definition, ordering and
+every ZIP member outside the timing, and two versus one compression calls.
+Paired median process CPU fell by 3.78–3.91 ms for Azure, 3.90–3.97 ms
+for AWS and 4.16–4.49 ms for Foundry, or about 48–51% of assembly CPU.
+The same pinned local process used the same Python and zlib. Timing covers
+compression, hash, metadata and base64 only. It does not include package
+building, signing, storage, download transfer or page latency. This is not
+hosted or Round 4 acceptance evidence.
+
+The exact offline wheel passed signed Chromium using strict encrypted
+SQLite. One independent vote released only the target version. The other
+same-name version stayed pending, and the viewer and approver were denied
+the administrator export. Two deliberate no-key Azure downloads, before
+and after a cold restart using the original six signed sessions, each
+compressed once and matched their signed completion-audit SHA-256. An
+independent offline reader confirmed that both new ZIP files and the
+earlier retained runtime's ZIP were byte-for-byte identical. All 17 members
+matched the exact released definition, pinned runtime and recipe without
+extracting or deploying anything. No key was minted and no provider
+request ran. The shared sample stayed unchanged. Installed wheel SHA-256
+`70a9307e0294a4509cf5c21fb5e3bad8c798036bb17d5d35993bb5611537f8fd`.
+
+**Next · SS-10 · Keep a timely Factory vote attached during audit recovery.**
+This runtime's overdue check reads the pending status even when a timely
+final vote is durably saved and waiting for its audit entry. Revalidate the
+narrow retention guard from `2e8c407` instead of merging the broader
+release-writer branches. A confirmed in-time vote must survive delayed audit
+delivery and restart without recording another vote, while an overdue
+unvoted version still returns to Tested. Confirm the current workspace,
+version, binding and attachment, with no provider action or change to
+reviewer authority. The timed PostgreSQL workload needs disposable storage.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
