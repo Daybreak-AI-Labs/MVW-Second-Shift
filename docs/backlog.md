@@ -5406,6 +5406,41 @@ separate driver capacity. The Azure budgets remain four app CPUs and
 two database CPUs in separate services. The hosted 5.19-second result
 and the Round 4 gates remain open.
 
+## One hundred and fourteenth local verification pass
+
+For SS-12, a new local driver calibration keeps the exact `20590a7`
+runtime, three app cores, PostgreSQL core, driver core and 500 signed
+requests in both arms. It stages the originals on their pinned native
+connections before a fixed schedule of 20 groups of 25, twelve
+milliseconds apart. It does not wait for responses before releasing
+a group. A missed cadence refuses the remaining groups instead of
+replaying them or catching up in a wider burst.
+
+This is a new paced workload, not a retry of the simultaneous 500 or
+211-request mixed test. It measures the planned release, actual driver
+offer, native ASGI arrival and complete response separately. An offer
+is not a socket write. Match both offer and actual arrival timing in
+repeat runs of the same mode before using the shape for any CPU
+placement comparison. Preserve the original hosted and Round 4 gates.
+
+Twenty-one socket-free tests passed for the exact schedule, incomplete
+and invalid registration, double release, cancellation and a missed
+clock window. The real same-mode calibration then completed two fresh
+500-page arms on their original native connections. Both exercised all
+sixteen page slots. The last groups opened at 228.34 and 229.10 ms.
+The largest paired p50 or p95 shift in offer or ASGI arrival was 8.89 ms
+across the three routes, within the declared 50 ms limit. The largest
+paired route-specific ASGI arrival p95 shift was 2.56 ms. The shared
+four-CPU quota was unchanged.
+
+This qualifies the paced driver's repeatability for this local setup,
+not app speed and not a comparison of two CPU layouts. No app source,
+deployment or preview changed. The disposable database and listeners
+were removed. The next local comparison can use the calibrated release
+shape for both CPU layouts while still checking actual arrivals. A
+direct hosted comparison still needs independent budgets and the
+original workloads.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
