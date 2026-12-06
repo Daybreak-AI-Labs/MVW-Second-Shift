@@ -240,7 +240,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 
 | Item and priority | User outcome and acceptance | Manual coverage | Copilot coverage | Evidence and status |
 | --- | --- | --- | --- | --- |
-| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling, approval threshold and owner pair unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Owner review](#one-hundred-and-twenty-third-local-verification-pass) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
+| **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. Guarded enrollment review keeps the saved risk ceiling, approval threshold, owner pair and department unless the administrator explicitly changes them. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Department review](#one-hundred-and-twenty-fifth-local-verification-pass) · [Owner review](#one-hundred-and-twenty-third-local-verification-pass) · [Risk ceiling review](#one-hundred-and-twenty-second-local-verification-pass) · [Approval threshold review](#one-hundred-and-twenty-first-local-verification-pass) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation and individually reviewed isolation release records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation and ended isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
@@ -5939,19 +5939,59 @@ checks passed.
 [Native and Copilot ownership tests](../tests/new/test_workspace_copilot_owned_agents.py).
 
 For SS-05, **P1 · Keep the saved department on unrelated enrollment edits**.
-Code review shows that the default edit sends a blank department and the
-native write replaces the stored department. Verify the baseline in the
-local app. Default to **Keep current**, require an explicit change or
-removal, and show the exact agent and current and proposed department in
-the native review. Reject a stale review before changing state or audit.
-Verify that an unrelated edit keeps the visible value and recorded
-department, that a future approval still carries the expected scope, and
-that a same-name neighbor is unaffected. Check role refusal, a fresh
-review after refusal, and the saved result after restart. Existing
-approvals and Copilot navigation keep their current behavior. Native
-browser, Copilot navigation, and persistence evidence for this item are
-pending. [Native enrollment form](../maverick_dashboard/static/outside-agents.js) ·
-[Enrollment writer](../maverick/external_agents.py).
+The baseline cleared the saved department during an unrelated guarded edit.
+It also accepted an open review after a second administrator changed only
+the department. [Verification](#one-hundred-and-twenty-fifth-local-verification-pass).
+
+## One hundred and twenty-fifth local verification pass
+
+For SS-05, candidate `d1bd6ee` makes **Keep current department** the default
+when editing an enrolled agent. Changing or removing it requires an
+explicit selection. The native review shows the exact agent ID and the
+current and proposed department. Keeping it preserves the exact saved scope
+without rewriting a prior unset, blank, or hidden legacy value.
+
+New reviews bind the current department with the existing actor, workspace,
+enrollment, policy, and owner checks. A stale review is refused before
+touching the roster, trust, or audit. Reviews left open before this build
+must be reopened before saving. A successful guarded save reports the
+effective department. The enrollment audit records a safe saved department
+and does not repeat a hidden legacy label. New approvals retain the saved
+department as their scope, and a later deliberate change or removal does
+not rewrite existing approvals. There are no new permissions, provider
+calls, or Copilot enrollment writes. New and direct enrollment retain their
+existing behavior. [Native wizard](../maverick_dashboard/static/second-shift-outside-agents.js) ·
+[Enrollment writer](../maverick/external_agents.py) ·
+[Administrator guide](connect-an-agent.md#the-guided-path).
+
+The installed signed Chromium walkthrough checked default Keep on a
+description-only edit, Back without a write, competing administrators,
+stale refusal with unchanged audit, a fresh review, and explicit Remove.
+Copilot opened the exact read-only scorecards for two agents with the
+same label. The Viewer could read but not edit, and the same-label neighbor
+was unchanged. A cold restart preserved the cleared department, neighbor,
+and signed audit. The owner, risk ceiling, and approval threshold remained
+unchanged. The shared sample preview stayed on its prior build.
+
+Restricted PostgreSQL 16 passed in both postures. Keeping and changing
+the department recorded the correct saved value in signed Audit. A stale
+review left the roster, trust and audit unchanged. Three local Screen
+requests produced the old, new, and empty approval scopes as intended.
+Earlier approvals, current enrollment, and signed Audit verified after
+reconnecting to the database. PostgreSQL verification used the native API
+without launching a browser or restarting an app process. No agent action
+or provider call ran.
+
+The tests-only child is `b990dfe`. Focused Python and JavaScript tests
+cover omission versus explicit removal, padded and hidden legacy labels,
+unreadable or rejected data, stale reviews, and uncertain responses that
+must not confirm or silently repeat an edit. The full suite reported 5,718
+passes and 384 skips in each secure-default posture with
+`python -m pytest -q -n 3 --dist loadfile --timeout=90` and
+`MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff, Node
+syntax and whitespace checks passed.
+[Core and API tests](../tests/new/test_discovery_enrollment_recovery.py) ·
+[Native review tests](../tests/new/test_enrollment_approval_review_page.py).
 
 For SS-09 and SS-12, **P1 · Measure repeated model reads in My agents**.
 Build the visible model summaries for an owner with several agents without
