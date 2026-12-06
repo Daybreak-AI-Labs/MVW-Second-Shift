@@ -243,7 +243,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-05 · P1 · Enroll and connect** | An administrator enrolls the intended agent from discovery or manual entry, reviews the starter rules, and connects the exact record. Cancel creates no agent. Handle duplicates, mismatched or revoked keys, bounded retries, and a live run that screens, waits for an approval if needed, sends a heartbeat and finishes. Verify records after restart. | Verified manual and discovered review, cancellation, saved settings, partial bulk retry, the native guide, REST connection, administrator rotation with a different approver, and live run and report persistence. New manual enrollment and discovery use exact recovery after an interruption. Editing a removed or replaced enrollment requires fresh review. | Verified exact discovery lookup as an administrator and exact guide navigation as viewer and administrator, including same-name records. Copilot can open a completed manual enrollment's exact guide. The native wizard handles review, confirmation and recovery. | [Connect an agent](connect-an-agent.md) · [Discovery API tests](../tests/new/test_workspace_copilot_discovery.py) · [Enrollment recovery and edit tests](../tests/new/test_discovery_enrollment_recovery.py) · [Credential approval tests](../tests/new/test_external_agent_credential_resume.py). Signed Chromium verified stale and colliding reviews, partial bulk completion, exact resume, and startup persistence. |
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation and individually reviewed isolation release records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation and ended isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
-| **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. Per-platform setup and test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
+| **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including current ownership after reassignment and restart. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified. Ownership edits, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, exact review and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
@@ -367,7 +367,7 @@ Other in-panel confirmations and live-provider checks remain open.
 
 For SS-08, **P1 · Review the full effect of turning on a platform**.
 Enabling a new platform while scheduled checks are paused can resume the
-global schedule, but the current confirmation names only the selected
+global schedule, but the prior confirmation named only the selected
 platform. Show the effect on every enabled platform before the administrator
 confirms. If another save changes that effect during review, refuse the
 stale save and let the administrator review again. Cancel must change
@@ -375,8 +375,8 @@ nothing. Preserve existing permissions, locks and audit requirements.
 Verify enabled and paused schedules, simultaneous edits, denied roles,
 audit failure and retry. In a signed browser, test the native card and
 Copilot's existing exact link across desktop, mobile and restart. No new
-in-panel write or real provider is required. Locally verified on the
-Settings candidate. [Verification](#one-hundred-and-tenth-local-verification-pass)
+in-panel write or real provider is required. The combined local candidate
+verified the exact scope. [Verification](#one-hundred-and-twentieth-local-verification-pass)
 · [Platform editor](../maverick/editable_settings.py).
 
 For SS-08 and SS-12, **P1 · Size the cost of saving a platform**. The
@@ -5677,7 +5677,68 @@ and refuse a review if another administrator changes the saved switches.
 Verify two signed administrators, cancellation and a fresh retry,
 Viewer and locked-state refusals, the existing Copilot link to the same
 native card, and saved settings after restart. No live provider access
-or new Copilot write is needed. This integration remains open.
+or new Copilot write is needed. See the
+[combined candidate verification](#one-hundred-and-twentieth-local-verification-pass).
+
+## One hundred and twentieth local verification pass
+
+For SS-08, the previous platform review and its tests were integrated
+on the current product without the measured-miss save projection. The
+`ff0d20c` candidate names every affected platform when saving a new
+platform would resume a paused schedule. It checks the selected card
+and shared switch plus the complete known saved roster under the same
+strict lock. An unrecognized or unreadable roster cannot authorize
+this wider effect. When the schedule is already running, an unrelated
+platform-list edit does not change the reviewed effect of the addition.
+
+A refused stale review returns the current safe snapshot without a
+save or audit write. The page preserves drafts and requires a fresh
+confirmation. If the write may already have landed, it reports
+uncertainty and blocks another save on that card until Settings is
+reloaded. Copilot still opens the exact native card without adding an
+in-panel write.
+
+Signed Chromium on the exact installed candidate verified named scope
+and cancellation on desktop and at 390 pixels. A second administrator
+paused the schedule while a narrow review was open, then removed a
+different enabled platform during a wider review. Both stale saves
+returned 409 and changed neither the Settings file nor Audit. The
+next review omitted the removed platform and saved the revised scope.
+An active addition left the master switch unchanged. Signed Copilot
+links focused the exact native cards. Viewer access was refused.
+Five verified signed events and the saved state survived a clean
+restart. A separate locked start refused a signed administrator's
+save and showed the disabled control. No provider or shared preview
+was touched.
+
+Restricted PostgreSQL 16 passed the signed scenario in both postures.
+A different removal while the master and target switches stayed the
+same gave a 409 with no change to file identity or bytes, named
+database records or audit history. The fresh review resumed only its
+named platforms. Signed audit verification passed. Viewer and foreign
+origin, lock and audit refusal also left state intact. Settings remains
+file-backed in this deployment, not a PostgreSQL row. The disposable
+fixtures were removed.
+
+The `d689f9a` tests-only child passed 5,652 tests with 380 skips in
+each posture. Four Node cases verified cancellation, mandatory
+re-review, no retry after an unconfirmed write, and refusal of a
+misleading success response. An injected directory-sync failure
+after file replacement exercised the server's uncertain response.
+Ruff, JavaScript syntax and whitespace checks passed. The shared
+sample preview remained ready on its existing build.
+
+For SS-05, **P1 · Preserve an agent's saved approval threshold on
+unrelated edits**. The existing edit path reuses the Add agent form.
+It sends a blank threshold even when the administrator has not changed
+it, and the server interprets blank as removing the agent-specific rule.
+The review should distinguish keeping the exact saved rule from using
+the organization rule or choosing a new threshold. Keep creation and
+the existing guarded save unchanged. Verify two similar enrollments,
+an unrelated edit, an explicit reset, cancellation and stale refusal,
+Viewer denial, and the same stored settings after restart. The existing
+Copilot scorecard link can open the exact target without adding an
+in-panel write. This remains open.
 
 ## Previous work carried forward
 
