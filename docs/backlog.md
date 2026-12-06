@@ -6229,9 +6229,83 @@ dashboard's existing instance cache does not by itself prove that parity.
 Keep the approval read fresh and the unavailable state for corrupt records.
 Check exact owned counts, inaccessible and unrelated requests, Copilot
 navigation, and restart. Do not replace the decoded read with a raw count
-that misses record errors. Profile, browser and timing evidence are pending.
+that misses record errors.
+[Profile](#one-hundred-and-twenty-ninth-local-verification-pass) ·
 [Owned cards](../maverick/agent_owners.py) ·
 [Dashboard storage](../maverick_dashboard/_shared.py).
+
+## One hundred and twenty-ninth local verification pass
+
+This pass profiles unchanged local runtime `e1b4210` for SS-09 and SS-12.
+Empty **My agents** pages do not open the approval store. The populated
+page opens a World and reads pending approvals once, then counts records
+with the external-agent provenance and the exact owned agent requester.
+With PostgreSQL, the open creates a connection or pool and checks login,
+schema and row policies before it reads the pending approvals. This pass
+does not change initialization, query scope, approval decoding, role checks,
+or the shared preview.
+
+Four signed targeted tests passed on the unchanged runtime. An owner and
+a same-email user with a different directory ID saw only their own counts.
+Other provenance did not contribute to the counts. A simulated read error
+made the affected sections show **Could not be read**, distinct from zero.
+The next signed request returned the correct counts. The empty native page
+and exact Copilot navigation did not read approvals. The previous full
+suites remain the latest full verification of this runtime.
+[Signed page tests](../tests/new/test_my_agents_page.py).
+
+The signed restricted PostgreSQL 16 fixture used forced row-level security
+and encrypted approval records. The phase spans were measured in process,
+with unchanged rendered bodies against uninstrumented reads. Empty pages
+did none of the work below. Every populated page opened one World and pool.
+Opening it made 36 exact policy catalog calls and used 38 pooled checkouts,
+including login and migration checks. The pending read used one more
+checkout, fetched the current scoped queue and decoded it. The pooled
+checkouts were returned. The scoped tracer did not observe explicit World
+close or pool finalization and did not establish a persistent resource leak.
+
+| Pending approvals | Owned cards | Median World open | Median policy checks within open | Median pending read and decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 12 | 1 | 149.8 ms | 119.6 ms | 6.4 ms |
+| 12 | 12 | 121.3 ms | 97.9 ms | 6.3 ms |
+| 128 | 1 | 109.8 ms | 85.1 ms | 10.9 ms |
+| 128 | 12 | 116.5 ms | 91.3 ms | 10.5 ms |
+
+PostgreSQL completed 24 traced probes with signed full-body parity,
+correct foreign-row exclusion and the unavailable-state control. The
+saved fixture records, authority, sessions and signed audit were
+unchanged. No provider or external action ran. Independently, the unbound
+file SQLite fixture completed 144 signed traced and control requests. Its
+median World open was 2.4 to 3.1 ms, and pending reads and decode were 0.72
+to 0.77 ms for 12 records and 2.46 to 2.93 ms for 128. Exact owner counts
+and unrelated-record denial held. These measurements attribute work inside
+the request. They are not browser timing, hosted page p95, or the Round 4
+load test.
+
+An installed Chromium build of the same revision verified exact owned
+counts of two and one for a Viewer with two same-label cards and three for
+the other Viewer with the same email and a distinct directory ID. The
+nonowned card and other-provenance requests did not contribute. Exact
+Copilot links and private missing-equivalent refusals held. The unprivileged
+Viewer could not open the approval queue. The original cookies, signed
+enrollment audit and all 13 unmodified pending records verified after a
+cold process restart. The isolated fixture was removed and the working
+shared sample remained running.
+
+For SS-09 and SS-12, **P1 · Batch current PostgreSQL row-policy checks**.
+Opening the store dominated the PostgreSQL approval work, not the current
+approval query. Try a single current catalog read for the policies that
+are already installed, using the same exact check for each expected table.
+Keep login, migration, preflight, tenant and encryption checks current.
+If the catalog cannot prove that every policy matches, retain the existing
+repair or refusal path. Do not substitute a stale backend cache for this
+proof. Verify restricted startup, unreadable or outdated policy and
+startup failure, native owned tallies, Copilot read-only links and restart.
+Measure actual catalog calls and pool checkouts and then compare full
+native responses with the same signed fixture. Keep the existing decoded
+query. Separately verify how an owned World closes before changing its
+lifetime, and never close a borrowed tenant instance. No candidate is
+implemented in this pass. [PostgreSQL storage](../maverick/world_model_backends/postgres.py).
 
 ## Previous work carried forward
 
