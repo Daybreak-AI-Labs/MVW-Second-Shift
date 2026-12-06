@@ -6716,6 +6716,66 @@ the exact signed page in both queue sizes. Measure the effect separately
 from this text-opener change. The mixed PostgreSQL workload still needs
 storage.
 
+## One hundred and thirty-seventh local verification pass
+
+**SS-09/SS-12 · P1 · Reuse encrypted field classification in World result sets.**
+Candidate `51e3d59` reuses one structural classification per present field
+for strict plaintext policy and expected-column checks, after the same
+authenticated batch open or existing per-field fallback. No authorization,
+storage format, SQL filter, authenticated context or key lifetime changed.
+The public sealing predicate still uses the same bound and legacy format
+checks. The metadata is local to the read and does not bypass authentication.
+
+The baseline test reproduced extra parses with the correct authenticated
+open count. Five new cases cover repeated ciphertext under different
+columns, null alignment, malformed and legacy values, lazy strict policy,
+migrated reads, and the real failed-open fallback with restored keys. The
+focused group passed 55 tests in each SQLite posture. The default neighboring
+suite including approval-outbox tests passed 79 with six skipped. Ruff passed.
+These are not live PostgreSQL measurements.
+
+Both full `python -m pytest -q -n 3 --dist loadfile` runs finished with
+5,767 passed and 384 skipped, without a PostgreSQL DSN. The second run set
+`MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+The exact fixed-corpus decoder microbenchmark retained all 3,036 authenticated
+opens and its batch key lookup. It halved approval field parses from 12,144
+to 6,072; raw-batch and scoped-scalar parse counts did not change. Median
+approval projection CPU improved by 6.49 and 9.38 ms in the two run orders.
+
+The paired signed comparison ran 384 complete in-process requests on the
+same original cookies and encrypted state. Both application versions had
+cold readbacks at both queue sizes. Normalized page bytes, exact waiting counts,
+unavailable-read and fresh retry, signed files and durable rows all matched.
+For 1,012 pending approvals, row decoding used 6.6–8.3 ms less worker CPU
+across the two populated views and both orders. The full one-card median
+improved by 9.35 and 6.63 ms. The twelve-card view changed by −0.96 and
++13.11 ms, so a reliable improvement for that full page is not established.
+The empty control in the slower block was also 5.33 ms slower without an
+approval read. Sparse full-page changes were all within 2 ms. These are
+local SQLite serial medians, not browser p95 or PostgreSQL acceptance results.
+
+The exact offline wheel passed signed Chromium and cold CLI restart on
+strict encrypted SQLite. Viewers with the same verified email and distinct
+identity IDs retained their exact 0, 1 and 12 cards and waiting counts.
+Both owned Copilot links matched native navigation. Wrong-owner, missing
+and logged-out lookups did not reveal owned records. The signed viewer
+could not open the Approvals queue. Original cookies and approval and
+enrollment bytes survived restart. The fixture authenticated all 42 bound
+approval fields and verified both signed terminal Audit entries. The only
+browser writes were built-in session activity touches. No provider or
+off-fixture traffic ran. The shared sample on port 3000 was unchanged.
+Wheel SHA-256 `3d729726d79339f5be1ac8eb82606be9f10a99a7ef27e899107ad19119b6f334`.
+
+**Next · SS-09/SS-12 · Investigate using authenticated opener metadata in
+the World reader.** There is still one separate structural pass for healthy
+encrypted fields. Test whether the already-parsed metadata can flow through
+the successful authenticated batch result without widening scope or slowing
+the unchanged scalar and raw callers. Keep the current per-field fallback,
+strict and migration behavior, identical digest and exact permission checks.
+Use matched signed and decoder evidence. The mixed PostgreSQL run still
+needs disposable storage. Exact Factory approval navigation is still queued.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
