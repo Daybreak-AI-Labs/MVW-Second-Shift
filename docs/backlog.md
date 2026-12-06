@@ -7490,6 +7490,85 @@ visible labels, hover titles and `datetime` across supported and
 fallback languages before comparing unwrapped paint. Do not claim a gain
 from constructor or locale call counts alone.
 
+## One hundred and forty-ninth local verification pass
+
+**SS-12 · P1 · Test one browser locale lookup per timestamp pass.** The
+test-first Node fixture on `4485511` formatted all 24 relative labels
+with 24 absolute and 24 relative formatter constructions, but failed
+because it did 48 browser language checks instead of one. Local
+experiment `d6872b5` on `codex/time-locale-batch` reuses only a clean
+successful browser-language choice during the synchronous formatting
+pass. A nested pass gets its own scope, and all scopes restore on
+return or error. Failed or ambiguous lookups are not cached. Translated
+interface selection, formatter construction, standalone calls and
+minute refresh behavior are unchanged.
+
+The six Node cases and both default and secure pytest wrapper runs
+passed. Coverage includes 48 to one language checks with both formatter
+counts unchanged, nested and throwing calls, fallback then recovery,
+per-subtree and cross-language freshness, time zones, timestamp modes
+and attributes, and the minute interval. Neighboring roster, display
+access, Copilot and emergency control tests passed 45 with three skipped.
+Ruff, JavaScript syntax and whitespace checks passed.
+
+The first matrix stopped during its fifth baseline observation. The
+signed document, exact saved values, visible labels and cache checks
+passed, but Chromium reported neither FCP nor LCP within the fixed
+load-plus-400 ms observation. The four earlier slots had paint data.
+No candidate arm ran, so this does not establish a performance result
+or a cause for the missing markers. The incomplete matrix was archived.
+A fresh four-block matrix used a uniform load-plus-1,000 ms observation
+for both builds, retaining the same paint definitions, sample count,
+order and identity checks. No observations were carried over.
+
+**Result · Keep the existing formatter.** The fresh A1, B1, B2, A2
+comparison completed eight signed warm full-roster visits per block.
+Each installed app used an identical copy of the same Connected
+fixture and original signed roles. All 32 visits confirmed warm CSS,
+script and font cache hits and the same saved timestamp values, label
+text, title text, UTC datetime attributes, normalized HTML and DOM
+counts. The only runtime source difference was the shared UI script.
+
+| Candidate minus baseline paired median | A1 then B1 | B2 then A2 |
+| --- | ---: | ---: |
+| Document completion | +3.2 ms | −4.4 ms |
+| Document end to FCP | +18.0 ms | −193.2 ms |
+| Navigation to FCP | +20 ms | −198 ms |
+| Navigation to latest LCP at the new fixed cut | +12 ms | −298 ms |
+
+Positive means slower. The first pair slowed down and the reverse
+pair sped up, so the result did not repeat. The two baseline blocks
+themselves had FCP medians of 498 and 718 ms. A2 recorded higher shared
+CPU use and one brief throttle period. This is evidence of different
+conditions across the blocks, not a causal explanation. The test
+did not verify a browser speedup or qualify the hosted gate. Comparison
+report SHA-256
+`82e329591dcf1e33657fbb4265b063475f956ba5ecb778789a6c4e1d96685333`.
+
+The separate untimed candidate install verified one browser language
+check on the initial en-US/UTC pass with the same 24 absolute and 24
+relative formatter constructions. Signed approver and viewer showed
+the same exact timestamps, relative labels and absolute titles.
+An uninstrumented en-GB/America/New_York admin saw the correct
+non-UTC titles and the expected management controls. Chromium closed
+with no browser writes, external requests or page errors.
+Semantic report SHA-256
+`c88ca83631a7a128beac263fd29d125e243485c44ef69a9d7ea1f9079cb17d30`.
+The candidate was not promoted or installed in the shared sample.
+The full two-posture suites were not rerun for this rejected
+performance experiment.
+
+**Next · SS-12 · Separate late roster paint from baseline variation.**
+Use the unchanged `4485511` connected fixture. First check repeat
+visits across fresh baseline-only blocks before judging another
+small change. In separate bounded traces, identify which browser
+work runs after the timestamp pass and before FCP, including
+renderer main-thread work, compositor or raster work where
+attributable, and time the trace cannot assign. A scheduler gap is
+not a rendering cost estimate. Keep all records, controls and Glass
+visible. Select an optimization only if this identifies a repeatable
+larger cost. Do not reuse traced paint time as a quiet measurement.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
