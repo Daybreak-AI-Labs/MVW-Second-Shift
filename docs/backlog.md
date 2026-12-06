@@ -6651,6 +6651,71 @@ full read with a raw count that turns a hard read or key failure on a visible
 row into an apparently healthy waiting count. Exact Factory approval
 navigation remains queued separately.
 
+## One hundred and thirty-sixth local verification pass
+
+**SS-09/SS-12 · P1 · Parse encrypted text once before authentication.**
+Candidate `78014a9` reuses the parsed bound envelope in the scalar text
+opener and uses that opener in a batch with the same short-lived key cache.
+Legacy text uses the same base64, header and length checks once. It keeps
+the existing authenticated decrypt, tenant and field context, explicit
+column check, legacy plaintext behavior, failure fallback and UTF-8
+replacement. No storage format, SQL, permission or application route changed.
+
+The original scalar and batch tests reproduced two bound parses per
+opening. Nine candidate tests check the exact counts, repeated valid
+ciphertext, mixed legacy and bound fields, malformed markers and refusal
+and recovery with a wrong key or workspace. Explicit wrong-column refusal
+and key reuse passed. The crypto, World result-set and PostgreSQL gate unit
+group passed 50 tests in each SQLite posture. The default neighbor run
+including the existing approval audit outbox passed 70 with six skipped.
+The latter does not establish a live PostgreSQL result. Ruff was clean.
+Both full test runs finished with 5,762 passed and 384 skipped under
+`python -m pytest -q -n 3 --dist loadfile`, without a PostgreSQL DSN. The
+second run set `MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+On the same synthetic 3,036 protected fields in two paired run orders,
+bound parses fell from 6,072 to 3,036 at the batch opener and from 15,180
+to 12,144 in the full approval projection. All 3,036 authenticated AES
+opens and the single key resolution per invocation were preserved. Median
+local thread CPU decreased by 4.34 and 4.36 ms for the batch opener and
+4.48 and 2.53 ms for the approval projection. This is a decoder measurement.
+
+The signed page comparison used the exact baseline `962bcfd` and candidate
+with the same cloned encrypted database, original cookies and fixed owner
+counts. Eight alternating blocks gave 384 measured complete in-process
+reads. There were four cold reopens, two queue sizes for each version, and
+all exact bodies, waiting counts, read-error recovery, signed files and
+durable state matched. The full-page median did not improve consistently.
+For 1,012 pending rows, the one-card view changed by −3.50 and +21.47 ms.
+The twelve-card view changed by −2.23 and −13.65 ms. The empty control in
+the slower one-card block was also 3.41 ms slower, without an approval
+read. Keep both orders in the evidence. This does not establish a reliable
+whole-page gain or regression, HTTP p95, hosted performance or the Round 4
+pass line. No browser or customer traffic was used for these timings.
+
+The exact installed wheel started with strict encrypted SQLite and passed
+the signed Chromium walkthrough and a cold CLI restart. Three viewers with
+the same verified email and distinct identity IDs had the right 0, 1 and
+12 agent cards, while the two owned Copilot links matched native navigation.
+Wrong-owner and unknown lookups both stayed unavailable, guests were
+refused, and a signed viewer was denied the Approvals queue. The original
+cookies, encrypted approval rows and enrollment survived restart. The
+fixture authenticated all 42 bound fields and verified the signed terminal
+ledger. The only browser writes were built-in session activity touches.
+No business records changed and no requests went outside the fixture. The
+shared sample stayed on port 3000. Wheel SHA-256
+`7b1844330ca5838ca6c9004061746f03a6f068af9cf531768336f748ab279a35`.
+
+**Next · SS-09/SS-12 · Reuse field classification inside the approval
+projection.** Check whether the strict plaintext and expected-column checks
+can share a single structural classification for each value, within one
+read only. Preserve per-field authenticated decrypts, scoped key and legacy
+fallback behavior, lazy strict policy on plaintext, null alignment and
+no-count-on-hard-read-error behavior. Verify other World result sets and
+the exact signed page in both queue sizes. Measure the effect separately
+from this text-opener change. The mixed PostgreSQL workload still needs
+storage.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
