@@ -133,7 +133,7 @@ An access-gated item stays open until an authorized environment is available.
   Separate signed-role starts also preserved completed pause and resume
   actions and approval decisions. The Cloud workspace keeps the sample app
   on loopback port 3000.
-  [Required-signer readiness](#one-hundred-and-sixty-fifth-local-verification-pass) remains open.
+  [Required-signer startup readiness](#one-hundred-and-sixty-seventh-local-verification-pass) is verified without writing Audit or creating keys.
   The [enrollment write guard](#one-hundred-and-sixty-sixth-local-verification-pass) is verified separately.
 
 ## Try the local preview
@@ -8993,6 +8993,80 @@ publication of a business record.
 **Carry forward · SS-12 · Probe the mixed burst at target scale.** Use
 the two verified reduced references and matched resources. Hosted speed
 qualification and the terminal-index rollout gates remain open.
+
+## One hundred and sixty-seventh local verification pass
+
+**SS-04 · P0 · Check required Audit signer readiness before traffic.**
+The signed lifecycle baseline returned ready with missing or invalid
+mandatory key material and with signing disabled despite a required
+external key. Those cases reproduced independently of the already-fixed
+enrollment write boundary. The local `38b815a` candidate on
+`codex/required-signer-readiness` now checks required key material once
+in each dashboard worker's lifespan. No Audit writer or key-provisioning
+loader is created for the check. The same configured signing precedence
+and injected Ed25519 key decoder are used. An already-consumed valid key
+is recognized in its worker cache. An invalid supplied key does not fall
+through to a second source or a locally generated key.
+
+If wrapped material is configured, only the startup task can ask its
+configured provider. The readiness verdict has a five-second deadline.
+The SDK call may outlive that deadline. Its late result cannot change
+the worker's verdict, and probes never retry it or wait for it. Repair
+required signing configuration and start a fresh worker to recover a
+failed startup check. This is verified local key capability at startup,
+not ongoing provider health, Audit-chain integrity or journal
+writability. Provider error messages and key material are not included
+in readiness responses or the new diagnostic. Optional local signing
+remains lazy. A mandatory configuration that skips lifespan cannot
+report ready without startup proof. The liveness and database-only
+health endpoints are unchanged, and a good signer does not bypass
+existing database and workspace checks.
+
+Eleven lifecycle cases passed in both postures, including a held fake
+unwrap, a late success that could not overturn timeout, repeated probes,
+bare-client refusal, and true database independence. Thirteen new
+material cases and 18 existing key-injection cases passed in each
+posture. The fake provider exercised success, wrong size and failure,
+without disclosing the private test diagnostic. No actual provider was
+contacted. Nine PostgreSQL readiness cases passed in each posture using
+a private PostgreSQL 16.16 Unix socket, including live read-only and
+workspace key mismatch checks. The adjacent app and launcher group
+passed 74 with four optional cases skipped. The private PostgreSQL
+cluster and other fixtures were stopped and removed.
+
+Installed signed Chromium verified the exact candidate. Without the
+required signer, anonymous and signed attempts got the same generic,
+no-store 503 from `/readyz`, with `/livez` and `/healthz` still 200.
+A cold app restart with only the signer restored returned 200 from all
+three. Original signed Admin and Viewer permissions remained intact.
+Repeated reads did not change world state, Trust, the enrollment
+sidecar, the Audit log or key inventory. No enrollment mutation was
+attempted. The enrollment guard's shipped files were unchanged. The
+shared preview stayed ready. Browser proof SHA-256
+`872abb35abb54b68e75853d81dae5520c6b6442dd77452908ce4347e21e0dc83`,
+installed wheel SHA-256
+`74ca0a52ef169bb332da448751b0b30f84c3a3fd434be55408b4c84538485c30`,
+and material test proof SHA-256
+`bd40589cc2a0ce1f159df036dd3fddd4e6107815b162b52ad8b0a492b3bf6ba0`.
+
+Both full SQLite test runs passed 5,894 with 400 skipped each.
+Default ran in 223.42 seconds and strict in 225.60 seconds.
+Whole-repository Ruff and whitespace checks passed. Evidence
+manifest SHA-256
+`1e909e79bd6f53ba29d85e7ad7e36d58f6ee99da4c88b364c1376bd6c8392dbf`.
+
+**Next · SS-12 · Verify a signed simultaneous-arrival workload.**
+Keep the verified 505-operation steady runs as the references. Use a
+matched, isolated setup and the Round 4 100-arrival workload to locate
+the largest remaining contribution to slow page tails. Use 100
+distinct signed users across Home, Outside agents and Approvals.
+Keep one common release and all 100 originals in the denominator.
+Check repeatability on the same build before changing it. Track arrival
+accounting, complete pages, route breakdown and failed requests, and
+verify saved state and signed decisions after restart when the workload
+includes writes. Separate local measurements from hosted qualification
+under the Azure resource limits. Keep the terminal-index rollout gates
+open.
 
 ## Previous work carried forward
 
