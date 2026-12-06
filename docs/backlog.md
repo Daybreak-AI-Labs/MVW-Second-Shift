@@ -244,7 +244,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation and individually reviewed isolation release records. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation and ended isolation lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
-| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including current ownership after reassignment and restart. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified. Ownership edits, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
+| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including ownership after reassignment and restart. Ordinary Entra browser sign-in distinguishes linked owners who share an email. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified, including linked ownership under the ordinary browser cookie. Ownership edits in Copilot, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Browser sign-in proof](#one-hundred-and-twenty-fourth-local-verification-pass) · [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, exact review and refusal. Settlement and export proof remain open. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
@@ -5888,15 +5888,85 @@ whitespace checks passed. The sample preview remained ready on
 its existing build.
 
 For SS-09, **P1 · Carry verified directory identity through browser
-sign-in**. The ownership check can use verified directory identity,
-but the ordinary browser session currently carries only the verified
-email. Keep the directory identity from the verified sign-in in the
-signed server session where appropriate. Verify both native My agents
-and exact Copilot owned links with signed browser sessions, plus
-verified-email-only ownership behavior, invalid claims, expired or
-revoked sessions, and persistence. Do not trust a directory identity
-provided by a form. The owner-preservation pass does not change
-sign-in or claim to verify linked identity through a cookie.
+sign-in**. The owner-preservation pass did not change sign-in or verify
+directory ownership through a cookie. The next pass did so through the
+real sign-in callback and existing signed sessions, with the email-only
+path preserved. [Verification](#one-hundred-and-twenty-fourth-local-verification-pass).
+
+## One hundred and twenty-fourth local verification pass
+
+For SS-09, candidate `857323d` fixes ordinary browser sign-in for linked
+owners. Two distinct directory users sharing the same verified email
+now see only their own linked cards in **My agents** and the matching
+**Agent I own** Copilot lookup. A directory ID can identify an owner even
+when the email claim is absent. The existing fallback still uses verified
+email where either side lacks a directory ID. There is no change to
+broad role permissions, Copilot writes, or bearer and proxy behavior.
+Existing sessions pick up the new identity on the next sign-in.
+
+The proof comes from the signed, nonce-bound ID token for the configured
+public-cloud tenant-specific Entra v2 issuer and audience. The browser
+cookie only supplies a typed ownership identity with a current native
+provider session and a compatible owner directory tenant. A mismatched,
+unreadable, or non-GUID separately configured directory tenant withholds
+the ID without changing the sign-in or verified-email fallback. There
+are no new network calls, storage requirements, or public directory ID fields.
+[Administrator notes](sign-in-roles.md#directory-linked-ownership-in-my-agents).
+
+A clean wheel install and real Chromium login callback passed with three
+synthetic OIDC cookies, two distinct directory users with the same email
+and one separately email-owned record. Both My agents and exact Copilot
+navigated only to the expected records. The same cookies and records
+survived cold startup. Ending one session in the native registry denied
+its native and Copilot reads through a second startup, with the other
+two still working. The SQLite audit chain verified. Restricted PostgreSQL
+16 passed both postures with the same sign-in and ownership behavior,
+including exact revocation across real reconnects and unchanged stored
+records. PostgreSQL verification used the API without a browser or OS
+restart. No live Entra or Graph provider was contacted. The existing
+sample preview remained on its previous build.
+
+The tests-only child is `d1c98e5`. The focused tests exercise the real
+signature and nonce verification, required MFA, malformed claims,
+current issuer and audience changes, independent directory config,
+and revoked or expired ownership reads. After expiry, both paths deny
+access until a fresh sign-in. The full suite reported 5,704 passes and
+384 skips in each secure-default posture with
+`python -m pytest -q -n 3 --dist loadfile --timeout=90` and
+`MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Ruff and whitespace
+checks passed.
+[Sign-in tests](../tests/dashboard/test_oidc_login.py) ·
+[Native and Copilot ownership tests](../tests/new/test_workspace_copilot_owned_agents.py).
+
+For SS-05, **P1 · Keep the saved department on unrelated enrollment edits**.
+Code review shows that the default edit sends a blank department and the
+native write replaces the stored department. Verify the baseline in the
+local app. Default to **Keep current**, require an explicit change or
+removal, and show the exact agent and current and proposed department in
+the native review. Reject a stale review before changing state or audit.
+Verify that an unrelated edit keeps the visible value and recorded
+department, that a future approval still carries the expected scope, and
+that a same-name neighbor is unaffected. Check role refusal, a fresh
+review after refusal, and the saved result after restart. Existing
+approvals and Copilot navigation keep their current behavior. Native
+browser, Copilot navigation, and persistence evidence for this item are
+pending. [Native enrollment form](../maverick_dashboard/static/outside-agents.js) ·
+[Enrollment writer](../maverick/external_agents.py).
+
+For SS-09 and SS-12, **P1 · Measure repeated model reads in My agents**.
+Build the visible model summaries for an owner with several agents without
+rereading the full saved model register for every card. Count the native
+reads with zero, one, and twelve owned cards. If material, compare a
+private, bounded read scoped to just that response. Preserve visible names,
+counts, and unavailable states, including misses, stale assignments and
+permission denials. Time full signed native responses in both run orders on
+the same local SQLite and restricted PostgreSQL fixtures. Require a
+repeatable p95 improvement for twelve cards with no material regression for
+one. Verify the native page and existing exact Copilot link across restart.
+The Copilot lookup already skips model summaries and should remain unchanged.
+Read counts, latency and browser evidence are pending. This does not replace
+the Round 4 gates. [Owner views](../maverick/agent_owners.py) ·
+[Model register](../maverick/model_register.py).
 
 ## Previous work carried forward
 
