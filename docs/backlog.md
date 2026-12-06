@@ -246,7 +246,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-06 · P1 · Decide an approval** | An eligible approver opens the exact request, reviews its binding, and approves or rejects it. Cancel writes nothing. Check expiry, separate-approver rules, required acknowledgement, concurrent decisions and retry behavior. Verify the decision and its audit entry after restart. | Verified exact-card navigation, confirmation, cancellation, refusal and retry as signed approver and administrator. The full queue and exact cards for Factory and screened outside-agent requests explain when an accepted final decision is waiting for Audit. Unvoted and partial requests remain actionable. | Verified exact lookup, native navigation, and in-panel approval and rejection of screened outside-agent requests. Exact Factory and screened outside-agent lookup show the same read-only pending-Audit status. The panel shows the vote count while additional approvers are required. Optional rejection reasons survived interrupted delivery, retries and restart. Additional request types are open. | [Exact review reuse proof](#one-hundred-and-seventy-sixth-local-verification-pass) · [Full-queue Audit notice proof](#one-hundred-and-sixty-first-local-verification-pass) · [Exact screened decision status](#one-hundred-and-fifty-first-local-verification-pass) · [Exact Factory decision status](#one-hundred-and-forty-third-local-verification-pass) · [Lookup tests](../tests/new/test_workspace_copilot_approvals.py) · [Approval tests](../tests/new/test_workspace_copilot_approve.py) · [Rejection tests](../tests/new/test_workspace_copilot_reject.py) · [Receipt and upgrade tests](../tests/core/test_approval_audit_outbox.py). Signed Chromium covered exact-record decisions, authorization, cancellation, quorum, audit delays, interrupted submission and restart. [Teams decision pass](#thirty-seventh-local-verification-pass) · [Locked review pass](#thirty-eighth-local-verification-pass). |
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation, individually reviewed isolation release and reviewed outside-agent Pause and Resume receipts. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation, ended isolation and reviewed Pause and Resume lookups open their exact native records. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Copilot Pause receipt proof](#one-hundred-and-thirty-fourth-local-verification-pass) · [Reviewed Pause receipt proof](#one-hundred-and-thirty-third-local-verification-pass) · [Native reviewed Resume receipt proof](#one-hundred-and-fifty-eighth-local-verification-pass) · [Copilot reviewed Resume receipt proof](#one-hundred-and-fifty-ninth-local-verification-pass) · [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Ordinary Save and Reset require reload and readback after an unconfirmed write. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Settings draft recovery](#one-hundred-and-seventy-seventh-local-verification-pass) · [Unconfirmed Settings write proof](#one-hundred-and-sixtieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
-| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including ownership after reassignment and restart. Ordinary Entra browser sign-in distinguishes linked owners who share an email. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified, including linked ownership under the ordinary browser cookie. Ownership edits in Copilot, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Browser sign-in proof](#one-hundred-and-twenty-fourth-local-verification-pass) · [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
+| **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including ownership after reassignment and restart. Ordinary Entra browser sign-in distinguishes linked owners who share an email. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified, including linked ownership under the ordinary browser cookie. A signed Viewer can open the exact native Drift section from the Agent result. Dedicated finding lookup, spend paths, ownership edits and applicable confirmed actions remain open. | [Exact Drift link proof](#one-hundred-and-seventy-eighth-local-verification-pass) · [Browser sign-in proof](#one-hundred-and-twenty-fourth-local-verification-pass) · [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
 | **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, direct navigation from a waiting tip to its exact approval, and refusal. Ordinary signed settlement, retention of a timely vote through delayed Audit, and no-key local Azure download are verified. Stronger branch-specific writer guards and live provider checks are separate. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Timely vote retention](#one-hundred-and-forty-second-local-verification-pass) · [Signed local release and export](#one-hundred-and-fortieth-local-verification-pass) · [Direct Factory approval link](#one-hundred-and-thirty-ninth-local-verification-pass) · [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
@@ -9829,6 +9829,74 @@ adding a data read or provider action to Copilot. First guard the exact Agent
 lookup against late replies after edits, context changes and browser restoration.
 Check two same-name records, Viewer permissions, hidden and foreign-workspace
 refusal, and same-page fragment navigation without covering the result.
+
+## One hundred and seventy-eighth local verification pass
+
+**SS-09 · P2 · Open the exact agent's Drift section from Copilot.**
+Someone who can read an enrolled outside agent can open its native **Behaviour
+and configuration changes** section from an exact Agent lookup. Agents with
+identical labels must open different scorecards by ID. Copilot must not preload
+or copy findings, add controls, or open a link after an unsuccessful, stale or
+inaccessible lookup. The native scorecard still governs the read and actions.
+
+**Implementation and automated evidence.** The panel builds a fragment link
+from the existing validated scorecard URL. This adds no endpoint, API field,
+provider call or write. Agent lookup now checks the latest input and request
+generation before showing a result, including a delayed access response.
+Restoring a cached page that includes the link clears that result and requires
+looking up the agent again. A plain link activation on the same scorecard
+closes the panel and follows the native fragment without replacing the
+page. The target is a named, focusable region. The older panel without
+this link is still supported.
+
+The baseline controller test was red because it did not offer the exact link.
+Five new cases cover canonical links, malformed and untrusted response data,
+input changed away and back, denied or failed lookup, stale replies after
+browser restoration, and same-document activation without a write. A neighboring
+fixture explicitly exercises the older panel without the optional link.
+All 33 focused Node controller checks passed. The full default and
+secure-default suites each passed 5,920 tests with 386 skipped. Ruff and
+whitespace checks passed.
+
+**Native and Copilot browser paths.** A signed Viewer reached the same native
+scorecard from Outside agents and from Copilot. Two agents shared the same
+label. Their distinct IDs opened the target with the saved version finding and
+the neighbor with no baseline. Keyboard activation on an already-open scorecard
+closed Copilot, focused the visible Drift region and did not reload the document.
+A narrow viewport also reached the right section from a different page. The
+Viewer's native Drift controls stayed disabled. A signed Auditor with Outside
+agents hidden did not see the Agent option and received 403 on the native and
+Copilot routes. A missing-agent lookup returned 404 and left no stale link.
+Copilot did not preload the native scorecard, include findings, or make any
+business write or off-origin request. Driver-only assertions were tightened
+against actual rendered cell, label association and selector semantics before
+the passing run. No product bytes changed after packaging.
+
+**Clean install and restart.** The offline wheel became ready from a strict
+SQLite fixture with a required Audit signer. A second app process repeated the
+same signed workflow on the same saved records. The two enrollment records,
+Trust, drift history, visibility settings and signed Audit file hashed the same
+before and after both starts. The isolated signed test service and browser
+were cleaned up. Real providers and PostgreSQL were not used in this pass.
+
+**Try it.** In the Cloud desktop, open `http://127.0.0.1:18077/`. From Copilot
+choose **Agent**, enter `resort-concierge` and choose **Find agent**. Then choose
+**Open behaviour and configuration changes**. The local preview uses six sample
+agents and does not change the earlier previews on ports 3000 and 18076.
+
+The product change is `11c9a09` on local branch `codex/copilot-agent-drift`,
+based on `375889a`. It has not been merged or deployed. Signed browser report
+SHA-256 `0cf42db102322b8890c946c83253be21abdf22957b8a51de23a87975b2a6c192`.
+Evidence manifest SHA-256
+`ec93a56abc7c1e02646c7382b253fcdae8454ef75d34a489f3584a208fe36efc`.
+
+**Next · SS-12 · Qualify a duplicate Trust read on Administrator Home.** The
+PostgreSQL roster already validates the Trust record, then the key-expiry
+section fetches and validates it again for two display fields. Evaluate reuse
+only after a successful request-local roster read. Check the same role, tenant,
+fallback and next-GET freshness, and leave key enforcement untouched. Use signed
+Administrator Home for measurement and Operator Home as a no-change control.
+This is a local candidate, not evidence about the larger burst or hosted gates.
 
 ## Previous work carried forward
 
