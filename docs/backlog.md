@@ -101,6 +101,8 @@ An access-gated item stays open until an authorized environment is available.
   page and Copilot. The same agent was paused and resumed through those
   two entry points. Restart preserved the sessions, approval and control
   state, and the matching audit entries.
+  [Home and Models visibility](#one-hundred-and-eighty-ninth-local-verification-pass)
+  also matched across native Home and Copilot after a cold restart.
 - **Emergency stop** — In signed Chromium on shared PostgreSQL, the
   responder could pause and resume the enrolled agent and received 403 for
   both cluster stop and restore. The administrator completed both cluster
@@ -10650,6 +10652,79 @@ roles should keep exact native and Copilot navigation, and a newer policy
 must apply on the next request without waiting for a restart. Keep this
 separate from the held pipeline. The hosted and simultaneous 500-arrival
 performance items and dense terminal-vote index check remain open.
+
+## One hundred and eighty-ninth local verification pass
+
+**SS-03 · P0, SS-09 · P2 and SS-12 · P1 · Respect Models access on Home.**
+A signed person should see the same Model finding and exact native record
+wherever they start. Home must not read the Models register for a role that
+cannot open it, or treat unreadable policy as permission. In both cases,
+independent agent Drift and its count must remain. Valid policy changes
+must take effect on the next signed request without a new session.
+
+The Home summary uses the current workspace's role and the same Models
+page rule as exact native and Copilot navigation. It uses the visibility
+record already captured for this Home response, retaining whether that
+record could be validated. Known absent settings still use defaults.
+Unknown or unreadable settings skip model findings, not ordinary Drift.
+The existing native route and Copilot authorization and fresh reads are
+unchanged. The held PostgreSQL pipeline trial is not in this build.
+
+**Automated.** Expected baseline failures came from an empty Models-call
+sentinel, not from accessing protected fixture records. The passing cases
+cover allow, deny, malformed values and read failures, the same signed
+viewer's next request after a policy change, and local auth-off behavior.
+The complete suite passed 5,956 tests with 400 skipped in each
+security posture. Ruff and whitespace checks passed.
+In a separate real restricted PostgreSQL 16.16 check, the signed allowed
+Home requested the bounded Models list once and signed denied Home zero
+times. Both performed the same one five-document role and visibility batch.
+That is a logical list-call witness, not a physical SQL or page-p95 result.
+
+**Native and Copilot browser paths.** On the installed wheel, signed
+Viewer followed a real Home finding to the exact Model section. Copilot
+opened that model and the similarly named neighbor using their exact names.
+A signed Operator with Models hidden still saw the one independent agent
+Drift item. Home HTML omitted Model data and links, and the attention count
+was one. Exact native and Copilot Model requests for that role returned 403.
+No model sync, browser write or off-origin request occurred.
+
+**Clean install and restart.** The exact offline wheel passed two ready
+starts against restricted private PostgreSQL. The same signed roles repeated
+both browser paths after a cold app restart. Encrypted Model records,
+including the second-workspace fixture, agent Drift, visibility and signed
+Audit witnesses stayed unchanged. Initial fixture starts that did not hand
+the required signer to the app were preserved and stopped before Chromium.
+The corrected proof kept the same product bytes and removed its disposable
+workers and cluster after verification.
+
+**Try it.** In the Cloud desktop, open `http://127.0.0.1:18083/`. In
+**Agents behaving differently**, open **Sample Ticket Routing Model**, then
+check **Changes found**. Copilot's **Model** lookup accepts the same full
+name. This separate local sample has six synthetic agents and one stored
+finding. It runs without sign-in, so the role verification above is separate.
+The existing sample previews on ports 3000, 18076 and 18077 remain unchanged.
+
+The product change is `1ab5634` on local branch
+`codex/home-model-page-visibility`, based on `a042259`. It was not merged
+or deployed. Browser proof SHA-256
+`9ec8b7f79a94abca5e45b9e3b73767204117deb4965de5bb7b7ef80a8fc30e08`.
+Signed PostgreSQL batch proof SHA-256
+`5ae6a1893260bb12dd5b9f4fb2c2c1230bebea9d8013259ca7bd20455c6ec8a2`.
+Evidence manifest SHA-256 `c2eaf5ca4dbbb5f40aba9121ece90aa740e0a9ddaed956c81a9af406b5c7de98`.
+
+**Next · SS-12 · Measure the slow signed browser journey on the current
+build.** The last two quiet Connected Outside agents browser references
+finished warm documents in 39–48 ms at the median but took another
+658–889 ms to first content. Qualify that tail before trying another speed
+change. Use two quiet blocks of at least 40 original visits with the same
+signed role, synthetic roster, browser device profile and cache state.
+Separate document completion, first and largest content paint, and keyboard
+activation of a fixed Connected row to the exact visible agent heading.
+Keep incomplete originals in the report. If identical blocks do not repeat,
+keep the timings diagnostic and do not promote an optimization. Hosted
+release gates, the 500-arrival item and the dense terminal-vote index remain
+open, separately.
 
 ## Previous work carried forward
 
