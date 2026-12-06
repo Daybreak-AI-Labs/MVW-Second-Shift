@@ -7569,6 +7569,89 @@ not a rendering cost estimate. Keep all records, controls and Glass
 visible. Select an optimization only if this identifies a repeatable
 larger cost. Do not reuse traced paint time as a quiet measurement.
 
+## One hundred and fiftieth local verification pass
+
+**SS-12 · P1 · Check repeatability before another paint change.** Used
+the exact unchanged `4485511` installed wheel for both blocks, each
+with a fresh app and Chromium instance and a copy of one closed,
+encrypted SQLite fixture. The signed approver saw the same 24 saved
+Connected agents and timestamps. The fixture also kept its original
+26 waiting approvals. Both blocks used two warmups and eight scored
+native full-roster revisits with the same load-plus-1,000 ms observation.
+All 16 visits returned the exact roster and date labels with verified
+CSS, shared UI script and Manrope cache hits.
+
+| Same-build warm median | First block | Second block | Second minus first |
+| --- | ---: | ---: | ---: |
+| Document completion | 38.5 ms | 48.3 ms | +9.8 ms |
+| Navigation to FCP | 700 ms | 966 ms | +266 ms |
+| Document end to FCP | 657.7 ms | 889.2 ms | +231.5 ms |
+| Document end to latest LCP at the cut | 700.7 ms | 889.2 ms | +188.6 ms |
+
+Navigation-to-FCP ranged from 424–856 ms in the first block and
+716–1,236 ms in the second. The median swing exceeded the earlier
+220 ms swing between the two unchanged-code blocks of the locale
+experiment. The shared CPU measurements differed and each block had
+one brief quota throttle, which does not establish what caused
+the swing. This is baseline repeatability evidence, not a change in
+product performance or an estimate of hosted p95. Timing comparison
+SHA-256 `d2ee38d6d4b22481d1b5f5bda14034294fb1c50d8c86a445b04d5e17e38c6bba`.
+
+Four separate bounded Chromium traces matched the end of the first
+native timestamp pass to FCP on the same main frame. Three visits had
+post-format windows of 666.1, 733.5 and 503.2 ms. The trace attributed
+615.4, 229.2 and 470.9 ms of those windows to recorded renderer-main
+activity, including task envelopes without a more specific event.
+Unassigned wall time was 50.7, 504.3 and 32.3 ms. In the fourth visit
+FCP came before the timestamp pass ended, so there was no positive
+post-format window. Style, layout, script and paint work varied across
+traces. Raster, compositor and GPU process activity overlapped the
+windows, but no spans carried a verified link to the exact frame.
+The trace neither isolates a single optimization target nor assigns
+the unmeasured gaps to raster or scheduling. Trace report SHA-256
+`582514fa6a01e9f328a0900951bfe2c6182f1a3fdb9f2282c136acf9a3e32b18`.
+
+Untimed signed admin, approver and viewer checks preserved the exact
+24 saved timestamps and total of 24 Connected agents. Only the admin
+saw access-key controls. No browser writes, external requests or page
+errors occurred. The isolated apps, browsers and synthetic state were
+removed. The roster, display access and Copilot startup tests passed
+44 with three skipped. No product code or shared preview changed.
+
+**SS-12 remains open.** Do not promote another small paint change
+from this baseline without evidence that separates it from run
+variation. One independent candidate is the parser-blocking
+access-key helper that loads even on a read-only roster. A scoped
+test would remove that work only when the existing page permissions
+do not allow management, and preserve the read-only connection guide,
+exact links, admin key controls and persisted approvals. Verify the
+request and startup work are absent for read-only roles before
+making any separate paint claim. Do not change Glass, table content,
+or the emergency-stop refresh based on these traces.
+
+**Next · SS-06 · Explain an accepted outside-agent decision waiting
+for Audit.** In a separate signed SQLite test, a real screened
+outside-agent decision returned 202, leaving one durable final vote
+and the request pending while the fixture's Audit writer was
+unavailable. Reopening the exact native card still offered Reject.
+The corresponding Copilot lookup showed neither a decision action
+nor an explanation. The two reads did not change the saved vote.
+The baseline reproduction and the existing
+`test_pending_audit_and_receipt_retry_do_not_record_a_second_acknowledgement`
+both passed as observations of current behavior.
+
+On already authorized exact views, recognize an accepted final
+decision for the existing supported screening request and say that
+no new decision is needed while it waits for Audit. If the evidence
+cannot be read, show a neutral unavailable state instead of decision
+controls. Partial votes and requests with no final decision must
+retain their existing behavior. Read only the exact scoped parent and
+outbox evidence. Do not expose the decision outcome or actor, add
+write authority, offer a new delivery path, or change the full queue
+or the Factory notice. Verify native and Copilot exact views after
+restart and confirm that the existing receipt path still delivers the
+original decision once.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
