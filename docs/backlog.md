@@ -7145,6 +7145,68 @@ a one-change comparison. Keep light and system checks separate because
 this runtime has no native persisted choice for them. This is a local
 diagnostic, not the mixed hosted acceptance run.
 
+## One hundred and forty-fourth local verification pass
+
+**SS-12 · P1 · Isolate the delay before content paints on warm visits.**
+The unchanged `4485511` offline wheel started cleanly and passed both
+health probes in a private strict encrypted SQLite fixture with 24
+synthetic outside agents and 26 waiting approvals. Signed Chromium
+156.0.8078.79 used the actual desktop dark Glass appearance at 1360 × 850.
+There were three isolated browser-cold document visits and six rotating
+warm revisits per page in one context. No network or CPU throttling was
+applied. The 18-visit warm block recorded no shared CPU quota throttling.
+Each navigation got a fresh signed no-store document, not a reload or a
+restored history entry. The shared CSS, UI script and Manrope font were
+actual zero-transfer positive-size cache hits on all 18 warm visits.
+
+| Warm page, six visits each | Document complete median | First contentful paint median | Same-visit document-end-to-paint median and range |
+| --- | ---: | ---: | --- |
+| Home | 25.0 ms | 264 ms | 233 ms (210–256 ms) |
+| Outside agents | 24.5 ms | 440 ms | 411 ms (398–477 ms) |
+| Approvals | 28.1 ms | 320 ms | 284 ms (237–348 ms) |
+
+Latest LCP at the fixed load-plus-400 ms cutoff matched FCP on the warm
+visits. The document and common asset transfer were not the dominant delay
+in this local sample. The gap after response is wall time and cannot all be
+attributed to rendering work. Cold controls had real common-asset
+transfers. A single cold visit per route and six warm visits cannot
+establish a latency percentile or a mixed-load performance result.
+There were no browser writes, non-fixture requests or redirects.
+Timing report SHA-256
+`54c347cd0a5cada979743c94c002cebe4b790cec66a370e917377d68e487f2e5`.
+
+Six separate warm Chromium traces placed the shared header geometry read
+before the theme color read, with style or layout attributed directly to
+both call stacks before FCP. The header read had 3.1 and 29.5 ms of traced
+work on Home, 10.1 and 42.4 ms on Outside agents, and 36.6 and 60.4 ms on
+Approvals. The theme read had 4.1 to 27.5 ms across the same visits. One
+Approvals visit had both after first paint but before contentful paint.
+The inclusive and exclusive summaries do not count nested layout twice.
+Other main-thread work remained substantial on Outside agents, including
+HTML parsing and tasks the traces did not classify. The traces establish
+where work happened, not how much of the normal rendering would disappear
+if the synchronous reads moved. Trace report SHA-256
+`af793198a80fe912d0ebac1bdcc801e16444300cb0dd47355d12cb8544c62063`.
+
+Post-measurement signed checks confirmed Home and Outside agents for admin,
+approver and viewer, 26 waiting cards for admin and approver, and a viewer
+refusal in Approvals. The baseline app and browser exited cleanly and the
+synthetic records were removed. No test altered the shared sample. No
+product change, improvement claim, mobile result, or hosted qualification
+comes from this diagnostic.
+
+**Next · SS-12 · Test moving the startup header height read off the render
+path.** On pages without an initial fragment, try omitting only the eager
+height read when ResizeObserver is active. Keep its existing callback and
+the immediate read for deep links and the no-observer fallback. Leave
+theme, glass, CSS and security behavior unchanged. Compare paired untraced
+FCP and document timings in both orders, then use separate attributed
+traces to see whether layout work moved or fell. Verify responsive header
+wrapping, late approval fragments, skip links, drawer focus, keyboard
+dismissal and immediately available Copilot and emergency controls. Reject
+a faster change that breaks an anchor. Only then consider the theme read
+or the remaining Outside agents parsing and rendering costs.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
