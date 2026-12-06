@@ -6599,6 +6599,58 @@ role refusals, and cancellation and restart without recording a vote. This
 does not add approval or release authority. Copilot already finds the exact
 Factory release request. In-panel decisions remain open under SS-06.
 
+## One hundred and thirty-fifth local verification pass
+
+**SS-09/SS-12 · P1 · Unrelated encrypted approvals slowed populated My agents.**
+On unchanged product runtime `962bcfd`, adding 1,000 unrelated pending
+approvals added **44.9–47.7 ms** to median complete in-process responses in
+both run orders. The signed pages were identical. The zero-card owner never
+opened the approval store and its median stayed between 11.14 and 11.64 ms.
+
+| Order | One card, 12 → 1,012 pending | Twelve cards, 12 → 1,012 pending |
+| --- | ---: | ---: |
+| Sparse then dense | 33.92 → 78.78 ms | 42.07 → 88.80 ms |
+| Dense then sparse | 34.10 → 80.02 ms | 40.96 → 88.64 ms |
+
+The isolated strict-encrypted SQLite fixture used 25 agents, 40 models and
+three original signed sessions, distinguished by verified identity despite a
+shared email. The two queue sizes came from one cold seed and retained the
+same exact waiting counts, 2 for the one-card owner and 2 and 1 for the
+twelve-card owner. The extra records belonged to other agents or had the
+wrong request provenance. Four fresh processes followed sparse, dense,
+dense, sparse on one pinned CPU. They ran 192 measured signed requests, 96
+uninstrumented and 96 instrumented, with warmups excluded from the medians.
+Observed populated reads fetched and projected all 12 or 1,012 pending
+rows and opened 36 or 3,036 protected field values.
+
+Added pending-approval worker CPU was 44.2–44.8 ms. SQL fetch accounted for
+3.8–4.1 ms more CPU, while decoding and building approval records took
+39.6–40.9 ms more. The nested unseal span added 19.6–20.8 ms, and the World
+constructor added at most 0.25 ms. Nested phases overlap and must not be
+added together. This points to work done per extra row, not store startup or
+ownership matching after the read.
+
+Both same-file process restarts preserved the original cookies, exact
+complete responses, the signed files and all approval, vote and audit-outbox
+rows. No foreign or wrong-provenance waiting count appeared. Simulated
+approval-read errors reported **Could not be read**, and a new request
+after recovery gave the exact original response. No network listener,
+provider request or private fixture state remained. This was an in-process
+diagnostic of an unscoped SQLite file, not an HTTP or browser benchmark.
+Product code and the shared sample were unchanged. The exact runtime's
+earlier browser, package and test evidence remains in the previous pass.
+Scaled PostgreSQL and hosted Round 4 gates remain open.
+
+**Next · SS-09/SS-12 · Remove duplicate parsing of bound encrypted fields.**
+Try parsing each bound field once at the text unseal boundary instead of
+parsing to recognize it and then parsing again to open it. Keep the same
+authenticated decryption, context checks, key lifetime, legacy behavior and
+native failure outcomes in both stores. Prove parity before comparing a
+candidate with these matched sparse and dense fixtures. Do not replace the
+full read with a raw count that turns a hard read or key failure on a visible
+row into an apparently healthy waiting count. Exact Factory approval
+navigation remains queued separately.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
