@@ -5629,6 +5629,56 @@ mixed HTTP workload separately from browser paint and the three
 Round 4 gates. This pass did not contact the hosted runner or change a
 performance setting. [Historical benchmark run](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45883132124/job/140127136028)
 
+## One hundred and nineteenth local verification pass
+
+For SS-12, the local benchmark candidate `75d5dbc` adds
+`--evidence-output`. It saves separate JSON bound to the exact timing
+report bytes. It records the observed immutable local image ID, selected
+mounted source fingerprints before and after the run, the requested
+workload, and visible driver affinity and cgroup controls. Existing
+timing fields, code paths under load, threshold logic and default CLI
+output are unchanged. A missing optional observation stays unknown.
+An evidence collection or save error does not change the benchmark's
+result or print the underlying diagnostic. The operator guide explains
+how to pair the files.
+
+The sidecar does not prove the workers imported those bytes, actual
+arrival timing, browser paint, independently reserved resources or
+PostgreSQL resource limits. It can identify missing or changed inputs
+without labeling the latest run as a faster release. No hosted artifact
+was fetched and no release target was rerun.
+
+An owned network-isolated Docker probe observed the exact cached image
+ID. It requested one CPU and 1 GiB but saw the shared four CPUs and
+16 GiB. The stock startup guard refused these controls without
+producing a startup payload in a separate network-isolated probe.
+Both owned probes were removed. A separate clean native loopback
+start on the exact candidate observed both workers ready. Three signed
+pages, the five steps of one synthetic live run and a local Teams card
+completed without errors or retries. The fixture also checked anonymous
+Approvals refusal and removed the app, database and test login. A
+separate local observation bound the report to the 334-file source
+fingerprint and driver controls. This smoke did not produce an official
+Docker comparison. The sample preview stayed unchanged.
+
+The tests-only child `36982ea` passed 100 focused cases with two skips
+and 5,618 full-suite cases with 380 skips in each posture. The focused
+cases verify report hash binding, unchanged legacy output, missing and
+changed provenance, output collisions, and evidence faults that leave
+the normal benchmark decision intact. Ruff and whitespace checks passed.
+
+For SS-08, **P1 · Confirm what resumes when enabling a platform**.
+When the shared check schedule is paused, the prior Settings dialog
+describes the selected platform while saving it also starts the shared
+schedule. Reintegrate the narrow reviewed-change candidate
+`fc834c3` and its tests `c687124` on the current product, without the
+separate measured-miss projection. Show the wider effect before saving
+and refuse a review if another administrator changes the saved switches.
+Verify two signed administrators, cancellation and a fresh retry,
+Viewer and locked-state refusals, the existing Copilot link to the same
+native card, and saved settings after restart. No live provider access
+or new Copilot write is needed. This integration remains open.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
