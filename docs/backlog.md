@@ -453,7 +453,7 @@ from the general agent scorecard, spend and drift navigation.
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only key asset proof](#one-hundred-and-fifty-second-local-verification-pass) · [Read-only enrollment asset proof](#one-hundred-and-fifty-third-local-verification-pass). Each change removed a separate request per fresh read-only roster visit. [Retained approval history trial](#one-hundred-and-fifty-fourth-local-verification-pass) and [Undo lookup trial](#one-hundred-and-fifty-fifth-local-verification-pass) reduced dense exact SQLite HTTP medians on indexed disposable copies. [Upgrade and write trial](#one-hundred-and-fifty-sixth-local-verification-pass) verified SQLite backup and rollback and faster dense writes. [Shared Copilot preview proof](#one-hundred-and-fifty-seventh-local-verification-pass) removed one undo-round read and improved dense exact HTTP with the unchanged schema. [Full-queue terminal index trial](#one-hundred-and-sixty-second-local-verification-pass) improved dense SQLite reads but missed the sparse tail guard. The index was not shipped. The [restricted PostgreSQL trial](#one-hundred-and-sixty-third-local-verification-pass) verified a terminal index seek in both forced prepared modes and preserved workspace isolation. The [reduced signed mixed-workload baseline](#one-hundred-and-sixty-fourth-local-verification-pass) completed all 505 logical operations and verified cold readback on historical `d6d01c0`. The [current-build matched workload](#one-hundred-and-sixty-fifth-local-verification-pass) completed the same 505 operations and verified cold readback. Local latency moved in both directions. The [100-arrival same-build diagnostic](#one-hundred-and-sixty-eighth-local-verification-pass) returned 100 valid pages strictly under two seconds in both fresh local arms. The [500-person and 100-agent steady diagnostic](#one-hundred-and-sixty-ninth-local-verification-pass) returned all 2,000 pages strictly under one second with no failed page or Teams requests. All 400 run reports and five signed Teams denials survived a cold app restart. Hosted speed gates were not remeasured. |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only key asset proof](#one-hundred-and-fifty-second-local-verification-pass) · [Read-only enrollment asset proof](#one-hundred-and-fifty-third-local-verification-pass). Each change removed a separate request per fresh read-only roster visit. [Retained approval history trial](#one-hundred-and-fifty-fourth-local-verification-pass) and [Undo lookup trial](#one-hundred-and-fifty-fifth-local-verification-pass) reduced dense exact SQLite HTTP medians on indexed disposable copies. [Upgrade and write trial](#one-hundred-and-fifty-sixth-local-verification-pass) verified SQLite backup and rollback and faster dense writes. [Shared Copilot preview proof](#one-hundred-and-fifty-seventh-local-verification-pass) removed one undo-round read and improved dense exact HTTP with the unchanged schema. [Full-queue terminal index trial](#one-hundred-and-sixty-second-local-verification-pass) improved dense SQLite reads but missed the sparse tail guard. The index was not shipped. The [restricted PostgreSQL trial](#one-hundred-and-sixty-third-local-verification-pass) verified a terminal index seek in both forced prepared modes and preserved workspace isolation. The [reduced signed mixed-workload baseline](#one-hundred-and-sixty-fourth-local-verification-pass) completed all 505 logical operations and verified cold readback on historical `d6d01c0`. The [current-build matched workload](#one-hundred-and-sixty-fifth-local-verification-pass) completed the same 505 operations and verified cold readback. Local latency moved in both directions. The [100-arrival same-build diagnostic](#one-hundred-and-sixty-eighth-local-verification-pass) returned 100 valid pages strictly under two seconds in both fresh local arms. The [500-person and 100-agent steady diagnostic](#one-hundred-and-sixty-ninth-local-verification-pass) returned all 2,000 pages strictly under one second with no failed page or Teams requests. All 400 run reports and five signed Teams denials survived a cold app restart. The [same-build serial diagnostic](#one-hundred-and-seventieth-local-verification-pass) returned all 144 valid bodies strictly under 200 ms, including every call in the first four rounds. Hosted speed gates were not remeasured. |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -9220,6 +9220,74 @@ traffic. If a page tail misses, a matched observer can separate
 scheduled release, native arrival and display-slot wait without
 replacing the original result. The terminal-index rollout gates
 remain open.
+
+## One hundred and seventieth local verification pass
+
+**SS-12 · P1 · Verify the local serial under-200 ms target.**
+The archived `38b815a` build returned **144 of 144** valid complete HTTP
+bodies strictly under 200 ms. The first four rounds separately returned
+**24 of 24** under the limit, matching the release runner's operation
+sequence and sample count. They are the prefix of this run, not a
+second independently started or hosted run. There were no failures,
+missing calls or retries in either count. No product code changed.
+
+One native HTTP client used one signed Operator and one synthetic
+reporting agent. Each round opened Home, Outside agents and Approvals,
+then screened and reported a task before sending a fresh, bound offline
+Teams denial. Only the three pages were warmed on the measured client.
+The first screen, report and Teams call remained in the measured series.
+Distinct card owners let the app keep its normal per-agent queue cap.
+The 50 preflight cards included 24 measured cards and 26 pending
+controls. The same-build fixture retained 503 signed identities and 100
+enrolled agents, with one active Operator and one reporting agent.
+
+| Operation | First four max, ms | All 24 p50 / p95 / max, ms | Valid and strictly under 200 ms |
+| --- | ---: | --- | ---: |
+| Home | 46.03 | 27.28 / 37.49 / 46.03 | 24/24 |
+| Outside agents | 28.29 | 22.75 / 31.12 / 97.12 | 24/24 |
+| Approvals | 38.78 | 30.68 / 38.78 / 43.85 | 24/24 |
+| Screen | 63.18 | 23.88 / 32.73 / 63.18 | 24/24 |
+| Report run | 61.17 | 43.08 / 47.92 / 61.17 | 24/24 |
+| Teams decision | 107.16 | 44.05 / 53.28 / 107.16 | 24/24 |
+
+The serial harness timed complete bodies before semantic validation,
+then counted only valid results against all planned calls using
+unrounded timings. It used HTTPX with no retry and no concurrent
+timed calls. This is not browser paint or a reproduction of Azure's
+ingress or shared listener. All 773 archived files matched. Four
+per-worker listeners ran on CPUs 0 and 1, private PostgreSQL 16.16 on
+CPU 2 with a Unix socket only, and the driver on CPU 3. They shared the
+four-CPU, 16 GiB cgroup. No quota throttling was observed in the
+measurement window.
+
+Thirty-nine pure tests covered the raw 200 ms boundary, missing and
+invalid responses, mismatched receipts, duplicate or missing signed
+Activity notes, and mutation-free baselines. Signed role and page
+preflight ran outside the stopwatch. A fresh restricted reconciliation
+matched all 24 run reports to their exact goals, episodes and per-agent
+replay ledger. All 24 Teams denials matched delivered outbox receipts,
+signed decision entries and separate signed Channel Activity entries.
+None of the 26 pending controls changed. After a cold app restart the
+native HTTP readback returned those 26 pending rows and all 24 exact
+bound denials. Independent store reconciliation then reverified the
+reports and decisions. The worker groups, private cluster and sockets
+were removed. The sample preview remained ready.
+
+The aggregate result SHA-256 is
+`00507d4fcc49eb54a00e19532016a85cf6afc19fa400bf93effb3c85d5f01778`.
+The evidence manifest SHA-256 is
+`d4fa47517f9e0e7ff3c4a4ed96df649e80d9b6e0a598216e41f1d25211580cbb`.
+
+**Remaining · SS-12 · Separate heavy arrivals from hosted qualification.**
+Keep the current-build serial, steady and 100-arrival local results as
+references. A 500-arrival observation on the same build can check
+whether the worst page still spends most of its time waiting for a
+display slot. Record the untouched baseline and any separate observer
+before choosing a product change. Keep browser paint independent from
+HTTP latency. The hosted checks still need the release runner, 20,000
+saved identities, the kit's separate app and database resource caps
+and the deployed listener. The terminal-index rollout gates remain
+open.
 
 ## Previous work carried forward
 
