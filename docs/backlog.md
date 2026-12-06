@@ -453,7 +453,7 @@ from the general agent scorecard, spend and drift navigation.
 
 | Item and priority | User outcome and acceptance | Coverage | Evidence and status |
 | --- | --- | --- | --- |
-| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only key asset proof](#one-hundred-and-fifty-second-local-verification-pass) · [Read-only enrollment asset proof](#one-hundred-and-fifty-third-local-verification-pass). Each change removed a separate request per fresh read-only roster visit. [Retained approval history trial](#one-hundred-and-fifty-fourth-local-verification-pass) and [Undo lookup trial](#one-hundred-and-fifty-fifth-local-verification-pass) reduced dense exact SQLite HTTP medians on indexed disposable copies. [Upgrade and write trial](#one-hundred-and-fifty-sixth-local-verification-pass) verified SQLite backup and rollback and faster dense writes. [Shared Copilot preview proof](#one-hundred-and-fifty-seventh-local-verification-pass) removed one undo-round read and improved dense exact HTTP with the unchanged schema. [Full-queue terminal index trial](#one-hundred-and-sixty-second-local-verification-pass) improved dense SQLite reads but missed the sparse tail guard. The index was not shipped. The [restricted PostgreSQL trial](#one-hundred-and-sixty-third-local-verification-pass) verified a terminal index seek in both forced prepared modes and preserved workspace isolation. The [reduced signed mixed-workload baseline](#one-hundred-and-sixty-fourth-local-verification-pass) completed all 505 logical operations and verified cold readback on historical `d6d01c0`. The [current-build matched workload](#one-hundred-and-sixty-fifth-local-verification-pass) completed the same 505 operations and verified cold readback. Local latency moved in both directions. The [100-arrival same-build diagnostic](#one-hundred-and-sixty-eighth-local-verification-pass) returned 100 valid pages strictly under two seconds in both fresh local arms. The [500-person and 100-agent steady diagnostic](#one-hundred-and-sixty-ninth-local-verification-pass) returned all 2,000 pages strictly under one second with no failed page or Teams requests. All 400 run reports and five signed Teams denials survived a cold app restart. The [same-build serial diagnostic](#one-hundred-and-seventieth-local-verification-pass) returned all 144 valid bodies strictly under 200 ms, including every call in the first four rounds. The [500-arrival diagnostic](#one-hundred-and-seventy-first-local-verification-pass) returned all 500 pages in both untouched runs, but the worst page p95 was 6.61–6.84 seconds. Paired measurements in a separate observer put most of the slow tail before display-slot acquisition. The [signed roster CPU profile](#one-hundred-and-seventy-second-local-verification-pass) found more CPU in Approvals card preparation and the Outside agents template than in roster decoding. Two strict JSON changes showed no material gain and were not shipped. The [approval preparation profile](#one-hundred-and-seventy-third-local-verification-pass) located most queue CPU in exact card decoding and validation. A scratch scan optimization saved about 1.46 ms per 26-card queue without changing output, but has not been promoted. Hosted speed gates were not remeasured. |
+| **SS-12 · P1 · Match the browser and agent speed gates** | An operator can rely on the Round 4 limits on target hardware. At the documented CPU and memory, every serial page and agent call takes under 200 ms. With 500 active people and 100 agents, 95% of pages take under one second and there are no failed page or Teams requests. With 100 simultaneous arrivals, 95% take under two seconds. Repeat and report mixed live traffic and 500 simultaneous arrivals separately. | Manual browser and agent workloads have benchmark coverage. Copilot exact navigation is covered in signed browser checks. Its latency under load is pending. | Three prior hosted runs passed the gates. The dashboard has an opt-in for per-worker listeners. In matched local trials it lowered 500-arrival mixed p95 from 11.25–11.70 s to 8.11–8.37 s and steady page p95 from 126 to 85 ms. A later serial fix cut Teams p95 from 500 to 172 ms. Every ordinary serial call met 200 ms in one run, and the instrumented repeat still had misses. The signed-page snapshot comparisons cut the 500-arrival slowest page p95 to 7.51–8.08 s. The combined cookie read reduced observed session leases from two to one. Shared-listener accept caps failed to improve the 500-arrival p95 reliably. Combining policy checks with rendering lowered the matched 500-arrival p95 by 125–609 ms. With four display slots per worker, per-worker listeners lowered the slowest page p95 from 8.00 to 6.98 seconds and from 8.09 to 6.44 seconds. The narrower Teams status read was faster in four comparisons and kept both audit writes and the current card read. The locked review removed two PostgreSQL statements from each timed Teams vote. Demand loading removed one signed request and about 10 KB of transferred data from visits that leave Copilot closed, with mixed paint timings. The latency item and release verification under separate resource caps remain open. [Copilot startup measurements](mvw-performance.md#workspace-copilot-at-first-use) · [Locked vote measurements](mvw-performance.md#locked-vote-review-without-a-bound-tally) · [Teams measurements](mvw-performance.md#teams-vote-progress-and-current-card) · [Four-slot listener trials](mvw-performance.md#per-worker-listeners-with-four-display-slots) · [Shared TCP write trials](mvw-performance.md#tcp-write-delay-with-a-shared-listener) · [Policy check trials](mvw-performance.md#policy-checks-before-rendering) · [Shared listener trials](mvw-performance.md#connection-acceptance-on-the-shared-listener) · [Round 4 targets](../handoff/codex-round-4.md) · [Hosted load results](deploy-azure.md#local-load-check) · [Matched opt-in trial](mvw-performance.md#opt-in-listeners-on-the-dashboard-launcher) · [Serial Teams results](mvw-performance.md#serial-teams-decisions) · [Approval-state trials](mvw-performance.md#approval-state-after-a-teams-decision) · [Socket and text trial](mvw-performance.md#text-validation-and-worker-sockets) · [Signed-page trial](mvw-performance.md#signed-page-snapshots) · [Signed session trial](mvw-performance.md#signed-session-and-revocation-reads) · [Read-only key asset proof](#one-hundred-and-fifty-second-local-verification-pass) · [Read-only enrollment asset proof](#one-hundred-and-fifty-third-local-verification-pass). Each change removed a separate request per fresh read-only roster visit. [Retained approval history trial](#one-hundred-and-fifty-fourth-local-verification-pass) and [Undo lookup trial](#one-hundred-and-fifty-fifth-local-verification-pass) reduced dense exact SQLite HTTP medians on indexed disposable copies. [Upgrade and write trial](#one-hundred-and-fifty-sixth-local-verification-pass) verified SQLite backup and rollback and faster dense writes. [Shared Copilot preview proof](#one-hundred-and-fifty-seventh-local-verification-pass) removed one undo-round read and improved dense exact HTTP with the unchanged schema. [Full-queue terminal index trial](#one-hundred-and-sixty-second-local-verification-pass) improved dense SQLite reads but missed the sparse tail guard. The index was not shipped. The [restricted PostgreSQL trial](#one-hundred-and-sixty-third-local-verification-pass) verified a terminal index seek in both forced prepared modes and preserved workspace isolation. The [reduced signed mixed-workload baseline](#one-hundred-and-sixty-fourth-local-verification-pass) completed all 505 logical operations and verified cold readback on historical `d6d01c0`. The [current-build matched workload](#one-hundred-and-sixty-fifth-local-verification-pass) completed the same 505 operations and verified cold readback. Local latency moved in both directions. The [100-arrival same-build diagnostic](#one-hundred-and-sixty-eighth-local-verification-pass) returned 100 valid pages strictly under two seconds in both fresh local arms. The [500-person and 100-agent steady diagnostic](#one-hundred-and-sixty-ninth-local-verification-pass) returned all 2,000 pages strictly under one second with no failed page or Teams requests. All 400 run reports and five signed Teams denials survived a cold app restart. The [same-build serial diagnostic](#one-hundred-and-seventieth-local-verification-pass) returned all 144 valid bodies strictly under 200 ms, including every call in the first four rounds. The [500-arrival diagnostic](#one-hundred-and-seventy-first-local-verification-pass) returned all 500 pages in both untouched runs, but the worst page p95 was 6.61–6.84 seconds. Paired measurements in a separate observer put most of the slow tail before display-slot acquisition. The [signed roster CPU profile](#one-hundred-and-seventy-second-local-verification-pass) found more CPU in Approvals card preparation and the Outside agents template than in roster decoding. Two strict JSON changes showed no material gain and were not shipped. The [approval preparation profile](#one-hundred-and-seventy-third-local-verification-pass) located most queue CPU in exact card decoding and validation. A scratch scan optimization saved about 1.46 ms per 26-card queue without changing output, but has not been promoted. The [100-row Outside agents test](#one-hundred-and-seventy-fourth-local-verification-pass) measured 4.70 ms median CPU in the native row loop. An exact-output scratch patch removed 1.78–1.82 ms in isolated rendering and is ready for a targeted native comparison. Hosted speed gates were not remeasured. |
 | **SS-13 · P2 · Complete the security review queue** | A reviewer can trace and check each queued change. Record a disposition and regression evidence for each PR. Keep the original seven remediated findings as history. | Review and verify manual and Copilot authority boundaries where applicable. | [PR #4](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/4) closed the historical findings. The [later review queue](../handoff/claude-review-queue.md) remains open. |
 | **SS-14 · P2 · First real Azure test deployment** | An administrator can deploy to an authorized test subscription, sign in, connect to PostgreSQL over private networking, use Key Vault and Azure Files, and run the post-deployment script. Verify monitoring and persistence after restart or redeployment. Keep the deployment log from the handoff. | Kit implemented and smoke-tested locally. Manual and applicable Copilot paths need confirmation on the deployed app. | Access-gated. Needs an authorized Azure subscription and Entra tenant. [Round 3 job 8](../handoff/codex-round-3.md) · [Local verification](deploy-azure.md#local-verification) |
 | **SS-15 · P2 · Verify live sign-in, Teams, Microsoft 365 Copilot and mail** | Validate Entra assignment and directory lookups, Graph grants, Teams package installation and real approval delivery, Microsoft 365 Copilot upload, consent and signed invocation, and real email delivery. Exercise loss of access or delivery failure. | Microsoft 365 Copilot is a separate read-only integration. Record its evidence separately from the app panel. | Access-gated. Mock and package validation exist. [Entra](entra-directory.md) · [Teams](teams-approvals.md#what-was-not-confirmed) · [Microsoft 365 Copilot](m365-copilot.md#availability-and-licensing) · [Alerts](alerts.md) |
@@ -9523,6 +9523,97 @@ Keep canonical binding validation, fresh eligibility and Audit
 checks out of display shortcuts. Existing repeated-marker and
 combined-vote query trials did not hold up in both orders. The
 hosted release and terminal-index rollout gates remain open.
+
+## One hundred and seventy-fourth local verification pass
+
+**SS-12 · P1 · Measure and simplify the 100-row Outside agents render.**
+The archived `38b815a` profile returned **500 of 500** valid complete
+bodies. It joined all 167 Outside agents requests to exactly one
+complete 100-row roster loop each. That inner loop used **4.70 ms**
+median thread CPU and 20.66 ms median elapsed time. Whole Outside
+agents Jinja rendering used **7.10 ms** median CPU. In the paired
+requests, the loop accounted for **68.2%** of Jinja CPU at the
+median. The remaining template and route costs cannot be calculated
+by subtracting unrelated percentiles.
+
+| Native route / phase | Median thread CPU, ms | Median elapsed wall, ms |
+| --- | ---: | ---: |
+| Outside agents synchronous handler | 16.21 | 94.24 |
+| Outside agents roster projection | 0.36 | 0.37 |
+| Outside agents full Jinja render | 7.10 | 32.87 |
+| Outside agents actual table loop | 4.70 | 20.66 |
+| Home Jinja control | 1.29 | 4.43 |
+| Approvals Jinja control | 3.92 | 15.76 |
+
+The compiler probe timed only the original loop and did not render
+the template twice, add per-row timers or change escaping. All four
+workers shut down cleanly. Compared with the retained untouched
+7.054-second p95, the profile's overall p95 was 6.791 seconds.
+The difference is variation between untouched and instrumented runs,
+not a product improvement. There were no failed or missing bodies,
+retries, or observed quota throttling.
+
+**Scratch candidate.** Use item lookups for the roster's known plain
+row dictionaries and compute fallback lifecycle labels only when
+needed. This removes failed attribute lookups before retrieving the
+same fields. It does not hide rows, change query filters or counts,
+change permissions, or render speculative controls. The exact
+archived table body used the native filters and autoescaping. Its
+100-row Operator-shaped input had 74 added and 26 connected agents.
+The broader panel comparison and six contexts verified byte equality
+for rows, escaping, state, admin controls, filtering and unavailable
+platform status. Missing optional fields and lifecycle text that
+resembles a dictionary method were covered. The identity object's
+own attribute access was left unchanged.
+
+| Candidate | Paired process CPU saved, stock first | Paired process CPU saved, candidate first |
+| --- | ---: | ---: |
+| Item access plus lazy lifecycle text | 1.78 ms | 1.82 ms |
+| Same change plus six row-local aliases | 1.52 ms | 1.58 ms |
+
+The simpler variant cut isolated body-render CPU by 46–49% in the two
+orders. Extra local aliases did not improve on it in their own
+comparison. These are warmed in-process render measurements, not
+native HTTP or browser results. At the measured saving, 167 roster
+pages account for about 0.30 worker CPU-seconds in the 500-request
+wave if the gain transfers. Keep the simpler version as a staged,
+reviewable patch. It applies to the exact archive and to the
+current workflow checkout without changing the shell or static
+script wiring. It has not been applied to product code or deployed.
+
+The same signed, PostgreSQL-only fixture used 500 distinct operators,
+100 enrolled agents and 26 pending cards on the existing shared four
+CPU and 16 GiB limits. All 773 archive members matched. Thirty-four
+pure harness and store tests, six profiler tests and ten independent
+candidate tests passed. After the wave and after a cold application
+restart, the role checks and independent store proof reverified the
+same bound approvals, ledgers, 503 session identities and revocation
+epochs, and signed Audit rows. No business writes were timed. Private
+runtime data and workers were removed. The sample preview remained
+ready. Browser paint and Azure release qualification were not
+measured.
+
+The row profile SHA-256 is
+`72ca76fbf9fe568aeb3facc15b85d5b778a49338c2497aa85e4c723d921add48`.
+The scratch comparison SHA-256 is
+`37e04ffc4ebd165ba8be8974d5f655b617493319f605f5ff29383eca7736dfb8`.
+The unapplied patch SHA-256 is
+`59723840452546bf301c7c9414254464791c20dcc4376224d9852eba06dc51d5`.
+The evidence manifest SHA-256 is
+`7150df5a395d6761b3e9004b2f5b5ebf1f537697d3370ea68edd8e3f9bb46020`.
+
+**Next · SS-12 · Verify the small render patch on signed native
+requests.** Compare stock and the staged simpler template with no
+profiling in the request path. Check actual HTTP and complete
+worker CPU on a 100-row Operator roster, plus sparse and
+Administrator parity with exact rows, controls and links. Check the
+role-specific browser workflow and cold startup before promotion.
+Do not repeat a full 500-arrival experiment for this patch alone
+unless the native evidence makes that comparison useful. Keep the
+separate approval scanner result as evidence, not a rollout. Any
+decision to show fewer records initially changes the workflow and
+is separate from this exact-output patch. Hosted speed and
+terminal-index rollout gates remain open.
 
 ## Previous work carried forward
 
