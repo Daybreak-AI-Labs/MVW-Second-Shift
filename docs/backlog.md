@@ -6430,6 +6430,54 @@ Schedule accounting is prepared. The guarded launcher, durable
 reconciliation and run evidence remain open.
 [Round 4 targets](../handoff/codex-round-4.md).
 
+## One hundred and thirty-second local verification pass
+
+**SS-12 · P1 · Scaled local mixed traffic remains open.** The guarded
+launcher, full-response driver and independent store verifier are staged
+for unchanged runtime `d6d01c0`. The fixed two-minute schedule contains
+505 originals. It plans 134 signed Home, 133 Outside agents and 133
+Approvals reads across 100 operator identities, 100 screen-and-report turns
+from 25 synthetic agents, and five bound decisions from the offline Teams
+connector. The driver records missed and late offers, retries, complete
+response-body latency and drain separately. Schedule checks covered an
+explicit failed completion and refused early offers, duplicate offers
+and repeated completions. Three pure verifier tests covered exact receipts,
+ambiguous replies, duplicate or unsigned evidence, and drift on untouched
+cards. These checks did not run the application or database.
+
+The isolated launch stopped before startup or any measured traffic. Docker
+returned exit 125 and `no space left on device` while copying the already
+cached PostgreSQL 16 image into its VFS store. An offline export of that
+image to RAM also failed before streaming because the daemon needed a
+temporary directory on the same full volume. No matching running container
+or installed server was available to reuse. The failed launch left no owned
+container or private fixture artifacts, and both isolated ports were free.
+The shared sample at port 3000 still returned `/readyz` 200. Product code,
+the preview and existing Docker resources were not changed.
+
+Acceptance still requires a completed timed run, exact reconciliation of
+reports and bound decisions, and a clean four-worker restart with signed
+readback of the 21 untouched cards and five terminal decisions. There are
+no new mixed-load timings or durability results. When disposable PostgreSQL
+storage is available, start from the exact archive and run the staged
+fixture. Verify a native restart without repeating any decisions. The older
+signed Chromium, PostgreSQL restart and full suite evidence applies to the
+unchanged build. Copilot is not a timed route in this diagnostic. Its
+role-based browser evidence is tracked separately. This fixture does not
+replace the hosted mixed-load check or the Round 4 acceptance gates.
+
+**SS-07 · P1 · Open the exact signed receipt for a reviewed agent Pause.**
+This is independent of the load fixture. Begin with the native auditor
+path. After two reviewed pauses of the same agent, separated by a resume,
+the audit list must link to two distinct signed records. Each detail must
+show the historical agent and time without exposing private review text or
+implying the agent is still paused. An unsigned, unmarked or inaccessible
+record must not open as this receipt. The read must not write, require a
+whole-day verification, or add another event to the Pause. Verify with the
+signed responder and auditor in a clean local fixture, including after
+restart, before adding applicable Copilot read parity. This is a planned
+test, not shipped coverage.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
