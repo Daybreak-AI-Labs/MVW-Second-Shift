@@ -7344,6 +7344,90 @@ or whose paired warm results do not demonstrate a gain. Other candidates
 for separate tests are inert closed connection guides and date formatter
 reuse on a fixture with genuinely connected agents.
 
+## One hundred and forty-seventh local verification pass
+
+**SS-12 · P1 · Test removal of roster indentation without changing the
+records.** Two offline censuses using production Jinja found 4,251
+decoded bytes in 318 structural-only whitespace runs for 24 rows. The
+matching Added-only table saved 56 bytes after gzip. This was a case
+for testing parsing and DOM work, not for expecting a transfer gain.
+
+Local experiment `8e72949` on `codex/roster-trim-experiment` changes only
+whitespace directly between table, row and cell tags in the Outside
+agents template. It does not use a runtime HTML minifier, change the DOM
+elements, or touch whitespace inside a cell or a control.
+
+The signed regression failed on `4485511` with 39 structural whitespace
+nodes in the three-row admin and viewer fixtures and 19 in the filtered
+admin fixture. All three candidate cases passed. A separate differential
+loaded the pinned earlier template and verified that the remainder of
+the roster token stream was identical, including text, attributes, row
+order, controls and exact links. The four checks passed in both SQLite
+postures. The neighboring Outside roster, display access and Copilot
+group passed 76 tests with 14 skipped. Ruff and whitespace checks passed.
+
+The first guarded timing attempt completed the first baseline and candidate
+blocks and confirmed identical canonical table and visible text digests.
+The second candidate block stopped before any timed visits because a paint
+entry was missing in its unmeasured warmup. Those results were preserved
+separately and did not qualify a paired result. The recovery started a
+fresh four-block matrix with a new identical signed fixture. Only the
+paint-entry assertion on the unmeasured warmup was removed. Measured
+navigation, cache and paint gates, the fixed cutoff, and the comparison
+order were unchanged. No measurements were carried over.
+
+**Result · Keep the existing template.** The recovery completed all
+four signed local blocks in A1, B1, B2, A2 order. Each had eight
+warm native visits to the full roster from a clean installed app.
+All 32 visits verified real cache hits for the CSS, shared script and
+Manrope. None of the four warm blocks hit the CPU quota. The candidate
+removed all 318 targeted nodes and 4,251 decoded bytes, with about 280
+fewer transferred bytes in the actual document responses. The 24 exact
+ordered rows, visible text and canonical table digests matched across
+the installed wheels after excluding only the intended whitespace.
+Both had 1,192 document elements.
+
+| Candidate minus baseline paired median | A1 then B1 | B2 then A2 |
+| --- | ---: | ---: |
+| Document completion | +2.1 ms | −0.3 ms |
+| Document end to FCP | −15.0 ms | +25.9 ms |
+| Navigation to FCP | −8 ms | +24 ms |
+| Navigation to latest LCP at the fixed cut | −8 ms | +20 ms |
+
+Positive means slower. The trim improved one ordering and slowed the
+other. Node and transfer reductions did not establish a paint
+improvement. These are local observations, not a new test of the hosted
+latency gate. Comparison report SHA-256
+`5e07e6dd5c6c132b977c7223a2b399c90c77f93f1d450e69528b3ed3c19e932e`.
+
+An untimed cold restart of the exact installed candidate then passed
+signed desktop and 390 px mobile checks for admin, approver and viewer.
+The headers, 24 visible rows, role controls and Glass stayed present.
+Real Tab and Enter opened the final row's exact detail on both sizes.
+Emulated print showed all rows in order. The native filter and **Show
+everything** returned the intended rosters, and the read-only Copilot
+lookup still found an authorized agent excluded by the native filter.
+Chromium closed with zero writes, outside requests or page errors.
+Candidate wheel SHA-256
+`e6cb4c7147fddf0fbd296af5985171baed6db49f5f1e42232191b871323920c5`.
+Semantic report SHA-256
+`3ad3503a75bb4534c4bae73f365c51352dad01fc69f1f47506a2e8ab8da8d835`.
+The candidate was not promoted or put into the shared sample. The full
+two-posture suites were not rerun for the rejected performance candidate.
+
+**Next · SS-12 · Measure timestamp formatting on a connected roster.**
+Use the unchanged `4485511` build with 24 synthetic agents that have
+real stored last-heard dates well clear of label-rounding boundaries.
+Keep a quiet native run separate from attribution of the shared
+formatter. Count locale resolution and absolute and relative formatter
+construction without changing the measured document or time labels.
+If formatter construction is material, test reusing one successful
+default-zone absolute formatter per synchronous formatting pass, with
+the same full roster. Preserve standalone formatting, explicit zones
+and fallbacks, label modes and titles, and the once-a-minute relative
+label update. This is a new hypothesis. The Added-only roster did not
+exercise it.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
