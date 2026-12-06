@@ -7207,6 +7207,78 @@ dismissal and immediately available Copilot and emergency controls. Reject
 a faster change that breaks an anchor. Only then consider the theme read
 or the remaining Outside agents parsing and rendering costs.
 
+## One hundred and forty-fifth local verification pass
+
+**SS-12 · P1 · Isolate the eager header height read.** On `4485511`, the
+native sidebar script registered its ResizeObserver and immediately read
+header geometry even when the URL had no fragment. An offline regression
+reproduced one synchronous read where zero were expected.
+
+Local experiment `87eadbe` on `codex/header-observer-startup` skips only
+that eager read on ordinary loads when ResizeObserver is available.
+The CSS offset stays in place until the existing observer callback measures
+the actual height. A direct fragment and a browser without ResizeObserver
+still measure immediately. The callback, fallback resize listener, theme,
+CSS, layout controls, requests and permissions did not change.
+
+Six Node checks and their pytest wrapper passed, covering no eager read on
+the observed path, later height updates, two direct fragment shapes, the
+no-observer resize fallback, mobile drawer keyboard state and saved desktop
+collapse. The neighboring Home, page access, exact Approvals, Copilot
+loading and emergency control tests passed 65 tests with 11 skipped.
+Ruff, JavaScript syntax and whitespace checks passed.
+
+**Result · Keep the current startup behavior.** The actual installed
+baseline and candidate wheels were measured in A1, B1, B2, A2 order with
+fresh copies of the same closed signed SQLite fixture. Each block started
+one app and one Chromium at a time using the same 24 agents and 26 waiting
+approvals. Each block had three cold controls and six rotating warm
+revisits per page. The 72 warm visits verified positive-size, zero-transfer
+cache hits for the shared CSS, script and font. No warm block recorded
+CPU quota throttling. Session activity did not change within any timed
+block. Exact installed runtime bytes were checked. Candidate wheel SHA-256
+`7a8b773f320b49efd1dcd17767ef801d8637a463231f32f2da02fa59812600f2`.
+
+| Warm page | Candidate minus baseline median document-end-to-FCP, A1 then B1 | Candidate minus baseline median document-end-to-FCP, B2 then A2 |
+| --- | ---: | ---: |
+| Home | +27.0 ms | +41.0 ms |
+| Outside agents | +0.1 ms | +30.0 ms |
+| Approvals | +21.1 ms | +22.6 ms |
+
+Positive means slower. Home and Approvals also had slower navigation-to-FCP
+medians in both orders. Outside agents did not show a consistent benefit.
+This was a local comparison of four blocks, not hosted p95 or a causal
+breakdown of the extra wall time. Comparison report SHA-256
+`2cdd703be704d201fd0022c521fa2f458029a6c30c69935013007f51555c70de`.
+
+A separate cold candidate restart passed signed Chromium checks on desktop
+and mobile. The exact late approval heading cleared the sticky bar, Back
+restored a scrolled hashless page, and the observed header offset tracked
+wrapping from 61 to 109 px. Skip links, drawer focus, Escape, exact Copilot
+lookup, emergency cancellation and the viewer's refusal all held. A
+setup-only probe confirmed zero eager reads on ordinary pages, with the
+existing observer setting the offset by FCP within an 8 ms timing
+tolerance. Deep fragments and the no-observer path still measured eagerly.
+This shows the read still occurs by contentful paint, but does not assign
+the extra time to a specific layout or callback. Semantic report SHA-256
+`f94a2f061f71cf839525961c8bc69c24cc4dd81c84a092f76c0a250614aefe46`.
+
+No browser action wrote records or contacted a provider. All app processes
+and their synthetic state were removed. The experiment was not promoted
+or put into the shared sample. The full two-posture suites were not rerun
+for this rejected performance candidate.
+
+**Next · SS-12 · Size the cost of the Outside agents roster.** Keep the
+unchanged `4485511` build. Compare the existing signed `/external-agents`
+route with its native `?platform=foundry` filter on the same 24-agent
+fixture. Both read the full roster and platform state before filtering,
+but the latter emits four rows instead of 24. Verify the exact Foundry IDs,
+unchanged whole-roster counts, and **Show everything** returning the full
+list. Measure body size, response time and document-end-to-FCP separately.
+Use separate traces for HTML, script and layout attribution. The filter
+changes the rendered workflow, so this comparison diagnoses row cost and
+does not justify hiding records or changing the default page on its own.
+
 ## Previous work carried forward
 
 Rounds 3 jobs 1–7, Round 4 implementation jobs and Round 5 jobs 1–3 shipped.
