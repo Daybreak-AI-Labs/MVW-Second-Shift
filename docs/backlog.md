@@ -6304,8 +6304,79 @@ startup failure, native owned tallies, Copilot read-only links and restart.
 Measure actual catalog calls and pool checkouts and then compare full
 native responses with the same signed fixture. Keep the existing decoded
 query. Separately verify how an owned World closes before changing its
-lifetime, and never close a borrowed tenant instance. No candidate is
-implemented in this pass. [PostgreSQL storage](../maverick/world_model_backends/postgres.py).
+lifetime, and never close a borrowed tenant instance.
+[Candidate](#one-hundred-and-thirtieth-local-verification-pass) ·
+[PostgreSQL storage](../maverick/world_model_backends/postgres.py).
+
+## One hundred and thirtieth local verification pass
+
+Candidate `d6d01c0` checks all 34 distinct expected PostgreSQL tables in
+one catalog read when opening the store. It uses the same exact policy
+validator for each table and includes every installed policy. It skips
+repair only after a successful transaction proves the expected forced
+policies complete. Missing or noncurrent policies, malformed or partial
+results, or a failed query or transaction use the existing individual
+verification and locked repair or refusal path. The change adds no cache
+and does not change login, migration, preflight, scoped approval reads,
+decryption, or role and tenant checks. SQLite is unchanged.
+
+On the same restricted PostgreSQL 16 fixture, 18 signed zero-, one- and
+twelve-card responses matched across `e1b4210` and `d6d01c0`. Empty pages
+still did not open the store. Each populated page went from 36 to one real
+policy catalog query and from 38 to three pooled checkouts for the open.
+Login, schema and preflight checks remained. Each build made one fresh
+pending query and checkout and decoded the same 12 sealed rows, with exact
+ownership, provenance and foreign-row exclusion unchanged. Saved named
+documents, ciphertext, sessions and audit bytes were identical. The
+physical-count fixture did not independently verify the audit signature.
+
+In the disposable database, the table owner restored a missing exact
+policy through the existing repair while FORCE stayed on. With an extra
+permissive policy whose predicate was false, the restricted nonowner still
+refused to start. No application rows were read in that refusal probe.
+Normal restricted startup succeeded after the fixture policy was removed.
+The one-batch fast path was not used to accept either noncurrent state.
+
+The signed local PostgreSQL HTTP comparison completed 768 full responses
+in four clean starts with both run orders. Normalized bodies, role gates,
+owned and nonowned Copilot results, forced World and Model row policies,
+and retained records matched. The fixture had 25 agents, 40 encrypted
+models and no pending approvals. There were no observed shared CPU
+throttle periods. A preflight stopped before timing when the harness
+checked an unrelated table that did not promise forced row policies. The
+corrected run still checked all actual World policy tables and Model scope.
+No measured samples were discarded or rerun.
+
+| Owned cards | First-order p95 | Reverse-order p95 |
+| ---: | ---: | ---: |
+| 0 | 44.0 → 40.8 ms | 41.2 → 39.4 ms |
+| 1 | 237.2 → 112.0 ms | 236.4 → 115.1 ms |
+| 12 | 234.3 → 145.8 ms | 245.3 → 146.4 ms |
+
+The local populated-page improvement repeated in both orders and the
+zero-card control stayed within its comparison bound. These measurements
+cover serial full HTTP responses, not browser paint or the hosted mixed
+workload at the Round 4 limits. The shared preview was not updated.
+
+An installed Chromium build also used a separate restricted PostgreSQL
+fixture with active forced row policies and encrypted approval fields.
+The Viewer with two same-label owned cards saw two and one waiting requests.
+The same-email Viewer with a different directory ID saw only their own card
+and its three requests. Exact Copilot links and missing-equivalent private
+refusals held, and the Viewer approval queue stayed forbidden. The
+original sessions, all 13 encrypted pending records and signed enrollment
+audit verified after a cold restart. No provider calls or browser writes
+occurred. The independent teardown check confirmed the fixture was gone.
+
+Tests-only child `688c2c6` verifies one complete warm catalog transaction,
+no reuse of a previous result, and fallback on missing or extra policies,
+the earlier workspace policy, malformed or unexpected rows, and query or
+transaction-exit errors. All 46 focused tests passed. The full suite
+reported 5,741 passes and 384 skips in each secure-default posture with
+`python -m pytest -q -n 3 --dist loadfile --timeout=90` and
+`MAVERICK_TEST_SECURE_DEFAULT` set to `0` and `1`. Full-repository Ruff
+and whitespace checks passed. [Batch policy tests](../tests/new/test_postgres_batch_rls.py) ·
+[Existing policy tests](../tests/core/test_postgres_rls_unit.py).
 
 ## Previous work carried forward
 
