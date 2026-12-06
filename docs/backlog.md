@@ -371,8 +371,18 @@ nothing. Preserve existing permissions, locks and audit requirements.
 Verify enabled and paused schedules, simultaneous edits, denied roles,
 audit failure and retry. In a signed browser, test the native card and
 Copilot's existing exact link across desktop, mobile and restart. No new
-in-panel write or real provider is required. Implementation and evidence
-are open. [Platform editor](../maverick/editable_settings.py).
+in-panel write or real provider is required. Locally verified on the
+Settings candidate. [Verification](#one-hundred-and-tenth-local-verification-pass)
+· [Platform editor](../maverick/editable_settings.py).
+
+For SS-08 and SS-12, **P1 · Size the cost of saving a platform**. The
+reviewed save from Paused builds the full Settings view to check each of
+two affected settings, then again to return one card. Count that work on
+a signed, offline fixture before changing it. If material, compare a
+single-row projection against the current code with the same audit,
+locks, result and clean restart. Time the complete response in both run
+orders. The existing Round 4 browser benchmarks do not cover this
+route. No latency improvement has been measured for it.
 
 For SS-05 and SS-10, **P1 · Keep a Factory release bound to its own
 enrollment**. A Factory approver needs assurance that a first release
@@ -5226,6 +5236,41 @@ recorded at request creation and enforced at acknowledgment and at
 every settlement entry. The live path must also prevent new votes or
 clock skew from sorting a later acceptance before a committed vote.
 No Factory workflow was newly marked complete.
+
+## One hundred and tenth local verification pass
+
+For SS-08, runtime `fc834c3` on `codex/settings-platform-schedule-review`
+shows when adding a platform would turn the schedule back on for every
+enabled platform. It uses the saved schedule rather than an unsubmitted
+master switch draft. The server compares the two reviewed switch values
+against current settings under the cross-process write lock. It starts
+an independent configuration read after acquiring the lock. A conflict
+returns the new switch values without saving or writing an audit entry.
+The page preserves the draft and asks for a new confirmation. There is
+no automatic resend. Deployment locks and the audited save still apply.
+
+The `c687124` test and documentation child adds 19 cases covering
+paused and active schedules, stale and incomplete requests, wrong role
+or origin, lock and audit failure, and healthy retry. One fixed-build
+case checks a committed replacement retaining its old size and
+modification time. Existing removal and no-change behavior is preserved.
+The full `python -m pytest -q -n 3 --dist loadfile --timeout=90` run
+passed with 5,557 tests and 372 skips in each posture. Ruff, JavaScript
+syntax and whitespace checks passed.
+
+The installed wheel was verified in signed Chromium, with synthetic
+administrators and a Viewer. Desktop and 390-pixel mobile cancellation
+sent no save. Copilot opened the exact native platform card and focused
+its heading. A second administrator paused the schedule while a narrow
+confirmation was open. The stale save returned a conflict and left the
+file and signed audit history unchanged. A new confirmation named the
+wider effect and succeeded. Adding to an already running schedule did
+not change the schedule. The Viewer could not open Settings or save.
+Four independently verified signed audit entries and the exact saved
+schedule and membership survived a clean app restart. No provider was
+contacted. The isolated fixture was removed and the shared sample
+preview was unchanged. Copilot did not gain a direct write or local
+evidence of live provider activity.
 
 ## Previous work carried forward
 
