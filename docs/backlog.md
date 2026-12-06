@@ -381,8 +381,10 @@ two affected settings, then again to return one card. Count that work on
 a signed, offline fixture before changing it. If material, compare a
 single-row projection against the current code with the same audit,
 locks, result and clean restart. Time the complete response in both run
-orders. The existing Round 4 browser benchmarks do not cover this
-route. No latency improvement has been measured for it.
+orders. The trial reduced work under the lock but did not improve
+response time reliably, so it stayed off the preview. The existing
+Round 4 browser benchmarks do not cover this route.
+[Trial evidence](#one-hundred-and-eleventh-local-verification-pass).
 
 For SS-05 and SS-10, **P1 · Keep a Factory release bound to its own
 enrollment**. A Factory approver needs assurance that a first release
@@ -5271,6 +5273,45 @@ schedule and membership survived a clean app restart. No provider was
 contacted. The isolated fixture was removed and the shared sample
 preview was unchanged. Copilot did not gain a direct write or local
 evidence of live provider activity.
+
+## One hundred and eleventh local verification pass
+
+For SS-08 and SS-12, the local `codex/settings-save-projection-trial`
+compares runtime `929c2ef` with the signed Settings candidate at
+`c687124`. A newly enabled platform was reviewed while the schedule was
+paused. The trial renders just the two setting rows checked under the
+write lock. The response still builds the full Settings view once. The
+shared row renderer preserves the same values, sources, deployment
+locks, effective readers and credential-presence flag.
+
+The instrumented offline pass confirmed three full views became one,
+300 setting rows became 102, and 72 variable-presence checks became 26.
+Inside the write lock, 200 rows became two and 46 presence checks
+became zero. The complete card response and both saved field changes
+matched. Both builds produced one independently verified signed Audit
+entry and refused a stale confirmation, a Viewer and a foreign origin
+without additional writes. Counts include lookups that may not contact
+a credential provider. No provider or target-hardware run was used.
+
+The uninstrumented comparison measured complete signed `TestClient`
+responses after the same warm-up read, on fresh synthetic installs
+with local SQLite and file storage. Twenty baseline-first pairs saved
+a paired median of 2.18 ms (5.53%). Twenty candidate-first pairs saved
+a negative margin, taking 0.23 ms (0.59%) longer. Process CPU was lower
+in both orders, with paired
+savings of 1.55 ms and 0.61 ms. Both orders missed the trial's paired
+response threshold of 5 ms and 10%. All 80 accepted responses matched
+the checked settings and signed audit evidence. There was no server
+listener or browser network measurement in this trial.
+
+The `e012cca` tests-only child passed all 17 projection tests in both
+test modes. Another 74 focused Settings and review tests passed. The
+trial was not adopted as a speed improvement. No candidate browser or
+restart check was run and no workflow was newly marked complete. The
+fixtures were removed and the sample preview was unchanged. The Round
+4 page gates remain separate. Keep attention on the documented
+browser burst workload and queue wait, not another Settings projection
+without a measured bottleneck.
 
 ## Previous work carried forward
 
