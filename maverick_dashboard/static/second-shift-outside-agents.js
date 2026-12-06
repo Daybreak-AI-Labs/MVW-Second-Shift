@@ -132,9 +132,6 @@
       }, 300);
     });
   }
-  document.addEventListener("change", function (event) {
-    if (event.target.matches("#xa-filters select")) event.target.form.submit();
-  });
   if (!form) return;
 
   function byId(id) { return document.getElementById(id); }

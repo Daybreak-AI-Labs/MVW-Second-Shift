@@ -146,11 +146,19 @@
 
   {% include "_connect_guide.html" %}
 
-  {% include "_external_agent_actions.html" %}
+  {% if external_agents_can_manage %}{% include "_external_agent_actions.html" %}{% endif %}
 
   {% if platform_checks_shown %}{% include "_platform_checks_panel.html" %}{% endif %}
 
   {% if outside_agent_tabs %}</div>{% endif %}
 
+{# The manager can replace the roster, so bind the filters once to the document. #}
+<script nonce="{{ csp_script_nonce }}">
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("#xa-filters select")) event.target.form.submit();
+  });
+</script>
+{% if external_agents_can_manage %}
 <script defer nonce="{{ csp_script_nonce }}" src="/static/second-shift-outside-agents.js"></script>
+{% endif %}
 {% endblock %}

@@ -111,7 +111,7 @@
     var done = document.getElementById("xa-connect-close"); done.textContent = "Close"; delete done.dataset.reload;
     panel.hidden = false;
     var key = guide && guide.querySelector("[data-xa-guide-key]");
-    if (key) window.xaBindAccessKey(key, function () {
+    if (key && typeof window.xaBindAccessKey === "function") window.xaBindAccessKey(key, function () {
       return !guide.hidden && !panel.hidden && current ? {id: current, label: currentLabel} : null;
     }, function (token) {
       var box = guide.querySelector("[data-xa-guide-keybox]");
