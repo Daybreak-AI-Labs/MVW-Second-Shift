@@ -245,7 +245,7 @@ uses signed administrator, approver, viewer and responder test sessions.
 | **SS-07 · P1 · Control and audit activity** | Authorized responders or administrators limit, contain, release or stop work according to the existing policy. An auditor can find the exact state change and verify its audit record. Check denial, audit unavailability, active-run stop and restart. | Native **Limit**, **Isolate**, **End isolation**, confirmed checks for due releases, all four Fleet actions, and exact Audit navigation for signed Limit, run expiry, ordinary isolation, individually reviewed isolation release and reviewed outside-agent Pause receipts. Individual Pause and Resume are tracked in SS-02. Emergency stop role and restart checks are in SS-03. An automatic release runner remains open. | Exact per-agent Limit, Isolate and End isolation verified for review, confirmation, stale state and uncertain results. Exact signed Limit, run expiry, ordinary isolation, ended isolation and reviewed Pause lookups open the same native record. Copilot can check the emergency stop and open the exact native section. Bulk actions and direct stop or resume in the panel remain open. | [Copilot Pause receipt proof](#one-hundred-and-thirty-fourth-local-verification-pass) · [Reviewed Pause receipt proof](#one-hundred-and-thirty-third-local-verification-pass) · [Isolation-ended receipt proof](#one-hundred-and-eighteenth-local-verification-pass) · [Copilot isolation proof](#sixty-second-local-verification-pass) · [Exact isolation evidence](#fifty-ninth-local-verification-pass) · [Exact expiry tests](../tests/new/test_audit_live_expiry_presentation.py) · [Native pass](#twenty-seventh-local-verification-pass) · [Audit lookup pass](#twenty-eighth-local-verification-pass) · [Limit pass](#twenty-ninth-local-verification-pass) · [Native isolation pass](#thirtieth-local-verification-pass) · [Copilot isolation pass](#thirty-first-local-verification-pass) · [Scheduled release pass](#thirty-second-local-verification-pass) · [Fleet release pass](#thirty-third-local-verification-pass) · [Fleet Resume pass](#thirty-fourth-local-verification-pass) · [Fleet Pause pass](#thirty-fifth-local-verification-pass) · [Fleet Isolate pass](#thirty-sixth-local-verification-pass) · [Roles guide](sign-in-roles.md). |
 | **SS-08 · P1 · Set up platform checks and alerts** | An administrator finds the right Settings section, sees why an integration is unavailable, tests one read-only connection and saves allowed changes. Locked values, disabled platforms, failed requests and secret handling remain correct across reload and restart. | Signed desktop and mobile navigation and a native save across restart verified. Installation administrators can review and save the access-key warning window without overwriting a newer save. The combined candidate confirms every affected platform before a paused schedule resumes. Per-platform test actions use the existing checks. | Exact section and platform navigation verified. Access-key warning days uses the same exact, confirmed edit as the native row. Other in-panel edits remain open. | [Platform schedule review](#one-hundred-and-twentieth-local-verification-pass) · [Warning-days tests](../tests/new/test_reviewed_warning_days.py) · [Exact Settings and restart evidence](#fiftieth-local-verification-pass) · [Mock-provider baseline](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/30). Live platform verification is separate. |
 | **SS-09 · P2 · Track ownership, spend, drift and models** | Operators and owners can open the relevant agent, spend period, finding or model. Confirm baseline and acknowledgement changes under the proper role. Check month-end UTC accounting, missing data, retries and persistence. | Signed viewer access to Models and native My agents cards verified, including ownership after reassignment and restart. Ordinary Entra browser sign-in distinguishes linked owners who share an email. Owner notes, spend and drift are implemented. | Exact read-only Model and owned-agent lookups and native navigation verified, including linked ownership under the ordinary browser cookie. Ownership edits in Copilot, dedicated spend and drift paths, and applicable confirmed actions remain open. | [Browser sign-in proof](#one-hundred-and-twenty-fourth-local-verification-pass) · [Owned-agent proof](#seventy-fifth-local-verification-pass) · [Model lookup tests](../tests/new/test_workspace_copilot_models.py) · [Agent owners](agent-owners.md) · [Model drift](model-drift.md). [PR #31](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/pull/31) verified UTC month boundaries. |
-| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, direct navigation from a waiting tip to its exact approval, and refusal. Ordinary signed settlement and no-key local Azure download are verified. Stronger branch-specific writer guards and live provider checks are separate. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Signed local release and export](#one-hundred-and-fortieth-local-verification-pass) · [Direct Factory approval link](#one-hundred-and-thirty-ninth-local-verification-pass) · [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests and the missing export browser check. Live export is tracked separately. |
+| **SS-10 · P2 · Build, review and release an agent locally** | An administrator drafts, tests and submits an agent. The proper approver decides on the exact version. The released agent can be exported. Check failed tests, refusal, retry and restart persistence. Exercise the export page and build the generated packages locally where tools permit. | Signed browser proof covers editing, testing, submitting, direct navigation from a waiting tip to its exact approval, and refusal. Ordinary signed settlement, retention of a timely vote through delayed Audit, and no-key local Azure download are verified. Stronger branch-specific writer guards and live provider checks are separate. | Verified lookup and navigation to the exact native release card. In-panel release is open. | [Timely vote retention](#one-hundred-and-forty-second-local-verification-pass) · [Signed local release and export](#one-hundred-and-fortieth-local-verification-pass) · [Direct Factory approval link](#one-hundred-and-thirty-ninth-local-verification-pass) · [Signed Factory review](#fifty-sixth-local-verification-pass) · [Agent factory](agent-factory.md#what-was-not-tested) documents local package and stand-in tests. Live export is tracked separately. |
 | **SS-11 · P3 · Verify private Ekko workflows** | An eligible user can manage consent, preview their own suggestions, stop or erase activity, and confirm another user cannot access it. Exercise withdrawal, retry and restart. | Ekko page and recorder hand-over are implemented. | Pending scope review for private work records. Keep the same ownership boundaries if included. | [Ekko](ekko.md#8-limits) and the [recorder checks](../recorder/README.md#what-was-run-and-what-was-not) document Linux fixtures. Real devices and load are separate items. |
 
 The review binds the pending card, actor, decision round, confirmation
@@ -7007,6 +7007,77 @@ delivery and restart without recording another vote, while an overdue
 unvoted version still returns to Tested. Confirm the current workspace,
 version, binding and attachment, with no provider action or change to
 reviewer authority. The timed PostgreSQL workload needs disposable storage.
+
+## One hundred and forty-second local verification pass
+
+**SS-10 · P1 · Keep a timely Factory vote attached during audit recovery.**
+On `a16663d`, a signed native vote accepted before cutoff durably saved the
+final decision and returned 202 while Audit was unavailable. After cutoff,
+the Factory page incorrectly returned that version to Tested. An overdue
+unvoted version returned to Tested as expected. Both checks used the native
+decision and Factory paths, with the Audit sink failing only in the fixture.
+
+Local candidate `4c64c154` on `codex/factory-retain-timely-vote` rechecks
+only overdue pending approvals. It waits on the
+existing World vote lock to see an already accepted final decision, whether
+or not Audit has marked it delivered. A version returns to Tested only if the
+fresh state is still pending with no final vote, the workspace, card and
+attachment match, and the Factory revision is unchanged. Unreadable or
+ambiguous evidence does not detach the request. A normal pre-deadline read
+does not take this extra lock. This is not an atomic write across the two
+stores and does not change who can decide or how release enrolls an agent.
+
+`tests/new/test_factory_approval_expiry_recheck.py` on that candidate passed
+all 10 cases in both SQLite postures. They cover approved and denied
+final votes, the delivery gap, no or partial votes, an unreadable snapshot,
+a mismatched card, concurrent change and the pre-deadline read. The wider
+Factory, approval-audit and export suite passed 67 tests. Ruff and whitespace
+checks passed. The full `python -m pytest -q -n 3 --dist loadfile` suite
+finished with 5,792 passed and 384 skipped in each SQLite posture, without
+a PostgreSQL DSN. The second run set `MAVERICK_TEST_SECURE_DEFAULT=1`.
+
+Signed Chromium ran the exact offline wheel against strict encrypted SQLite.
+The editor, submitter and viewer could not approve. An eligible approver's
+native vote stayed attached through a cold restart past cutoff, retaining
+the original event and timestamp. The overdue unvoted control returned to
+Tested, and an unrelated draft stayed unchanged. While Audit was unavailable,
+the target remained unreleased and had no enrollment. After restoring Audit,
+the fixture delivered the original outbox entry through the existing delivery
+function without another vote. One signed decision and one exact release
+survived a second cold restart. The binding, definition and tests were
+unchanged. No access key was minted. Copilot still opened the exact native
+review, without an in-panel release action. No provider or shared preview
+data changed. Installed module bytes matched the candidate in all three
+changed modules. Wheel SHA-256
+`782e6caf4e40db9776983ea7a93aedb0bb68901088aa2a8e2a7ccda80750a6e0`.
+
+The PostgreSQL snapshot is implemented but was not run against a live
+server on this candidate. The hosted latency gates, live exports, and
+separate Factory approval and enrollment writer guards remain open.
+
+**Next · SS-06/SS-10 · Explain an accepted Factory decision waiting for Audit.**
+The exact native card can still show an overdue retained request as Expired
+and offer Reject even though the accepted decision blocks a second vote.
+Copilot opens the exact native card without explaining that no new decision
+is needed. Show the pending-Audit state in both authorized exact views and
+remove the native decision controls for that state. Use a scoped read, not
+the expiry write lock, and include a final vote whose own audit row has
+already been delivered while another row is outstanding. Do not expose the
+outcome before Audit, add a write entry point, or change the full queue.
+Verify that an overdue unvoted control keeps its ordinary options, that the
+message survives restart, and that delivering the original vote clears it
+without applying a second decision.
+
+**SS-12 · P1 · Trace appearance initialization before first paint.** The
+common footer runs `second-shift-ui.js` synchronously. Its appearance setup
+reapplies the server-rendered theme and reads computed body color after DOM
+writes. Check whether this forces a browser style calculation before first
+paint on Home, Outside agents and Approvals. Compare identical signed local
+desktop and mobile loads on the exact wheel, measuring navigation and
+interaction without tracing, then use separate traces for attribution.
+Only change the initialization if the cost is repeatable and material.
+Preserve theme, text size, contrast, glass, and immediately usable controls.
+Source inspection only so far. This would not qualify the hosted gates.
 
 ## Previous work carried forward
 
