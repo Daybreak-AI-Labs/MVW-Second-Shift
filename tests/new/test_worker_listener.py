@@ -42,11 +42,38 @@ def test_opt_in_refuses_unverified_uvicorn(monkeypatch):
 
 
 @requires_linux
-def test_opt_in_refuses_proxy_rewrites_and_listener_overrides():
+def test_opt_in_refuses_proxy_rewrites_and_listener_overrides(monkeypatch):
+    # Pass the version check whatever Uvicorn is installed, so this tests the option checks.
+    monkeypatch.setattr(uvicorn, "__version__", "0.54.0")
     with pytest.raises(worker_listener.WorkerListenerError, match="proxy"):
         worker_listener.serve("example:app", host="127.0.0.1", port=0, count=2, proxy_headers=True)
     with pytest.raises(worker_listener.WorkerListenerError, match="options"):
         worker_listener.serve("example:app", host="127.0.0.1", port=0, count=2, lifespan="off")
+
+
+@requires_linux
+@pytest.mark.parametrize("version", ["0.53.9", "0.54.0", "0.54.17", "0.55.0", "1.0.0"])
+def test_the_declared_uvicorn_range_matches_the_versions_the_listener_accepts(monkeypatch, version):
+    """The dependency range in pyproject.toml must install only versions the listener accepts.
+    A wider range let CI install Uvicorn 0.55.0, which the listener then refused."""
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover -- Python 3.11+ has tomllib
+        import tomli as tomllib
+
+    project = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = next(Requirement(item) for item in project["project"]["dependencies"]
+                    if Requirement(item).name == "uvicorn")
+    monkeypatch.setattr(uvicorn, "__version__", version)
+    with pytest.raises(worker_listener.WorkerListenerError) as refused:
+        # proxy_headers=True fails just after the version check, so the message says which check refused.
+        worker_listener.serve("example:app", host="127.0.0.1", port=0, count=2, proxy_headers=True)
+    accepted_by_listener = "Uvicorn 0.54" not in str(refused.value)
+    assert (version in declared.specifier) == accepted_by_listener
 
 
 @pytest.mark.parametrize(
