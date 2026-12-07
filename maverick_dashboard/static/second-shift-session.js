@@ -29,7 +29,7 @@
   var activityAt = 0, activityPending = null, statusTimer = null;
   // Server clock minus this computer's, so a wrong local clock never warns early or late.
   var skew = (parseInt(meta('second-shift-session-now'), 10) || Date.now() / 1000) - Date.now() / 1000;
-  var timer = null, warned = false, asking = false, notice = null;
+  var timer = null, warned = false, asking = false, notice = null, copilotInvalidated = false;
 
   function now() { return Date.now() / 1000 + skew; }
   function signInUrl() {
@@ -120,17 +120,28 @@
     var link = notice.querySelector('a'), at = document.activeElement;
     var typing = at && (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable);
     if (link && !typing) link.focus();
+    if (!copilotInvalidated) {
+      copilotInvalidated = true;
+      document.dispatchEvent(new Event('second-shift:copilot-context-changed', {bubbles: true}));
+    }
   }
 
   // ---- the timer -----------------------------------------------------------
   async function current() {
+    var accessLost = false;
     try {
-      var d = await window.mvFetchJSON('/auth/session/status', {cache: 'no-store', timeout: 15000}, 'check your sign-in');
+      var d = await window.mvFetchJSON('/auth/session/status', {
+        cache: 'no-store', timeout: 15000, onAccess: function () { accessLost = true; }
+      }, 'check your sign-in');
       if (!d || d.signed_in !== true) return 0;
       skew = (d.now || Date.now() / 1000) - Date.now() / 1000;
       idleMinutes = d.idle_minutes || 0;
       return d.expires_at;
-    } catch (_) { return ends; }   // offline: keep the time the page was given
+    } catch (_) {
+      // A refused sign-in is not an offline check. Keep only the original
+      // deadline on transport failure, not after access was denied.
+      return accessLost ? 0 : ends;
+    }
   }
   function schedule() {
     clearTimeout(timer);

@@ -9,7 +9,11 @@ namespace SecondShift;
 
 public enum Risk { Low, Medium, High }
 public sealed record AgentBuild(string Version, string ConfigDigest, string Model);
-public sealed record RunStart(string Title, string? Summary = null, string? Department = null, AgentBuild? Declared = null);
+public sealed record RunStart(string Title, string? Summary = null, string? Department = null, AgentBuild? Declared = null)
+{
+    /// <summary>Stable, caller-chosen identifier for retries of this exact live start.</summary>
+    public string? IdempotencyKey { get; init; }
+}
 public sealed record LiveRun(long GoalId, double HeartbeatSeconds);
 public sealed record RunResult(string Outcome, decimal CostDollars, long InputTokens,
     long OutputTokens, IReadOnlyList<string> Tools, AgentBuild Declared, string? Summary = null,

@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
+from pathlib import Path
 
 from fastapi import HTTPException, Request, WebSocket
 from starlette.concurrency import run_in_threadpool
@@ -690,7 +692,7 @@ _DISPLAY_ROLES = contextvars.ContextVar("second_shift_display_roles", default=No
 
 
 @contextmanager
-def display_role_reads():
+def display_role_reads(*, visibility_path: Path | None = None):
     """Share each display role for one template render."""
     if _DISPLAY_ROLES.get() is not None:
         yield
@@ -699,7 +701,7 @@ def display_role_reads():
 
     token = _DISPLAY_ROLES.set({})
     try:
-        with display_roster_reads():
+        with display_roster_reads(visibility_path=visibility_path):
             yield
     finally:
         _DISPLAY_ROLES.reset(token)
@@ -1232,16 +1234,39 @@ async def require_principal_in_request_context(
     lifecycle are checked on every verification; tenant selection/membership is
     resolved at binding, so cached keys never become an authorization grant.
     """
+    return await _authenticate_request(request, websocket)
+
+
+def _check_display_page_access(
+    request: Request, principal: VerifiedPrincipal | None, page_check: Callable[[Request], None],
+) -> None:
+    if principal is not None:
+        _enforce_workspace_policies(request, principal)
+    page_check(request)
+
+
+async def _verify_and_bind_identity(
+    request: Request | None, websocket: WebSocket | None,
+) -> VerifiedPrincipal | None:
+    principal, pin_choice = await _verify_off_loop(request, websocket)
+    _bind_identity(request if request is not None else websocket, principal, pin_choice)
+    return principal
+
+
+async def _authenticate_request(
+    request: Request | None, websocket: WebSocket | None,
+    *, page_check: Callable[[Request], None] | None = None,
+) -> VerifiedPrincipal | None:
     if request is not None and (
         probe_path(getattr(request, "scope", None) or {})
         or route_path(request).startswith("/api/v1/external/")
     ):
         return None  # probes and external integrations have no browser principal
-    principal, pin_choice = await _verify_off_loop(request, websocket)
+    principal = await _verify_and_bind_identity(request, websocket)
     connection = request if request is not None else websocket
-    if _bind_identity(connection, principal, pin_choice):
-        # The policies read the configuration (the workspace's overlay once the
-        # tenant is pinned, which the thread's copied context carries): keep
-        # that file I/O off the event loop.
+    # The worker's copied context carries the workspace pinned by this task.
+    if page_check is not None and request is not None:
+        await run_in_threadpool(_check_display_page_access, request, principal, page_check)
+    elif principal is not None and connection is not None:
         await run_in_threadpool(_enforce_workspace_policies, connection, principal)
     return principal

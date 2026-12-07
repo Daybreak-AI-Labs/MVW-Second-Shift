@@ -15,13 +15,22 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from maverick import editable_settings
+
 from .auth import require_permission
 from .platform_settings import cards
 
+# Both Copilot's menu and its exact lookup use the same titles and IDs as the
+# native page. These links never include saved settings or platform state.
+SETTINGS_LINK_GROUPS = (
+    ("Settings sections", tuple((section.id, section.title, f"/settings#section-{section.id}")
+                                for section in editable_settings.SECTIONS)),
+    ("Platform checks", tuple((platform, title, f"/settings#platform-title-{platform}")
+                              for platform, (title, _) in editable_settings._PLATFORMS.items())),
+)
+
 
 def _settings_view() -> dict:
-    from maverick import editable_settings
-
     found = editable_settings.describe()
     platform = next(section for section in found["sections"] if section["id"] == "platform_checks")
     found["platform_cards"] = cards(platform["settings"])

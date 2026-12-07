@@ -818,7 +818,7 @@ def _enroll_on_platform(agent_id: str, platform: str = "openai") -> None:
     _enroll(agent_id)
     with xa._sidecar_locked():
         sidecar = xa._load_sidecar()
-        sidecar[agent_id] = {"platform": platform, "contained": False}
+        sidecar[agent_id] = {"platform": platform, "contained": False, "enrolled_at": 1.0}
         xa._save_sidecar(sidecar)
 
 
@@ -827,9 +827,8 @@ def test_bulk_platform_selection_is_snapshot_pinned_before_containment():
 
     _enroll_on_platform("vega")
     _enroll_on_platform("nova")
-    view = acp.snapshot()
-    selection = acp.select_bulk(platform="OpenAI Agents", source=view)
-    slug_selection = acp.select_bulk(platform="openai", source=view)
+    selection = acp.select_bulk(platform="OpenAI Agents", verb="contain", actor="soc", reason="incident")
+    slug_selection = acp.select_bulk(platform="openai", verb="contain", actor="soc", reason="incident")
 
     assert selection.principals == ("agent:nova", "agent:vega")
     assert slug_selection.principals == selection.principals
@@ -851,7 +850,7 @@ def test_bulk_refuses_unscoped_empty_and_stale_selections(monkeypatch):
 
     selection = acp.select_bulk(tenant="", source=view)
     assert acp.suspend("user:alice", reason="changed after review").ok
-    with pytest.raises(acp.ControlPlaneStaleSelection, match="stale"):
+    with pytest.raises(acp.ControlPlaneStaleSelection, match="exact group"):
         acp.bulk_action(selection, verb="contain", reason="incident")
 
 

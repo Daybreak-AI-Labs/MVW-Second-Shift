@@ -52,7 +52,7 @@
     </ul>
     <details>
       <summary>About this page's safeguards</summary>
-      <p class="muted">After every change Second Shift re-reads the real state of each agent and shows you what it found. A change is only reported as done once it has been confirmed. Group actions work on the exact list you reviewed; if anything changed in between, Second Shift refuses and asks you to review again. The emergency stop is reported as active only after Second Shift has checked it took effect. Each action is written to the agent's history; if that record could not be written, the result says so.</p>
+      <p class="muted">After every change Second Shift re-reads the real state of each agent and shows you what it found. A change is only reported as done once it has been confirmed. Group actions use the exact list you reviewed. Second Shift checks each target again, so outcomes can differ. The emergency stop is reported as active only after Second Shift has checked it took effect. Each action is written to the agent's history. If that record could not be written, the result says so.</p>
     </details>
   </section>
 
@@ -75,9 +75,52 @@
 
   <section class="panel" aria-labelledby="acp-fleet-title">
     <div class="section-head"><h2 id="acp-fleet-title">Act on a group</h2><span class="muted" id="acp-fleet-selection-state" role="status" aria-live="polite" aria-atomic="true">Choose a group and press Review group first.</span></div>
-    <p class="muted">First review exactly who is in the group. If anyone's status changes before you apply the action, Second Shift stops and asks you to review again.</p>
-    <form class="acp-form" id="acp-fleet-form" autocomplete="off"><fieldset id="acp-fleet-controls" disabled aria-disabled="true"{% if not (acp_can_operate or acp_can_admin) %} data-role-disabled="true"{% endif %}><div class="acp-fields"><label>Group<select class="select" name="scope" id="acp-fleet-scope"><option value="">Loading…</option></select></label><label>Action<select class="select" name="verb" id="acp-fleet-verb">{% if acp_can_operate %}<option value="suspend">Pause</option><option value="resume">Resume</option>{% endif %}{% if acp_can_admin %}<option value="contain">Isolate</option><option value="release">End isolation</option>{% endif %}</select></label><label>Reason (needed to pause or isolate)<input class="input" name="reason" maxlength="500"></label><label>End isolation automatically after (isolate only)<select class="select" name="release_after_seconds"><option value="">Never — stay isolated until someone ends it</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option><option value="2678400">31 days</option></select></label><input data-auto-reference type="hidden" name="idempotency_key"></div><div class="acp-actions"><button class="btn" id="acp-fleet-review" type="button">Review group</button><button class="btn btn--primary" id="acp-fleet-apply" type="button" disabled>Apply to reviewed group</button></div></fieldset></form>
+    <p class="muted">Enter a reason before reviewing Pause or Isolate. A release schedule makes an isolation eligible to end after the wait. An administrator still needs to run due releases. Some targets may keep their current state even when the action succeeds for others.</p>
+    <form class="acp-form" id="acp-fleet-form" autocomplete="off">
+      <fieldset id="acp-fleet-controls" disabled aria-disabled="true"{% if not (acp_can_operate or acp_can_admin) %} data-role-disabled="true"{% endif %}>
+        <div class="acp-fields">
+          <label>Group<select class="select" name="scope" id="acp-fleet-scope">
+            {% if not (acp_can_operate or acp_can_admin) %}
+              <option value="">Group actions unavailable</option>
+            {% elif not acp_workspace_scope_known %}
+              <option value="">Workspace unavailable</option>
+            {% else %}
+              <option value="">Choose…</option>
+              <option value="workspace">Everyone in this workspace</option>
+              <optgroup label="Outside agents by platform">
+                {% for slug, label in acp_fleet_platforms.items() %}
+                  <option value="platform:{{ slug }}">{{ label }}</option>
+                {% endfor %}
+              </optgroup>
+            {% endif %}
+          </select></label>
+          <label>Action<select class="select" name="verb" id="acp-fleet-verb">{% if acp_can_operate %}<option value="suspend">Pause</option><option value="resume">Resume</option>{% endif %}{% if acp_can_admin %}<option value="contain">Isolate</option><option value="release">End isolation</option>{% endif %}</select></label>
+          <label>Reason (needed to pause or isolate)<input class="input" name="reason" maxlength="500"></label>
+          <label>Release eligible after (Isolate only)<select class="select" name="release_after_seconds"><option value="">No scheduled release</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option><option value="2678400">31 days</option></select></label>
+          <input data-auto-reference type="hidden" name="idempotency_key">
+        </div>
+        <div class="acp-actions"><button class="btn" id="acp-fleet-review" type="button">Review group</button><button class="btn btn--primary" id="acp-fleet-apply" type="button" disabled>Apply to reviewed group</button></div>
+      </fieldset>
+    </form>
   </section>
+
+  {% if acp_can_audit %}
+  <section class="panel" aria-labelledby="acp-timebox-title">
+    <div class="section-head"><h2 id="acp-timebox-title">Scheduled isolation releases</h2></div>
+    <p class="muted">A scheduled release becomes eligible at the listed time. An administrator runs due releases here. Each schedule applies to its original isolation, so a newer isolation stays in place.</p>
+    <div class="acp-actions">
+      <button class="btn" id="acp-timebox-check" type="button">Check scheduled releases</button>
+      {% if acp_can_admin %}<button class="btn btn--primary" id="acp-timebox-sweep" type="button" disabled>Run due releases</button>{% endif %}
+    </div>
+    <p class="muted" id="acp-timebox-status" role="status" aria-live="polite" aria-atomic="true">Check scheduled releases to see the current state.</p>
+    <div class="acp-table-wrap" id="acp-timebox-table" tabindex="0" role="region" aria-label="Scheduled isolation releases" style="max-height: 18rem;" hidden>
+      <table>
+        <thead><tr><th scope="col">Agent or person</th><th scope="col">Status</th><th scope="col">Eligible at (UTC)</th></tr></thead>
+        <tbody id="acp-timebox-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
 
   <section class="panel acp-danger" aria-labelledby="acp-halt-title">
     <div class="section-head"><h2 id="acp-halt-title">Emergency stop</h2><button class="btn" id="acp-clear-halt" type="button" disabled{% if not acp_can_halt %} data-role-disabled="true"{% endif %}>Resume all work</button></div>

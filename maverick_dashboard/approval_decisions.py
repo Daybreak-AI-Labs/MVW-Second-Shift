@@ -19,8 +19,11 @@ import time
 from fastapi import HTTPException
 
 from maverick.channel_approvals import (
+    CONFIRM_RISKS,
+    FACTORY_RELEASE_PROVENANCE,
     SETTINGS_PROVENANCE,
     ChannelApprovalRefused,
+    approval_requires_acknowledgement,
     audit_approval_decision,
     record_vote,
     require_acknowledgement,
@@ -28,13 +31,39 @@ from maverick.channel_approvals import (
     require_separate_approver,
     safe_action_label,
     separate_approver_refusal,
+    validate_acknowledgement,
 )
+from maverick.crypto_at_rest import EncryptionUnavailable
 
 log = logging.getLogger(__name__)
 
 # The routes and their tests reach the shared functions through these names.
 _audit_approval_decision = audit_approval_decision
 _safe_action_label = safe_action_label
+REJECTION_REASON_LIMIT = 2_000
+
+
+def parse_rejection_reason(value: object) -> str | None:
+    """Validate optional browser text and redact it before the vote can store it."""
+    from maverick.safety.secret_detector import redact
+
+    if value is None:
+        return None
+    message = "Enter a rejection reason of up to 2,000 characters."
+    if not isinstance(value, str) or len(value) > REJECTION_REASON_LIMIT or "\x00" in value:
+        raise HTTPException(400, message)
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise HTTPException(400, message) from None
+    if not value.strip():
+        return None
+    try:
+        safe, _ = redact(value)
+    # failure-policy: fail_closed -- a reason that cannot be redacted is not recorded
+    except Exception:
+        raise HTTPException(503, "The rejection reason could not be checked. Try again.") from None
+    return " ".join(safe.split())[:REJECTION_REASON_LIMIT].rstrip() or None
 
 
 class ApprovalDecisionRefused(ChannelApprovalRefused):
@@ -87,31 +116,47 @@ def _require_separate_approver(world, approval_id: int, who: str) -> None:
 
 
 def _require_acknowledgement(world, approval_id: int, payload: dict, who: str, *,
-                             channel: str = "dashboard") -> None:
+                             channel: str = "dashboard", reviewed: dict | None = None) -> str | None:
     """High and critical risk approvals need an explicit acknowledgement.
 
     The Approvals page collects it in its confirmation step; API callers send
     ``{"acknowledged": true}`` and, for critical risk, ``"confirmation":
     "approve"`` typed by the person; the Teams confirm card sends the same
     payload. Off via ``[approval] require_acknowledgement = false``. The outcome
-    is written to the audit log as ``approval_confirmation`` with the channel.
+    is written to the audit log as ``approval_confirmation`` on the native
+    route. A reviewed vote returns the verified risk for its signed receipt.
     """
     approval = world.get_approval(approval_id)
     if approval is None or approval.status != "pending":
-        return
+        return None
     payload = payload if isinstance(payload, dict) else {}
+    acknowledged = payload.get("acknowledged") is True
+    typed_confirmation = str(payload.get("confirmation") or "")
     try:
+        if reviewed is not None:
+            required = approval.risk in CONFIRM_RISKS and approval_requires_acknowledgement()
+            if reviewed.get("acknowledgement_required") is not required:
+                raise ChannelApprovalRefused(
+                    "stale_card", "The confirmation requirements changed. Read the request and review it again.",
+                )
+            if payload.get("confirmed") is not True:
+                raise ChannelApprovalRefused("confirm_required", "Confirm this request before approving it.")
+            return validate_acknowledgement(
+                approval, confirmed=True, acknowledged=acknowledged,
+                typed_confirmation=typed_confirmation, required=required,
+            )
         require_acknowledgement(
             approval, who=who, channel=channel, decision="approved", confirmed=True,
-            acknowledged=payload.get("acknowledged") is True,
-            typed_confirmation=str(payload.get("confirmation") or ""),
+            acknowledged=acknowledged, typed_confirmation=typed_confirmation,
         )
     except ChannelApprovalRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return None
 
 
 def _record_vote_or_raise(world, approval_id: int, status: str, who: str, *,
-                          reviewed_card: dict | None = None, effect_guard=None):
+                          reviewed_card: dict | None = None, effect_guard=None,
+                          rejection_reason: str | None = None):
     """Apply one approver's vote, mapping a refusal to the right HTTP error.
 
     Segregation-of-duties refusals are 403, an unknown/already-decided approval
@@ -122,7 +167,11 @@ def _record_vote_or_raise(world, approval_id: int, status: str, who: str, *,
         options = {"effect_guard": effect_guard} if effect_guard is not None else {}
         if reviewed_card is not None:
             options["reviewed_card"] = reviewed_card
+        if rejection_reason is not None:
+            options["rejection_reason"] = rejection_reason
         return record_vote(world, approval_id, status, who, **options)
+    except EncryptionUnavailable:
+        raise HTTPException(503, "The decision could not be saved. Try again.") from None
     except ChannelApprovalRefused as exc:
         if exc.reason in ("outcome_uncertain", "outbox_integrity_error"):
             state = "uncertain" if exc.reason == "outcome_uncertain" else "integrity_error"
@@ -212,14 +261,19 @@ def other_eligible_approvers(world, approval, requester: str) -> list[str]:
 
 
 def own_request_note(world, approval, viewer: str) -> str:
-    """What the person who asked is told when their approval can't settle it.
+    """Why this viewer cannot approve a request they helped prepare, or ``""``.
 
-    ``""`` for anyone else, or when the requester may approve. With one
-    approver, the separate-approver rule (``[approval] separate_approver``);
-    with two or more, the requester's vote counts only when ``[security]
+    A Factory release always needs someone other than the last editor or
+    submitter. For other requests, check only the requester. With one approver,
+    use the separate-approver rule (``[approval] separate_approver``). With two
+    or more, the requester's vote counts only when ``[security]
     allow_self_approval`` is on."""
     who = " ".join(str(viewer or "").split())
-    if not who or who != " ".join(str(getattr(approval, "requested_by", "") or "").split()):
+    if not who:
+        return ""
+    if getattr(approval, "provenance", None) == FACTORY_RELEASE_PROVENANCE:
+        return separate_approver_refusal(world, approval, who)
+    if who != " ".join(str(getattr(approval, "requested_by", "") or "").split()):
         return ""
     if max(1, int(getattr(approval, "approvals_required", 1) or 1)) > 1:
         from maverick.safety.dual_control import allow_self_approval
@@ -344,7 +398,7 @@ def decide_from_channel(*, approval_id: int, status: str, principal: str, bindin
                 "not in Teams.", status_code=403, reason="dashboard_only")
         vote_guard = None
         if world.get_approval_audit_event(world.approval_audit_event_id(approval_id, status, who)) is None:
-            vote_guard = guard(world, approval, who, status, binding, bind_state=False)
+            vote_guard = guard(world, approval, who, status, binding)
         if approving:
             require_current_card(approval, binding=binding)
             try:
@@ -370,7 +424,7 @@ def decide_from_channel(*, approval_id: int, status: str, principal: str, bindin
     except HTTPException as exc:  # the queue's own guard answers in HTTP terms
         raise ApprovalDecisionRefused(str(exc.detail), status_code=exc.status_code) from exc
     try:
-        state = world.approval_state(approval_id) or {}
+        state = world.approval_decision_summary(approval_id) or {}
     except Exception:  # noqa: BLE001 -- the vote is durable; the read is diagnostic
         state = {}
     final = str(state.get("status") or "pending")

@@ -42,8 +42,10 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
+
+from maverick.goal_mutations import START_RETRY_KEY_PATTERN
 
 from ._shared import _world
 
@@ -157,6 +159,7 @@ class ExternalRunStartIn(BaseModel):
     # The agent's own statement of its build, as in a run report: drift knows
     # it before the first action.
     declared: ExternalDeclaredIn | None = None
+    idempotency_key: str | None = Field(default=None, strict=True, pattern=START_RETRY_KEY_PATTERN)
 
 
 class ExternalRunFinishIn(BaseModel):
@@ -333,7 +336,7 @@ def external_run_report(
 
 @router.post("/runs/start", status_code=201)
 def external_run_start(
-    payload: ExternalRunStartIn, agent_id: str = Depends(_require_agent),
+    payload: ExternalRunStartIn, response: Response, agent_id: str = Depends(_require_agent),
 ) -> dict:
     """Open a LIVE run: the goal is visible on the Operating Record while
     the work happens, and the reply names the heartbeat interval the agent
@@ -343,8 +346,13 @@ def external_run_start(
     try:
         out = xa.start_run(agent_id, payload.model_dump(), shield=_shield(),
                            world_factory=_world, halt_world_factory=_world)
+    except xa.ExternalLiveStartPending as e:
+        raise HTTPException(status_code=503, detail=str(e), headers={"Cache-Control": "no-store"}) from e
+    except xa.ExternalLiveStartConflict as e:
+        raise HTTPException(status_code=409, detail=str(e), headers={"Cache-Control": "no-store"}) from e
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
+    response.headers["Cache-Control"] = "no-store"
     return {"ok": True, **out}
 
 
@@ -364,12 +372,14 @@ def external_run_finish(
     goal_id: int, payload: ExternalRunFinishIn,
     agent_id: str = Depends(_require_agent),
 ) -> dict:
-    """Close a live run with its outcome, steps, and cost."""
+    """Close a live run or return its confirmed result to an exact retry."""
     _rate_limit(agent_id, "runs")
     from maverick import external_agents as xa
     try:
         out = xa.finish_run(agent_id, goal_id, payload.model_dump(),
                             shield=_shield(), world_factory=_world)
+    except xa.ExternalLiveFinishPending as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except xa.ExternalAgentsError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     return {"ok": True, **out}
@@ -534,6 +544,12 @@ _OPENAPI: dict = {
                             "title": {"type": "string"},
                             "summary": {"type": "string"},
                             "department": {"type": "string"},
+                            "idempotency_key": {
+                                "type": "string", "minLength": 1, "maxLength": 128,
+                                "pattern": START_RETRY_KEY_PATTERN,
+                                "description": "Optional retry key. Reuse the same key and request "
+                                               "to recover the same still-active run after an uncertain reply.",
+                            },
                             "declared": {
                                 "type": "object",
                                 "description": "What the agent says about its own build, "
@@ -543,7 +559,7 @@ _OPENAPI: dict = {
                                                "config_digest": {"type": "string"},
                                                "model": {"type": "string"}}},
                         }}}}},
-                "responses": {"201": {"description": "Opened", "content": {
+                "responses": {"201": {"description": "Opened after audit confirmation", "content": {
                     "application/json": {"schema": {
                         "type": "object",
                         "properties": {
@@ -553,7 +569,9 @@ _OPENAPI: dict = {
                                 "type": "number",
                                 "description": "Recommended maximum interval between beats. "
                                                "It leaves margin before stale-run recovery."},
-                        }}}}}},
+                        }}}}},
+                    "409": {"description": "The retry does not match an available live run."},
+                    "503": {"description": "The start could not be confirmed. No run ID is returned."}},
             },
         },
         "/api/v1/external/runs/{goal_id}/heartbeat": {
@@ -608,7 +626,7 @@ _OPENAPI: dict = {
                             "duration_seconds": {"type": "number"},
                             "idempotency_key": {"type": "string"},
                         }}}}},
-                "responses": {"200": {"description": "Closed", "content": {
+                "responses": {"200": {"description": "Closed or confirmed exact retry", "content": {
                     "application/json": {"schema": {
                         "type": "object",
                         "properties": {
@@ -616,7 +634,9 @@ _OPENAPI: dict = {
                             "goal_id": {"type": "integer"},
                             "over_budget": {"type": "boolean"},
                             "over_wall": {"type": "boolean"},
-                        }}}}}},
+                        }}}}},
+                    "403": {"description": "No matching live run or confirmed request"},
+                    "503": {"description": "The finish could not be confirmed"}},
             },
         },
         "/api/v1/external/approvals/{approval_id}": {

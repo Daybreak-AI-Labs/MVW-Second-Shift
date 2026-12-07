@@ -23,11 +23,15 @@ from typing import Any, TypeVar
 T = TypeVar("T")
 
 _READ_ONLY_ROLE_PAGES = frozenset({"/", "/external-agents", "/approvals"})
-_DISPLAY_PAGE_SLOTS = 8
+_DISPLAY_PAGE_SLOTS = 4
 
 _SCOPE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "maverick_dashboard_request_memo", default=None,
 )
+
+
+def is_read_only_display_page(scope: dict) -> bool:
+    return scope.get("method") == "GET" and scope.get("path") in _READ_ONLY_ROLE_PAGES
 
 
 def memoized(key: str, compute: Callable[[], T]) -> T:
@@ -80,13 +84,13 @@ class RequestMemoMiddleware:
 
         token = _SCOPE.set({})
         try:
-            display_page = scope.get("method") == "GET" and scope.get("path") in _READ_ONLY_ROLE_PAGES
+            display_page = is_read_only_display_page(scope)
             # These requests only display state. Use the same deployment
             # configuration for authorization and rendering, as for the
             # display roles. Every request opens a new read.
             with kept_reads(), single_read(fresh=True) if display_page else nullcontext():
+                from . import ui_visibility
                 from .auth import bodyless_recorder_poll, display_role_reads, probe_path
-                from .ui_visibility import display_visibility_reads
 
                 # Queue before starting page checks or rendering so a burst
                 # does not fragment the worker pool into too many active reads.
@@ -98,8 +102,8 @@ class RequestMemoMiddleware:
                         from starlette.concurrency import run_in_threadpool
 
                         await run_in_threadpool(_prime_request_configuration)
-                    with (display_role_reads() if display_page else nullcontext(),
-                          display_visibility_reads() if display_page else nullcontext()):
+                    with (display_role_reads(visibility_path=ui_visibility.store_path()) if display_page else nullcontext(),
+                          ui_visibility.display_visibility_reads() if display_page else nullcontext()):
                         await self.app(scope, receive, send)
         finally:
             _SCOPE.reset(token)

@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -24,7 +25,7 @@ _MAX_LIST_ITEMS = 24
 # is bounded so the whole envelope stays within the storage limit.
 _MAX_DISPLAY_CHARS = 4000
 _DISPLAY_FIELDS = frozenset({"command"})
-_HEX_DIGITS = frozenset("0123456789abcdef")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class ApprovalCardError(ValueError):
@@ -32,11 +33,7 @@ class ApprovalCardError(ValueError):
 
 
 def _sha256(value: Any, name: str) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(char not in _HEX_DIGITS for char in value)
-    ):
+    if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
         raise ApprovalCardError(f"{name} is not a lowercase SHA-256 digest")
     return value
 
@@ -61,7 +58,9 @@ def _label(value: Any, name: str, *, allow_empty: bool = False) -> str:
         raise ApprovalCardError(f"{name} must be a string")
     # Drop format and control characters (bidirectional overrides, zero-width
     # spaces): the label a person approves must render as its bytes read.
-    text = " ".join("".join(c for c in value if c.isprintable() or c.isspace()).split())
+    if not str.isprintable(value):
+        value = "".join(c for c in value if c.isprintable() or c.isspace())
+    text = " ".join(str.split(value))
     try:
         from .safety.secret_detector import redact
 
@@ -83,7 +82,10 @@ def _display_text(value: Any, name: str) -> str:
     """
     if not isinstance(value, str):
         raise ApprovalCardError(f"{name} must be a string")
-    text = "".join(char for char in value if char in "\n\t" or char.isprintable())
+    if str.isprintable(value):
+        text = str.__str__(value)
+    else:
+        text = "".join(char for char in value if char in "\n\t" or char.isprintable())
     try:
         from .safety.secret_detector import redact
 
@@ -310,7 +312,6 @@ def validate_approval_card(card: Mapping[str, Any]) -> dict[str, Any]:
     ):
         if not isinstance(section, Mapping):
             raise ApprovalCardError("approval version section is invalid")
-        digest(section)
         _safe_mapping(section, section_name)
     value["binding_sha256"] = binding
     return value

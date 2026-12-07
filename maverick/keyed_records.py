@@ -55,14 +55,19 @@ class KeyedRecords:
             cursor.execute(_SCHEMA, prepare=False)
         _READY.add(dsn)
 
-    def read_one(self, name: str, key: str, migrate: Callable[[Collection], None]) -> str | None:
-        """Read one indexed entry and its migration marker in one snapshot."""
+    def indexed_key(self, key: str) -> tuple[str, bytes]:
+        """Prepare and resolve the exact address and digest of an indexed read."""
         address = records._key(self.path)
         self._ensure_schema()
+        return address, _digest(key)
+
+    def read_one(self, name: str, key: str, migrate: Callable[[Collection], None]) -> str | None:
+        """Read one indexed entry and its migration marker in one snapshot."""
+        address, key_id = self.indexed_key(key)
         with records._transaction(read_statement=True) as cursor:
             records._run(
                 cursor, f"SELECT (SELECT body FROM {TABLE} WHERE address=%s AND name=%s AND key_id=%s) "
-                f"FROM {_SETS} WHERE address=%s", (address, name, _digest(key), address),
+                f"FROM {_SETS} WHERE address=%s", (address, name, key_id, address),
             )
             row = cursor.fetchone()
         if row is not None:

@@ -80,7 +80,8 @@
         {% if a.level == 'watched' %}
         <tr data-level="watched">
           <td><span class="badge" title="Found on its platform, not added to Second Shift">Watched</span></td>
-          <td><strong>{{ a.name }}</strong></td>
+          <td><strong>{{ a.name }}</strong>{% if a.external_ref in enrollment_refs %}<br>
+            <span class="muted">Platform record <code data-user-content>{{ a.external_ref }}</code></span>{% endif %}</td>
           <td><span class="badge">{{ a.platform_label }}</span></td>
           <td colspan="6" class="muted">{% if a.state %}{{ a.state | humanize }} on its platform{% else %}State on its platform not reported{% endif %}{% if a.last_seen_at %}, last seen {{ a.last_seen_at | datetime }}{% endif %}. It works outside your rules until you add it.</td>
           <td class="mv-row__actions">
@@ -91,7 +92,7 @@
         {% set _name = a.description or (a.id | humanize) %}
         <tr data-level="{{ a.level }}">
           <td>{% if a.level == 'connected' %}<span class="badge active">Connected</span>{% else %}<span class="badge" title="Added here, not heard from yet">Added</span>{% endif %}</td>
-          <td><a href="/external-agents/{{ a.id }}"><strong>{{ _name }}</strong></a>{% if a.description %}<br><span class="muted" style="font-size: var(--text-sm)">{{ a.id }}</span>{% endif %}</td>
+          <td><a href="/external-agents/{{ a.id }}"><strong>{{ _name }}</strong></a>{% if a.id != _name %}<br><span class="muted" style="font-size: var(--text-sm)">{{ a.id }}</span>{% endif %}</td>
           <td><span class="badge">{{ a.platform_label }}</span></td>
           <td>{{ (a.owner | identity).name if a.owner else '—' }}</td>
           <td>{{ (a.max_risk | humanize) if a.max_risk else 'No limit' }}</td>
@@ -145,11 +146,19 @@
 
   {% include "_connect_guide.html" %}
 
-  {% include "_external_agent_actions.html" %}
+  {% if external_agents_can_manage %}{% include "_external_agent_actions.html" %}{% endif %}
 
   {% if platform_checks_shown %}{% include "_platform_checks_panel.html" %}{% endif %}
 
   {% if outside_agent_tabs %}</div>{% endif %}
 
+{# The manager can replace the roster, so bind the filters once to the document. #}
+<script nonce="{{ csp_script_nonce }}">
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("#xa-filters select")) event.target.form.submit();
+  });
+</script>
+{% if external_agents_can_manage %}
 <script defer nonce="{{ csp_script_nonce }}" src="/static/second-shift-outside-agents.js"></script>
+{% endif %}
 {% endblock %}

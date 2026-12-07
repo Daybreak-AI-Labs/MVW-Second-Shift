@@ -41,9 +41,14 @@ import re
 import secrets
 import time
 from collections.abc import Callable
-from typing import Any
+from contextlib import nullcontext
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
 from .constant_time import text_equals
+
+if TYPE_CHECKING:
+    from .agent_trust import TrustDecision
 
 log = logging.getLogger("maverick.external_agents")
 
@@ -110,6 +115,7 @@ _EXECUTING_GRACE_SECONDS = 600
 #: Consumed step-up mint approvals remembered per agent (newest kept) — the
 #: one-shot ledger that makes one approval mint exactly one credential.
 _MAX_USED_MINT_APPROVALS = 50
+MAX_MINT_APPROVAL_ID = 2_147_483_647  # PostgreSQL approvals use SERIAL.
 
 
 class ExternalAgentsError(Exception):
@@ -132,6 +138,57 @@ class ExternalAgentsDependencyError(ExternalAgentsError):
     """The enrollment sidecar exists but cannot be used as an authority."""
 
 
+class ExternalLiveFinishPending(ExternalAgentsError):
+    """The run ended, but a complete receipt could not be confirmed."""
+
+    def __init__(self) -> None:
+        super().__init__("The run finish could not be confirmed. Review it in the Operating Record.")
+
+
+class ExternalLiveStartPending(ExternalAgentsError):
+    """The prepared run's admission or activation has not been confirmed."""
+
+    def __init__(self) -> None:
+        super().__init__("The run start could not be confirmed. If you supplied a retry key, use the same key and request.")
+
+
+class ExternalLiveStartConflict(ExternalAgentsError):
+    """The exact keyed start does not describe available live work."""
+
+    def __init__(self) -> None:
+        super().__init__("This retry does not match an available live run. Use a new retry key only for new work.")
+
+
+class DiscoveryEnrollmentConflict(ExternalAgentsError):
+    """The cached discovery or its proposed enrollment changed before save."""
+
+    def __init__(self) -> None:
+        super().__init__("The discovery or enrollment changed. Open Outside agents and review the record again.")
+
+
+class DiscoveryEnrollmentNotFound(ExternalAgentsError):
+    """No reviewed enrollment receipt matches the caller and record."""
+
+
+class EnrollmentEditConflict(ExternalAgentsError):
+    """The existing enrollment no longer matches the administrator's review."""
+
+
+@dataclass(frozen=True)
+class DiscoveryEnrollment:
+    enrollment_id: str
+    actor: str
+    request_digest: str
+    mode: Literal["discovery", "manual"] = "discovery"
+
+
+@dataclass(frozen=True)
+class EnrollmentEdit:
+    actor: str
+    revision: str
+    check_access: Callable[[], None]
+
+
 class ApprovalBindingMismatch(ExternalAgentsError):
     """A caller's remembered approval binding is no longer authoritative."""
 
@@ -148,6 +205,29 @@ class MintApprovalPending(ExternalAgentsError):
         self.approval_id = approval_id
 
 
+class MintApprovalNotFound(ExternalAgentsError):
+    """The request has no credential approval for this actor, agent and surface."""
+
+
+class MintApprovalStale(ExternalAgentsError):
+    """The matching credential approval is spent or no longer current."""
+
+
+class CredentialIssuanceNotFound(ExternalAgentsError):
+    """No issuance receipt belongs to this exact request and caller."""
+
+
+class CredentialIssuanceConflict(ExternalAgentsError):
+    """An issued ID is already recorded or an earlier audit awaits delivery."""
+
+
+@dataclass(frozen=True)
+class CredentialIssuance:
+    issuance_id: str
+    audit_delivered: bool
+    token: str | None = field(default=None, repr=False)
+
+
 def enabled() -> bool:
     """``[external_agents] enable`` or ``MAVERICK_EXTERNAL_AGENTS=1``."""
     import os
@@ -161,7 +241,7 @@ def enabled() -> bool:
         return False
 
 
-def _seat_limit() -> int:
+def _seat_limit(*, strict: bool = False) -> int:
     """Enrollment cap: ``[external_agents] max_enrolled`` clamped to the
     structural ceiling. The enrollment limit lives in config, set by the
     operator (for example to match a licence); the hard cap protects the
@@ -171,7 +251,9 @@ def _seat_limit() -> int:
         raw = int((load_config() or {}).get(
             "external_agents", {}).get("max_enrolled", _MAX_AGENTS))
         return max(1, min(raw, _MAX_AGENTS))
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise ExternalAgentsDependencyError("The enrollment limit could not be read.") from exc
         return _MAX_AGENTS
 
 
@@ -221,15 +303,7 @@ def _load_sidecar(*, strict: bool = False) -> dict[str, dict]:
     from .record_documents import at
 
     try:
-        text = at(registry_path()).read_text()
-        if text is None:
-            return {}
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise ValueError("sidecar root must be an object")
-        if strict and any(not isinstance(value, dict) for value in data.values()):
-            raise ValueError("sidecar contains a non-object enrollment")
-        return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        return _decode_sidecar(at(registry_path()).read_text(), strict=strict)
     except (OSError, UnicodeError, ValueError) as e:
         # Metadata loss must not widen trust (identity still gates), but it
         # must not pass silently either -- the spend meters live here.
@@ -242,13 +316,29 @@ def _load_sidecar(*, strict: bool = False) -> dict[str, dict]:
         return {}
 
 
-def _save_sidecar(entries: dict[str, dict]) -> None:
-    from .record_documents import at
+def _decode_sidecar(text: str | None, *, strict: bool) -> dict[str, dict]:
+    if text is None:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("sidecar root must be an object")
+    if strict and any(not isinstance(value, dict) for value in data.values()):
+        raise ValueError("sidecar contains a non-object enrollment")
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
 
-    # Callers read with the lenient loader, which turns an unreadable or
+
+def _save_sidecar(entries: dict[str, dict]) -> None:
+    # Some callers read with the lenient loader, which turns an unreadable or
     # corrupt sidecar into ``{}``. Writing that back would replace every other
     # agent's enrollment, containment flag and meters, so refuse instead.
     _load_sidecar(strict=True)
+    _write_sidecar_payload(entries)
+
+
+def _write_sidecar_payload(entries: dict[str, dict]) -> None:
+    """Persist entries after validation of the stored record."""
+    from .record_documents import at
+
     at(registry_path()).write_text(json.dumps(entries, indent=2, sort_keys=True))
 
 
@@ -361,6 +451,304 @@ def _require_external_ref_free(sidecar: dict, agent_id: str, external_ref: str |
                 f"external_ref {external_ref!r} is already linked to agent {other!r}")
 
 
+def _require_new_reviewed_enrollment(sidecar: dict, agent_id: str, external_ref: str | None) -> None:
+    from .agent_trust import AgentTrustError, load_registry_strict
+
+    if agent_id in sidecar:
+        raise DiscoveryEnrollmentConflict
+    try:
+        registered = load_registry_strict()
+    except AgentTrustError as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+    if agent_id in registered:
+        raise DiscoveryEnrollmentConflict
+    try:
+        _require_external_ref_free(sidecar, agent_id, external_ref)
+    except ExternalAgentsError as exc:
+        raise DiscoveryEnrollmentConflict from exc
+
+
+def _discovery_intents(*, include_completed: bool = True) -> dict[str, dict]:
+    from .agent_trust import AgentTrustError, discovery_enrollment_intents
+
+    try:
+        return discovery_enrollment_intents(include_completed=include_completed)
+    except (AgentTrustError, OSError) as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+
+
+def _discovery_result(agent_id: str, intent: dict) -> dict:
+    meta = intent["metadata"]
+    return {
+        "id": agent_id, "platform": meta["platform"], "external_ref": meta["external_ref"],
+        "enrollment_id": intent["enrollment_id"], "status": intent["state"],
+        **({"enrollment_mode": "manual"} if meta.get("reviewed_manual") is True else {}),
+    }
+
+
+def pending_discovery_enrollments(actor: str | None = None) -> tuple[frozenset[str], list[dict]]:
+    """Return reserved references and this administrator's pending reviews."""
+    pending = _discovery_intents(include_completed=False)
+    refs = frozenset(ref.casefold() for intent in pending.values() if (ref := intent["metadata"]["external_ref"]))
+    own = [_discovery_result(agent_id, intent) for agent_id, intent in sorted(pending.items())
+           if actor is not None and text_equals(actor, intent["actor"])]
+    return refs, own
+
+
+def _check_discovery_roster_entry(current: dict, expected: dict) -> None:
+    # An intervening removal/re-enrollment may have reused the ID or link.
+    if any(current.get(field) != expected.get(field)
+           for field in ("platform", "external_ref", "enrollment_generation", "reviewed_discovery", "reviewed_manual")):
+        raise DiscoveryEnrollmentConflict
+
+
+def _finish_discovery_enrollment(agent_id: str, intent: dict) -> dict:
+    from .agent_trust import AgentTrustError, complete_discovery_enrollment
+    from .audit import AuditRefused, EventKind, audit_event
+
+    meta = intent["metadata"]
+    sidecar = _load_sidecar(strict=True)
+    existing = sidecar.get(agent_id)
+    if existing is not None:
+        _check_discovery_roster_entry(existing, meta)
+    elif intent["state"] == "complete":
+        raise DiscoveryEnrollmentConflict
+    if intent["state"] == "complete":
+        return _discovery_result(agent_id, intent)
+
+    try:
+        _require_external_ref_free(sidecar, agent_id, meta["external_ref"])
+    except ExternalAgentsError as exc:
+        raise DiscoveryEnrollmentConflict from exc
+    try:
+        if existing is None:
+            if len(sidecar) >= _seat_limit(strict=meta.get("reviewed_manual") is True):
+                raise DiscoveryEnrollmentConflict
+            with _sidecar_locked():
+                sidecar[agent_id] = meta
+                _save_sidecar(sidecar)
+        # The event uses the frozen metadata and reservation identity across
+        # retries, including when the audit or trust write loses its reply.
+        if not audit_event(
+            EventKind.EXTERNAL_AGENT_ENROLLED, agent="external_agents",
+            external_agent=agent_id, platform=meta["platform"],
+            department=meta["department"], enrolled_by=meta["enrolled_by"],
+            occurred_at=meta["enrolled_at"], enrollment_event_id=meta["enrollment_generation"],
+        ):
+            return _discovery_result(agent_id, intent)
+        complete_discovery_enrollment(agent_id, intent["enrollment_id"])
+    except (OSError, AuditRefused):
+        return _discovery_result(agent_id, intent)
+    except AgentTrustError as exc:
+        raise DiscoveryEnrollmentConflict from exc
+    return _discovery_result(agent_id, {**intent, "state": "complete"})
+
+
+def recover_discovery_enrollment(agent_id: str, enrollment_id: str, actor: str) -> dict:
+    """Finish the exact saved enrollment without submitting a new review."""
+    from .agent_trust import valid_agent_id
+    from .authority_effects import authority_effect_fence
+    from .config import config_source_errors, load_config, single_read
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id):
+        raise DiscoveryEnrollmentNotFound
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence(), single_read(fresh=True):
+        load_config()
+        if config_source_errors():
+            raise ExternalAgentsDependencyError("The enrollment settings could not be read.")
+        intent = _discovery_intents().get(agent_id)
+        if (intent is None or not text_equals(intent["actor"], actor)
+                or not text_equals(intent["enrollment_id"], enrollment_id)):
+            raise DiscoveryEnrollmentNotFound
+        if not enabled():
+            raise DiscoveryEnrollmentConflict
+        try:
+            return _finish_discovery_enrollment(agent_id, intent)
+        except DiscoveryEnrollmentConflict as exc:
+            if intent["state"] == "complete" and intent["metadata"].get("reviewed_manual") is True:
+                raise DiscoveryEnrollmentNotFound from exc
+            raise
+
+
+def _existing_discovery_enrollment(agent_id: str, intent: dict, receipt: DiscoveryEnrollment) -> dict:
+    mode = "manual" if intent["metadata"].get("reviewed_manual") is True else "discovery"
+    if not (mode == receipt.mode and text_equals(intent["enrollment_id"], receipt.enrollment_id)
+            and text_equals(intent["actor"], receipt.actor)
+            and text_equals(intent["request_digest"], receipt.request_digest)):
+        raise DiscoveryEnrollmentConflict
+    # Finishing any pending write requires the separate recovery action.
+    if intent["state"] == "complete":
+        return _finish_discovery_enrollment(agent_id, intent)
+    return _discovery_result(agent_id, intent)
+
+
+def _new_enrollment_generation(agent_id: str, receipt: DiscoveryEnrollment | None) -> str:
+    if receipt is None or receipt.mode != "manual":
+        return secrets.token_hex(16)
+
+    from .approval_cards import digest
+    from .audit import default_audit_log
+    from .paths import current_tenant_id_strict
+
+    # Removing an agent removes its trust receipt. Its audited identity still
+    # binds the original attempt, even if a replay supplies different fields.
+    try:
+        generation = digest([
+            "second-shift.manual-enrollment.v1", current_tenant_id_strict(),
+            receipt.actor, agent_id, receipt.enrollment_id,
+        ])[:32]
+        used = default_audit_log().has_agent_enrollment(generation)
+    except Exception as exc:
+        raise ExternalAgentsDependencyError("The enrollment audit history could not be read.") from exc
+    if used:
+        raise DiscoveryEnrollmentConflict
+    return generation
+
+
+def _check_enrollment_claims(sidecar: dict, intents: dict, agent_id: str, external_ref: str | None,
+                             budget_period: str | None, discovery_check: Callable | None,
+                             receipt: DiscoveryEnrollment | None) -> None:
+    pending = {key: item["metadata"] for key, item in intents.items() if item["state"] == "pending"}
+    if agent_id in pending or (external_ref and any(meta["external_ref"].casefold() == external_ref.casefold()
+                                                    for meta in pending.values())):
+        raise DiscoveryEnrollmentConflict
+    if receipt is None:
+        _require_external_ref_free(sidecar, agent_id, external_ref)
+    else:
+        if receipt.mode == "discovery" and not external_ref:
+            raise DiscoveryEnrollmentConflict
+        _require_new_reviewed_enrollment(sidecar, agent_id, external_ref)
+    _require_period_change_allowed(sidecar.get(agent_id), budget_period)
+    if agent_id not in sidecar:
+        seats = _seat_limit(strict=receipt is not None and receipt.mode == "manual")
+        if len(sidecar.keys() | pending.keys()) >= seats:
+            raise ExternalAgentsError(
+                f"enrollment limit reached ({seats} seats); raise "
+                "[external_agents] max_enrolled or unenroll unused agents")
+    if discovery_check is not None:
+        discovery_check(sidecar)
+
+
+def _register_enrollment_trust(entry: dict, intent: dict | None = None):
+    from .agent_trust import AgentTrustError, put_agent
+
+    try:
+        return put_agent(entry, preserve_existing_identity=True, enrollment_intent=intent)
+    except AgentTrustError as exc:
+        raise ExternalAgentsError(
+            _safe_exception_text(exc, fallback="external-agent enrollment failed")
+        ) from exc
+
+
+def _stage_reviewed_enrollment(entry: dict, agent_id: str, meta: dict, receipt: DiscoveryEnrollment) -> dict:
+    marker = "reviewed_manual" if receipt.mode == "manual" else "reviewed_discovery"
+    intent = {"enrollment_id": receipt.enrollment_id, "actor": receipt.actor,
+              "request_digest": receipt.request_digest, "metadata": {**meta, marker: True}}
+    pending = {**intent, "state": "pending"}
+    try:
+        agent = _register_enrollment_trust(entry, intent)
+    except OSError as exc:
+        stored = _discovery_intents().get(agent_id)
+        if stored == pending:
+            return _discovery_result(agent_id, stored)
+        raise ExternalAgentsDependencyError("The reviewed enrollment could not be saved.") from exc
+    result = _finish_discovery_enrollment(agent.id, pending)
+    if result["status"] == "complete" and receipt.mode == "discovery":
+        result.update(trust="registered", expires_at=agent.expires_at)
+    return result
+
+
+def _reviewed_enrollment(meta: dict) -> bool:
+    return meta.get("reviewed_discovery") is True or meta.get("reviewed_manual") is True
+
+
+def find_enrollment(agent_id: str) -> dict | None:
+    """Read one roster record that has finished enrollment."""
+    from .agent_trust import AgentTrustError, load_registry_strict
+
+    meta = _load_sidecar(strict=True).get(agent_id)
+    try:
+        if meta and _reviewed_enrollment(meta) and agent_id not in load_registry_strict():
+            return None
+    except AgentTrustError as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+    return meta
+
+
+def _safe_edit_reference(reference: object) -> bool:
+    from .outside_roster import safe_discovery_ref
+
+    if not isinstance(reference, str):
+        return False
+    if not reference:
+        return True
+    prefix, _, suffix = reference.partition(":")
+    return safe_discovery_ref({"platform": prefix, "external_id": suffix, "external_ref": reference}) == reference
+
+
+def _enrollment_edit_review(agent_id: str, actor: str, meta: dict | None, intent: dict | None) -> dict:
+    from .agent_trust import load_registry_strict
+    from .approval_cards import digest
+    from .paths import current_tenant_id_strict
+
+    try:
+        workspace = current_tenant_id_strict()
+        agent = load_registry_strict().get(agent_id)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+    if (not enabled() or meta is None or agent is None or agent.id != agent_id
+            or (intent is not None and intent["state"] == "pending")):
+        raise EnrollmentEditConflict
+
+    enrolled_at = meta.get("enrolled_at")
+    generation = meta.get("enrollment_generation")
+    platform = meta.get("platform")
+    reference = meta.get("external_ref")
+    if reference is None:
+        reference = ""
+    if (type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800
+            or ("enrollment_generation" in meta
+                and (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)))
+            or not isinstance(platform, str) or platform not in PLATFORMS
+            or not _safe_edit_reference(reference)):
+        raise ExternalAgentsDependencyError("Outside-agent enrollment could not be read.")
+    revision = digest([
+        "second-shift.enrollment-edit.v1", workspace, actor, agent_id,
+        generation, enrolled_at, platform, reference,
+    ])
+    return {"id": agent_id, "platform": platform, "external_ref": reference, "enrollment_edit_revision": revision}
+
+
+def enrollment_edit_review(agent_id: str, actor: str) -> dict:
+    """Read the exact saved enrollment and its private, actor-scoped revision."""
+    sidecar = _load_sidecar(strict=True)
+    intents = _discovery_intents()
+    return _enrollment_edit_review(agent_id, actor, sidecar.get(agent_id), intents.get(agent_id))
+
+
+def _checked_enrollment_records(agent_id: str, external_ref: str | None, *, manual: bool,
+                                edit: EnrollmentEdit | None) -> tuple[dict, dict]:
+    """Read and validate the live enrollment authorities inside the write fence."""
+    from .config import config_source_errors, load_config
+
+    if edit is not None:
+        edit.check_access()
+    if manual:
+        load_config()
+        if config_source_errors():
+            raise ExternalAgentsDependencyError("The enrollment settings could not be read.")
+    sidecar = _load_sidecar(strict=True)
+    intents = _discovery_intents()
+    if edit is not None:
+        review = _enrollment_edit_review(agent_id, edit.actor, sidecar.get(agent_id), intents.get(agent_id))
+        if not text_equals(edit.revision, review["enrollment_edit_revision"]):
+            raise EnrollmentEditConflict
+        if external_ref is not None and not _safe_edit_reference(external_ref):
+            raise ExternalAgentsError("Enter a valid platform record.")
+    return sidecar, intents
+
+
 def enroll(
     agent_id: str,
     platform: str,
@@ -381,6 +769,9 @@ def enroll(
     external_ref: str | None = None,
     approval_at: str | None = None,
     starter: str | None = None,
+    discovery_check: Callable[[dict[str, dict]], None] | None = None,
+    discovery_receipt: DiscoveryEnrollment | None = None,
+    enrollment_edit: EnrollmentEdit | None = None,
 ) -> dict:
     """Enroll one external agent across every plane in a single call.
 
@@ -398,10 +789,21 @@ def enroll(
     action of this agent (``None`` keeps the stored one, "" removes it; the
     organisation-wide floor still applies and the stricter of the two wins).
     ``starter`` names the starter rule set the person began from (see
-    ``starter_rules``); it is recorded, never applied here."""
-    from .agent_trust import AgentTrustError, put_agent
+    ``starter_rules``); it is recorded, never applied here. A receipt binds a new
+    enrollment to a manual review or a checked discovery. Reviewed enrollments
+    stage trust until the roster and audit save. An edit review instead binds
+    this write to the existing enrollment."""
+    from .agent_trust import valid_agent_id
+    from .authority_effects import authority_effect_fence
+    from .config import single_read
+    from .revocation import shared
     from .safety.tool_risk import RISK_LEVELS
     from .starter_rules import STARTERS
+    mode = discovery_receipt.mode if discovery_receipt is not None else None
+    if ((discovery_receipt is not None and mode not in ("discovery", "manual"))
+            or (discovery_check is not None) != (mode == "discovery")
+            or (enrollment_edit is not None and discovery_receipt is not None)):
+        raise ValueError("Use one enrollment review: checked discovery, manual receipt, or existing edit.")
     if approval_at is not None and approval_at != "" and approval_at not in RISK_LEVELS:
         raise ExternalAgentsError(
             f"unknown approval level {approval_at!r}; expected one of {', '.join(RISK_LEVELS)}")
@@ -410,6 +812,8 @@ def enroll(
             f"unknown starter {starter!r}; expected one of {', '.join(sorted(STARTERS))}")
     platform = str(platform or "").strip().lower()
     if platform not in PLATFORMS:
+        if discovery_check is not None:
+            raise DiscoveryEnrollmentConflict
         raise ExternalAgentsError(
             f"unknown platform {platform!r}; expected one of "
             f"{', '.join(sorted(PLATFORMS))}")
@@ -427,14 +831,12 @@ def enroll(
             tool_names.append(name)
             if tool_risk:
                 tool_risks[name] = tool_risk
-    external_ref = _clean_external_ref(external_ref)
-    sidecar = _load_sidecar()
-    _require_period_change_allowed(sidecar.get(agent_id), budget_period)
-    _require_external_ref_free(sidecar, agent_id, external_ref)
-    if agent_id not in sidecar and len(sidecar) >= _seat_limit():
-        raise ExternalAgentsError(
-            f"enrollment limit reached ({_seat_limit()} seats); raise "
-            "[external_agents] max_enrolled or unenroll unused agents")
+    try:
+        external_ref = _clean_external_ref(external_ref)
+    except ExternalAgentsError as exc:
+        if discovery_check is not None:
+            raise DiscoveryEnrollmentConflict from exc
+        raise
     entry: dict[str, Any] = {
         "id": agent_id,
         "direction": "inbound",
@@ -449,20 +851,31 @@ def enroll(
         if not isinstance(expires_days, (int, float)) or expires_days <= 0:
             raise ExternalAgentsError("expires_days must be a positive number")
         entry["expires_at"] = time.time() + float(expires_days) * 86400
-    try:
-        agent = put_agent(entry, preserve_existing_identity=True)
-    except AgentTrustError as e:
-        raise ExternalAgentsError(
-            _safe_exception_text(e, fallback="external-agent enrollment failed")
-        ) from e
-    with _sidecar_locked():
-        sidecar = _load_sidecar()
-        prior = sidecar.get(agent.id, {})
-        _require_period_change_allowed(sidecar.get(agent.id), budget_period)
-        _require_external_ref_free(sidecar, agent.id, external_ref)
-        # Re-enrollment updates the enrollment fields and keeps everything
-        # else the entry carries (execution and mint ledgers, last contact).
-        sidecar[agent.id] = {
+    locked_id = agent_id.strip() if isinstance(agent_id, str) else ""
+    if not valid_agent_id(locked_id) or (enrollment_edit is not None and locked_id != agent_id):
+        raise ExternalAgentsError("Enter a valid outside-agent ID.")
+    # Serialize ID checks with the principal's controls and ref/seat checks
+    # with every other enrollment, including writes for different agents.
+    # Check both before registering trust so a conflicting claim writes nothing.
+    with (
+        shared().containment_authority(f"agent:{locked_id}"),
+        authority_effect_fence(),
+        single_read(fresh=True) if mode == "manual" or enrollment_edit is not None else nullcontext(),
+    ):
+        sidecar, intents = _checked_enrollment_records(
+            locked_id, external_ref, manual=mode == "manual", edit=enrollment_edit,
+        )
+        matching = intents.get(locked_id)
+        if discovery_receipt is not None and matching is not None:
+            return _existing_discovery_enrollment(locked_id, matching, discovery_receipt)
+        if mode == "manual" and not enabled():
+            raise DiscoveryEnrollmentConflict
+        _check_enrollment_claims(sidecar, intents, locked_id, external_ref, budget_period, discovery_check,
+                                 discovery_receipt)
+        prior = sidecar.get(locked_id, {})
+        meta = {
+            # Re-enrollment updates the enrollment fields and keeps everything
+            # else the entry carries (execution and mint ledgers, last contact).
             **prior,
             "platform": platform,
             "description": str(description or "")[:500],
@@ -471,20 +884,20 @@ def enroll(
             "owner_object_id": (str(owner_object_id or "").strip().lower()
                                 if owner and _OWNER_OBJECT_ID.fullmatch(str(owner_object_id or "").strip()) else ""),
             "department": str(department or "")[:100],
-            "enrolled_by": str(enrolled_by or "")[:200],
+            "enrolled_by": discovery_receipt.actor if mode == "manual" else str(enrolled_by or "")[:200],
             "enrolled_at": prior.get("enrolled_at") or time.time(),
+            **({"control_generation": secrets.token_hex(16),
+                "enrollment_generation": _new_enrollment_generation(locked_id, discovery_receipt)} if not prior else {}),
             "external_ref": (str(prior.get("external_ref") or "")
                              if external_ref is None else external_ref),
             "spent_dollars": float(prior.get("spent_dollars") or 0.0),
             "runs": int(prior.get("runs") or 0),
             "last_run_at": prior.get("last_run_at"),
-            # v1.1 governance state (re-enrollment preserves the meters and
-            # NEVER silently lifts a containment — that's the release action).
+            # Re-enrollment preserves the meters and containment.
             "period": budget_period or (prior.get("period", "total") if prior else "monthly"),
             "period_key": prior.get("period_key") or _month_key(),
             "period_spent": float(prior.get("period_spent") or 0.0),
-            # A re-enrollment that names no tools keeps the allow-list (see
-            # agent_trust.put_agent), so it keeps the tools' ratings too.
+            # No requested tools keeps the existing allow-list and ratings.
             "tool_risks": tool_risks if tool_names else dict(prior.get("tool_risks") or {}),
             "run_keys": dict(prior.get("run_keys") or {}),
             "denials": list(prior.get("denials") or []),
@@ -495,12 +908,17 @@ def enroll(
             "starter": (str(prior.get("starter") or "")
                         if starter is None else starter),
         }
-        _save_sidecar(sidecar)
+        if discovery_receipt is not None:
+            return _stage_reviewed_enrollment(entry, locked_id, meta, discovery_receipt)
+        agent = _register_enrollment_trust(entry)
+        with _sidecar_locked():
+            sidecar[agent.id] = meta
+            _save_sidecar(sidecar)
     from .audit import EventKind, audit_event
     audit_event(EventKind.EXTERNAL_AGENT_ENROLLED, agent="external_agents",
                 external_agent=agent.id, platform=platform,
                 department=department, enrolled_by=enrolled_by)
-    return {"id": agent.id, "platform": platform, "trust": "registered",
+    return {"id": agent.id, "platform": platform, "external_ref": meta["external_ref"], "trust": "registered",
             "expires_at": agent.expires_at}
 
 
@@ -524,13 +942,18 @@ def unenroll(agent_id: str, *, actor: str | None = None) -> bool:
     """Remove the managed trust entry + sidecar metadata. The fleet-memory
     roster entry (learning provenance) is kept — history is not rewritten.
     With ``actor`` the removal is audited first (see ``agent_trust.record_change``)."""
-    from .agent_trust import remove_agent
-    removed = remove_agent(agent_id, actor=actor)
-    with _sidecar_locked():
-        sidecar = _load_sidecar()
-        if sidecar.pop(agent_id, None) is not None:
-            _save_sidecar(sidecar)
-            removed = True
+    from .agent_trust import remove_agent, valid_agent_id
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id):
+        return False
+    with shared().containment_authority(f"agent:{agent_id}"):
+        removed = remove_agent(agent_id, actor=actor)
+        with _sidecar_locked():
+            sidecar = _load_sidecar()
+            if sidecar.pop(agent_id, None) is not None:
+                _save_sidecar(sidecar)
+                removed = True
     if removed:
         try:
             from . import agent_drift
@@ -548,31 +971,131 @@ def mint_token(
     mint_approval_id: int | None = None,
     mint_authority: object | None = None,
 ) -> str:
-    """Mint (or rotate) the bearer credential for one surface.
+    """Issue one bearer to callers that use the original token-only interface."""
+    result = issue_credential(agent_id, surface, minted_by=minted_by,
+                              mint_approval_id=mint_approval_id, mint_authority=mint_authority)
+    if result.token is None:
+        raise ExternalAgentsDependencyError("The access key was issued and its audit is pending.")
+    return result.token
 
-    Returns the token value — the ONLY time it is ever shown; the registry
-    stores it for verification but no read path returns it. Raises on an
-    unknown agent or surface.
 
-    Step-up re-auth: with ``[external_agents] mint_approval`` on, a call
-    without ``mint_approval_id`` parks a world approval (dual-control quorum
-    at "high" risk, requested by ``minted_by``) and raises
-    :class:`MintApprovalPending` carrying its id; the caller re-runs the mint
-    with that id once a decision-maker approves. Approvals are one-shot and
-    bound to exactly this agent + surface."""
-    from .agent_trust import AgentTrustError, lookup, put_agent
-    if surface not in TOKEN_SURFACES:
-        raise ExternalAgentsError(
-            f"unknown surface {surface!r}; expected one of "
-            f"{', '.join(TOKEN_SURFACES)}")
+def _credential_audit_id(agent_id: str, issuance_id: str, surface: str, authority: dict) -> str:
+    from .approval_cards import digest
+
+    return digest([authority["workspace"], authority["actor"], agent_id, surface, issuance_id])
+
+
+def _deliver_credential_issuance(agent_id: str, receipt: dict) -> bool:
+    from .agent_trust import mark_credential_issuance_delivered
+    from .audit import default_audit_log
+    from .audit.events import AuditEvent, EventKind
+
+    if receipt["delivered"]:
+        return True
+    issuance_id = receipt["issuance_id"]
+    try:
+        approval = receipt["approval_id"]
+        event = AuditEvent(
+            ts=time.time(),
+            kind=EventKind.EXTERNAL_CREDENTIAL_MINTED,
+            agent="external_agents",
+            payload={
+                "credential_issuance_id": _credential_audit_id(agent_id, issuance_id, receipt["surface"], receipt),
+                "issuance_id": issuance_id,
+                "external_agent": agent_id,
+                "actor": receipt["actor"],
+                "workspace": receipt["workspace"],
+                "surface": receipt["surface"],
+                "occurred_at": receipt["occurred_at"],
+                **({"mint_approval_id": approval} if approval is not None else {}),
+            },
+        )
+        log_sink = default_audit_log()
+        written = log_sink.record_strict_signed(event) if receipt["require_signed"] else log_sink.record(event)
+        if written and mark_credential_issuance_delivered(agent_id, issuance_id):
+            return True
+    # failure-policy: fail_closed -- the committed receipt remains pending and the raw key is withheld.
+    except Exception:  # noqa: BLE001 -- audit and storage exceptions may include private details
+        pass
+    log.warning("External credential issuance audit remains pending (issuance_id=%s)", issuance_id)
+    return False
+
+
+def _issuance_receipts(agent_id: str) -> list[dict]:
+    from .agent_trust import AgentTrustError, credential_issuances
+
+    try:
+        return credential_issuances(agent_id)
+    except AgentTrustError as exc:
+        raise ExternalAgentsDependencyError("The access key issuance history could not be read.") from exc
+
+
+def _require_issuance_request(agent_id: str, surface: str, issuance_id: str) -> None:
+    from .agent_trust import valid_agent_id
+
+    if not valid_agent_id(agent_id):
+        raise ExternalAgentsError("Enter a valid outside-agent ID.")
+    if (surface not in TOKEN_SURFACES or not isinstance(issuance_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", issuance_id)):
+        raise ExternalAgentsError("Enter a valid access key surface and issuance ID.")
+
+
+def _matching_issuance(receipts: list[dict], surface: str, issuance_id: str, authority: dict) -> dict | None:
+    for receipt in receipts:
+        if receipt["issuance_id"] != issuance_id:
+            continue
+        if (receipt["surface"] != surface or receipt["actor"] != authority["actor"]
+                or receipt["workspace"] != authority["workspace"]):
+            raise CredentialIssuanceNotFound("No matching access key result was found.")
+        return receipt
+    return None
+
+
+def recover_credential_issuance(
+    agent_id: str, surface: str, issuance_id: str, *, mint_authority: object,
+) -> CredentialIssuance:
+    """Deliver the committed audit receipt without generating or showing a key."""
+    from .authority_effects import authority_effect_fence
+    from .revocation import shared
+
+    _require_issuance_request(agent_id, surface, issuance_id)
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        authority = _current_mint_authority(agent_id, surface, minted_by="", opaque_authority=mint_authority)
+        receipt = _matching_issuance(_issuance_receipts(agent_id), surface, issuance_id, authority)
+        if receipt is None:
+            raise CredentialIssuanceNotFound("No matching access key result was found.")
+        return CredentialIssuance(issuance_id, _deliver_credential_issuance(agent_id, receipt))
+
+
+def issue_credential(
+    agent_id: str,
+    surface: str,
+    *,
+    issuance_id: str | None = None,
+    minted_by: str = "",
+    mint_approval_id: int | None = None,
+    mint_authority: object | None = None,
+) -> CredentialIssuance:
+    """Commit a key hash and its audit receipt in one trust-registry write."""
+    from .agent_trust import AgentTrustError, ChangeNotRecorded, load_registry_strict, put_agent
+    from .audit import AuditRefused, default_audit_log
+    from .revocation import shared
+
+    supplied_id = issuance_id is not None
+    if issuance_id is None:
+        issuance_id = secrets.token_hex(16)
+    _require_issuance_request(agent_id, surface, issuance_id)
     from .authority_effects import authority_effect_fence
 
     # Resolve, approve, and replace the same trust generation under the shared
     # effect fence.  Without this outer scope, a concurrent attenuation or
     # credential rotation could land between the approval check and put_agent,
     # then be silently overwritten from the stale snapshot read above.
-    with authority_effect_fence():
-        agent = lookup(agent_id)
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        try:
+            agent = load_registry_strict().get(agent_id)
+        except AgentTrustError as exc:
+            raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
         if agent is None:
             raise ExternalAgentsError(f"agent {agent_id!r} is not enrolled")
         authority = _current_mint_authority(
@@ -581,35 +1104,66 @@ def mint_token(
             minted_by=minted_by,
             opaque_authority=mint_authority,
         )
+        receipts = _issuance_receipts(agent_id)
+        prior = _matching_issuance(receipts, surface, issuance_id, authority)
+        if prior is not None:
+            if prior["approval_id"] != mint_approval_id:
+                raise CredentialIssuanceNotFound("No matching access key result was found.")
+            return CredentialIssuance(issuance_id, _deliver_credential_issuance(agent_id, prior))
+
+        log_sink = default_audit_log()
+        if supplied_id:
+            try:
+                previously_issued = log_sink.has_credential_issuance(
+                    _credential_audit_id(agent_id, issuance_id, surface, authority)
+                )
+            except Exception as exc:  # noqa: BLE001 -- history errors can contain private details
+                raise ExternalAgentsDependencyError("The access key issuance history could not be read.") from exc
+            if previously_issued:
+                raise CredentialIssuanceConflict("This access key was already issued. Review a new rotation for a replacement.")
+        for pending in receipts:
+            if pending["surface"] == surface and not _deliver_credential_issuance(agent_id, pending):
+                raise CredentialIssuanceConflict("An earlier access key audit is pending. Check that result before rotating the key.")
         approved_id: int | None = None
-        if _mint_approval_required():
-            if mint_approval_id is None:
-                approval_id = _park_mint_approval(agent_id, surface, authority)
-                raise MintApprovalPending(
-                    f"credential mint for {agent_id!r} ({surface}) requires "
-                    f"approval: parked as approval #{approval_id} — have a "
-                    "decision-maker approve it in the dashboard queue, then "
-                    "re-run the mint with that approval id", approval_id)
-            approved_id = _consume_mint_approval(
-                agent_id, surface, mint_approval_id, authority=authority,
-            )
+        requires_approval = _mint_approval_required()
+        if mint_approval_id is not None:
+            # Explicitly resuming an approval stays an exact one-shot action
+            # even if an administrator has since switched off the mint gate.
+            approved_id = _consume_mint_approval(agent, surface, mint_approval_id, authority=authority)
+        elif requires_approval:
+            approval_id = _park_mint_approval(agent, surface, authority)
+            raise MintApprovalPending(
+                f"credential mint for {agent_id!r} ({surface}) requires "
+                f"approval: parked as approval #{approval_id} — have a "
+                "decision-maker approve it in the dashboard queue, then "
+                "re-run the mint with that approval id", approval_id)
         token = f"ss-{surface}-{secrets.token_urlsafe(32)}"
         entry = _entry_from_agent(agent)
         # At rest the registry holds only the hash — a leaked overlay backup
         # must never authenticate. The raw value exists in this return alone.
         from .agent_trust import hash_token
         entry[f"{surface}_token"] = hash_token(token)
+        receipt = {
+            "issuance_id": issuance_id,
+            "workspace": authority["workspace"],
+            "actor": authority["actor"],
+            "surface": surface,
+            "approval_id": approved_id,
+            "occurred_at": time.time(),
+            "require_signed": log_sink.signing_enabled,
+            "delivered": False,
+        }
         try:
-            put_agent({**entry, "allow_legacy_signatures": agent.allow_legacy_signatures})
+            put_agent({**entry, "allow_legacy_signatures": agent.allow_legacy_signatures},
+                      actor=authority["actor"], credential_issuance=receipt)
+        except (ChangeNotRecorded, AuditRefused, OSError) as exc:
+            raise ExternalAgentsDependencyError("The access key change could not be confirmed.") from exc
         except AgentTrustError as e:
             raise ExternalAgentsError(
                 _safe_exception_text(e, fallback="external-agent credential update failed")
             ) from e
-    from .audit import EventKind, audit_event
-    extra = {"mint_approval_id": approved_id} if approved_id else {}
-    audit_event(EventKind.EXTERNAL_CREDENTIAL_MINTED, agent="external_agents",
-                external_agent=agent_id, surface=surface, **extra)
-    return token
+        delivered = _deliver_credential_issuance(agent_id, receipt)
+        return CredentialIssuance(issuance_id, delivered, token if delivered else None)
 
 
 def _mint_approval_required() -> bool:
@@ -767,106 +1321,104 @@ def _approval_card_matches(
         return False
 
 
-def _park_mint_approval(agent_id: str, surface: str, authority: dict) -> int:
+def _mint_credential_versions(agent, enrollment: dict) -> dict[str, str]:
+    from .approval_cards import digest
+
+    enrolled_at = enrollment.get("enrolled_at")
+    generation = enrollment.get("enrollment_generation")
+    if (type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800
+            or (generation is not None and (not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation)))):
+        raise ExternalAgentsDependencyError("Outside-agent enrollment could not be read.")
+    return {
+        "agent_trust_sha256": digest(_entry_from_agent(agent)),
+        "enrollment_sha256": digest({"enrolled_at": enrolled_at, "generation": generation}),
+    }
+
+
+def _park_mint_approval(agent, surface: str, authority: dict) -> int:
     """Park the step-up approval for one credential mint; returns its id."""
     from .approval_cards import encode_operation_approval_detail
     from .safety.dual_control import required_approvals
     from .world_model import open_world
 
+    agent_id = agent.id
+    enrollment = _load_sidecar(strict=True).get(agent_id)
+    if enrollment is None:
+        raise MintApprovalNotFound("No matching access key approval was found.")
     action = _mint_action(agent_id, surface)
     target = {"agent_id": agent_id, "surface": surface}
     parameters = {"operation": "mint_or_rotate"}
-    credential_versions = _agent_credential_versions(agent_id)
-    return open_world().create_approval(
-        action, risk="high",
-        detail=encode_operation_approval_detail(
-            action=action,
-            summary=f"Mint or rotate the {surface} bearer for {agent_id}",
-            target_label=f"External agent {agent_id} ({surface})",
-            target=target,
-            parameters=parameters,
-            parameter_summary=[
-                f"Credential surface: {surface}",
-                "The prior bearer will stop working immediately.",
-            ],
-            actor=str(authority["actor"]),
-            role=str(authority["role"]),
-            authority_versions=dict(authority["versions"]),
-            credential_versions=credential_versions,
-            budget=dict(authority["budget"]),
-            known_effects=[
-                "Issues one new bearer and replaces the current bearer for this surface.",
-                "Returns the new bearer to the requester exactly once.",
-            ],
-            unresolved_assumptions=[
-                "The requester will transfer and store the new bearer securely."
-            ],
-            before="The current credential state remains authoritative.",
-            after="A newly generated bearer becomes authoritative for this surface.",
-            # Rotating a bearer invalidates the prior secret immediately. A
-            # later rotation can restore access, but cannot make that old
-            # bearer valid again.
-            irreversible=True,
-        ),
-        provenance="external_agents",
-        approvals_required=required_approvals("high"),
-        requested_by=str(authority["actor"]))
+    credential_versions = _mint_credential_versions(agent, enrollment)
+    with open_world() as world:
+        return world.create_approval(
+            action, risk="high",
+            detail=encode_operation_approval_detail(
+                action=action,
+                summary=f"Mint or rotate the {surface} bearer for {agent_id}",
+                target_label=f"External agent {agent_id} ({surface})",
+                target=target,
+                parameters=parameters,
+                parameter_summary=[
+                    f"Credential surface: {surface}",
+                    "The prior bearer will stop working immediately.",
+                ],
+                actor=str(authority["actor"]),
+                role=str(authority["role"]),
+                authority_versions=dict(authority["versions"]),
+                credential_versions=credential_versions,
+                budget=dict(authority["budget"]),
+                known_effects=[
+                    "Issues one new bearer and replaces the current bearer for this surface.",
+                    "Returns the new bearer to the requester exactly once.",
+                ],
+                unresolved_assumptions=[
+                    "The requester will transfer and store the new bearer securely."
+                ],
+                before="The current credential state remains authoritative.",
+                after="A newly generated bearer becomes authoritative for this surface.",
+                # The previous bearer cannot be made valid again.
+                irreversible=True,
+            ),
+            provenance="external_agents",
+            approvals_required=required_approvals("high"),
+            requested_by=str(authority["actor"]))
 
 
-def _consume_mint_approval(
-    agent_id: str,
-    surface: str,
-    mint_approval_id: int,
-    *,
-    authority: dict,
-) -> int:
-    """Validate + spend one mint approval; returns its id, raises on refusal.
-
-    The approval must exist under our provenance, match this agent + surface's
-    action string exactly, and be approved. Consumption is recorded in the
-    agent's sidecar (``used_mint_approvals``, bounded, checked under the lock)
-    BEFORE the mint so one approval mints exactly one credential — a racing or
-    repeated mint with the same id is refused, and a storage failure after the
-    spend burns the approval rather than ever letting it cover two mints."""
-    try:
-        approval_id = int(mint_approval_id)
-    except (TypeError, ValueError) as e:
-        raise ExternalAgentsError(
-            f"mint_approval_id {mint_approval_id!r} is not an approval "
-            "id") from e
-    from .approval_cards import digest as approval_digest
+def _mint_approval_record(agent_id: str, surface: str, approval_id: int, authority: dict):
     from .world_model import open_world
-    approval = open_world().get_approval(approval_id)
-    if approval is None or approval.provenance != "external_agents":
-        raise ExternalAgentsError(f"unknown mint approval {approval_id!r}")
-    action = _mint_action(agent_id, surface)
-    if approval.action != action:
-        raise ExternalAgentsError(
-            f"approval #{approval_id} was granted for {approval.action!r}, "
-            f"not {action!r} — a mint approval is bound to exactly one "
-            "agent and surface")
-    if approval.status != "approved":
-        raise ExternalAgentsError(
-            f"approval #{approval_id} is {approval.status}; minting needs "
-            "an approved decision")
-    if approval.requested_by != authority["actor"]:
-        raise ExternalAgentsError(
-            f"approval #{approval_id} was requested by a different actor; "
-            "park and approve a new credential mint"
-        )
-    target = {"agent_id": agent_id, "surface": surface}
+
+    if type(approval_id) is not int or not 0 < approval_id <= MAX_MINT_APPROVAL_ID:
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    with open_world() as world:
+        approval = world.get_approval(approval_id, strict_tenant=True)
+    if (approval is None or approval.provenance != "external_agents" or approval.risk != "high"
+            or approval.action != _mint_action(agent_id, surface) or approval.requested_by != authority["actor"]
+            or approval.goal_id is not None or approval.undo_hold is not None):
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    return approval
+
+
+def _require_current_mint_approval(approval, agent, surface: str, authority: dict, enrollment: dict) -> tuple[list, int]:
+    from .approval_cards import digest
+
+    # The bounded ledger rejects evicted IDs as well as retained ones. A
+    # burn is durable even if the subsequent key write or response fails.
+    used = enrollment.get("used_mint_approvals", [])
+    floor = enrollment.get("mint_approval_floor", 0)
+    if not isinstance(used, list) or type(floor) is not int or floor < 0:
+        raise ExternalAgentsDependencyError("The access key approval history could not be read.")
+    stale = "This access key approval can no longer be used. Request a new approval to create a key."
+    if any(str(entry) == str(approval.id) for entry in used) or approval.id <= floor:
+        raise MintApprovalStale(stale)
+    target = {"agent_id": agent.id, "surface": surface}
     parameters = {"operation": "mint_or_rotate"}
-    card_matches = _approval_card_matches(
+    if not _approval_card_matches(
         approval.detail,
-        action=action,
+        action=approval.action,
         target=target,
         parameters=parameters,
-        input_versions={
-            "request_sha256": approval_digest(
-                {"target": target, "parameters": parameters}
-            )
-        },
-        credential_versions=_agent_credential_versions(agent_id),
+        input_versions={"request_sha256": digest({"target": target, "parameters": parameters})},
+        credential_versions=_mint_credential_versions(agent, enrollment),
         authority={
             "actor": authority["actor"],
             "workspace": authority["workspace"],
@@ -874,30 +1426,46 @@ def _consume_mint_approval(
             "versions": authority["versions"],
         },
         budget=dict(authority["budget"]),
-    )
+    ):
+        raise MintApprovalStale(stale)
+    return used, floor
+
+
+def credential_mint_approval_status(agent_id: str, surface: str, approval_id: int, *, mint_authority: object) -> str:
+    """Read the status of the caller's current, unspent mint approval."""
+    from .agent_trust import AgentTrustError, load_registry_strict, valid_agent_id
+    from .authority_effects import authority_effect_fence
+    from .revocation import shared
+
+    if not valid_agent_id(agent_id) or surface not in TOKEN_SURFACES:
+        raise MintApprovalNotFound("No matching access key approval was found.")
+    with shared().containment_authority(f"agent:{agent_id}"), authority_effect_fence():
+        authority = _current_mint_authority(agent_id, surface, minted_by="", opaque_authority=mint_authority)
+        approval = _mint_approval_record(agent_id, surface, approval_id, authority)
+        try:
+            agent = load_registry_strict().get(agent_id)
+        except AgentTrustError as exc:
+            raise ExternalAgentsDependencyError("Outside-agent trust could not be read.") from exc
+        enrollment = _load_sidecar(strict=True).get(agent_id)
+        if agent is None or enrollment is None:
+            raise MintApprovalNotFound("No matching access key approval was found.")
+        _require_current_mint_approval(approval, agent, surface, authority, enrollment)
+        if approval.status not in {"pending", "approved", "denied"}:
+            raise ExternalAgentsDependencyError("The access key approval status could not be read.")
+        return approval.status
+
+
+def _consume_mint_approval(agent, surface: str, approval_id: int, *, authority: dict) -> int:
+    """Spend one exact approval before changing the credential hash."""
+    approval = _mint_approval_record(agent.id, surface, approval_id, authority)
     with _sidecar_locked():
-        sidecar = _load_sidecar()
-        meta = sidecar.setdefault(agent_id, {})
-        # String-compare the ledger so a junk entry can never crash the
-        # check (we only ever write ints; junk stays inert but preserved).
-        used = list(meta.get("used_mint_approvals") or [])
-        spent = (f"approval #{approval_id} has already minted a credential; "
-                 "approvals are one-shot — run the mint without an approval "
-                 "id to park a new one")
-        if any(str(u) == str(approval_id) for u in used):
-            raise ExternalAgentsError(spent)
-        # A world approval never expires, so the bounded ledger alone would
-        # let an id become reusable once it aged out. The floor is the
-        # highest id ever EVICTED: everything at or below it is treated as
-        # spent, so forgetting can only ever refuse, never re-authorize.
-        floor = int(meta.get("mint_approval_floor") or 0)
-        if approval_id <= floor:
-            raise ExternalAgentsError(spent)
-        if not card_matches:
-            raise ExternalAgentsError(
-                f"approval #{approval_id} no longer matches the current "
-                "credential mint; park and approve a new request"
-            )
+        sidecar = _load_sidecar(strict=True)
+        meta = sidecar.get(agent.id)
+        if meta is None:
+            raise MintApprovalNotFound("No matching access key approval was found.")
+        used, floor = _require_current_mint_approval(approval, agent, surface, authority, meta)
+        if approval.status != "approved":
+            raise ExternalAgentsError("The access key request needs an approved decision.")
         used.append(approval_id)
         keep = used[-_MAX_USED_MINT_APPROVALS:]
         for stale in used[:len(used) - len(keep)]:
@@ -1114,30 +1682,37 @@ def _create_run_goal(w: Any, agent_id: str, idem: str, title: str,
 def _settle_spend(agent_id: str, gid: int, *, cost: float, idem: str,
                   over_wall: bool, cap: float | None) -> bool:
     """Meter one run against the sidecar: spend, period rollover, run count,
-    wall violations, idempotency ledger, and the over-budget flag. Shared by
-    after-the-fact ingest and the live finish path."""
+    wall violations, idempotency ledger, and the over-budget flag."""
+    from .record_documents import using_postgres
+
     with _sidecar_locked():
-        sidecar = _load_sidecar()
+        sidecar = _load_sidecar(strict=True)
         over_budget = _meter_spend(sidecar.setdefault(agent_id, {}), gid,
                                    cost=cost, idem=idem, over_wall=over_wall,
                                    cap=cap)
-        _save_sidecar(sidecar)
+        if using_postgres():
+            # The same row lock protects the strict read and write, so a
+            # second read cannot validate anything new before the commit.
+            _write_sidecar_payload(sidecar)
+        else:
+            # A file edited outside the app does not share the advisory lock.
+            _save_sidecar(sidecar)
     return over_budget
 
 
 def _meter_spend(meta: dict, gid: int, *, cost: float, idem: str,
-                 over_wall: bool, cap: float | None) -> bool:
-    """The body of :func:`_settle_spend`; the caller holds the sidecar lock
-    and saves the sidecar."""
+                 over_wall: bool, cap: float | None, now: float | None = None) -> bool:
+    """Meter spend in the locked snapshot, which the caller then saves."""
+    now = time.time() if now is None else now
     meta["spent_dollars"] = float(meta.get("spent_dollars") or 0.0) + cost
     if meta.get("period") == "monthly":
-        month = _month_key()
+        month = _month_key(now)
         if meta.get("period_key") != month:
             meta["period_key"] = month
             meta["period_spent"] = 0.0
         meta["period_spent"] = float(meta.get("period_spent") or 0.0) + cost
     meta["runs"] = int(meta.get("runs") or 0) + 1
-    meta["last_run_at"] = time.time()
+    meta["last_run_at"] = now
     if over_wall:
         meta["wall_violations"] = int(meta.get("wall_violations") or 0) + 1
     if idem:
@@ -1148,72 +1723,105 @@ def _meter_spend(meta: dict, gid: int, *, cost: float, idem: str,
                                                     - _MAX_RUN_KEYS]:
                 keys.pop(stale, None)
         meta["run_keys"] = keys
-    over_budget = bool(cap is not None and _period_spent(meta) > cap)
+    over_budget = bool(cap is not None and _period_spent(meta, now) > cap)
     meta["over_budget"] = over_budget
     return over_budget
 
 
-def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_factory=None,
-              halt_world_factory=None) -> dict:
-    """Open a LIVE external run on the Operating Record.
+def _live_run_authority(agent_id: str) -> tuple[TrustDecision, dict[str, Any] | None]:
+    """Read current trust and enrollment, never the gateway's credential-time view."""
+    from .agent_trust import (
+        AgentTrustError,
+        TrustDecision,
+        decide_inbound,
+        managed_path,
+        registry_from_managed_record,
+    )
+    from .record_documents import read_texts, using_postgres
 
-    The goal lands ``active`` under ``agent:<id>`` so Oversight sees the work
-    while it is happening, and the kill switch can bite mid-flight: the agent
-    must heartbeat well within the orphan-reclaim window (default 60s, see
-    ``MAVERICK_ORPHAN_RECLAIM_SECONDS``) or the run is reclaimed to blocked
-    with a restart marker. Schema: ``{title, summary?, department?}``."""
+    if not using_postgres():
+        decision = decide_inbound(agent_id, enforced=True)
+        return decision, _load_sidecar().get(agent_id) if decision.allowed else None
+
+    try:
+        # Read both workspace records in one statement, so admission sees a
+        # single fresh snapshot without two separate checkouts.
+        trust_text, sidecar_text = read_texts(managed_path(), registry_path())
+        registry = registry_from_managed_record(trust_text)
+        decision = decide_inbound(agent_id, enforced=True, registry=registry)
+        meta = _decode_sidecar(sidecar_text, strict=False).get(agent_id) if decision.allowed else None
+    except (AgentTrustError, OSError, ValueError) as exc:
+        log.warning("external_agents: live run authority could not be read (%s)", type(exc).__name__)
+        return TrustDecision(False, "The current outside agent controls could not be read.", "authority_unavailable"), None
+    return decision, meta
+
+
+def _require_live_start_authority(agent_id: str, halt_world_factory, *, refresh: bool = False) -> dict:
     if not enabled():
         raise ExternalAgentsError("external agents plane is disabled")
-    if _emergency_stop_on(halt_world_factory):
+    halted = (_emergency_stop_on(halt_world_factory, force_refresh=True) if refresh
+              else _emergency_stop_on(halt_world_factory))
+    if halted:
         raise ExternalAgentsError("denied: the emergency stop is on; nothing is allowed until an administrator lifts it")
-    from .agent_trust import decide_inbound, record_denied
-    decision = decide_inbound(agent_id, enforced=True)
+    from .agent_trust import record_denied
+
+    decision, meta = _live_run_authority(agent_id)
     if not decision.allowed:
         record_denied(agent_id, decision, direction="inbound",
                       correlation_id="start_run")
         raise ExternalAgentsError(f"denied: {decision.reason}")
-    sidecar = _load_sidecar()
-    meta = sidecar.get(agent_id)
     if meta is None:
         raise ExternalAgentsError(
             f"agent {agent_id!r} has a trust entry but no enrollment")
     if meta.get("contained"):
         raise ExternalAgentsError("denied: agent is contained pending review")
+    return meta
+
+
+def start_run(agent_id: str, run: dict, *, shield: Any | None = None, world_factory=None,
+              halt_world_factory=None) -> dict:
+    """Open an audited live run, or recover the exact still-active keyed start."""
+    from .config import single_read
+    from .live_run_expiry import live_run_window_seconds
+    from .live_start_delivery import admit_live_start
+    from .world_model import open_world
+
+    meta = _require_live_start_authority(agent_id, halt_world_factory)
+    enrollment = _live_finish_enrollment_binding(meta)
     title = _clean_text(run.get("title"), shield=shield)
     summary = _clean_text(run.get("summary"), shield=shield)
     if title is None or summary is None or not (title or "").strip():
         raise ExternalAgentsError("run title rejected by the ingest screen")
-    principal = f"agent:{agent_id}"
-    from .world_model import open_world
-    w = (world_factory or open_world)()
-    gid = w.create_goal(
-        title, description=summary or "", owner=principal,
-        domain=str(run.get("department") or meta.get("department") or ""))
-    # Freshly created by us; the id is unknown to anyone else, so the
-    # ownerless CAS is safe (and the Postgres backend's owner-aware claim
-    # deliberately fails closed).
-    w.claim_goal_for_run(gid)
-    from .audit import EventKind, audit_event
-    audit_event(EventKind.EXTERNAL_RUN_STARTED, agent="external_agents",
-                goal_id=gid, external_agent=agent_id)
+    if live_run_window_seconds() is None:
+        raise ExternalLiveStartPending
+
+    def refresh() -> float:
+        with single_read(fresh=True):
+            current = _require_live_start_authority(agent_id, halt_world_factory, refresh=True)
+            if _live_finish_enrollment_binding(current) != enrollment:
+                raise ExternalLiveStartConflict
+            window = live_run_window_seconds()
+            if window is None:
+                raise ExternalLiveStartPending
+            return window
+
+    try:
+        world = (world_factory or open_world)()
+    # failure-policy: fail_closed -- cannot open the record to prepare admission.
+    except Exception as exc:
+        raise ExternalLiveStartPending from exc
+    response, activated = admit_live_start(
+        world, agent_id=agent_id, enrollment=enrollment, run=run, title=title, summary=summary or "",
+        domain=str(run.get("department") or meta.get("department") or ""), refresh_authority=refresh,
+    )
     declared = run.get("declared")
-    if declared:  # the agent's own word about its build, noted before its first action
+    if activated and declared:  # a retry must not overwrite newer declarations with an old one
         try:
             from . import agent_drift
             agent_drift.observe_declared(agent_id, declared)
         except Exception:
             log.debug("external_agents: drift observation failed", exc_info=True)
-    from .world_model import reclaim_window_seconds
-    window = reclaim_window_seconds()
-    # The reclaim window is a deadline, not a heartbeat cadence. Returning
-    # that same duration would race a normal network delay against the
-    # recurring sweep. Leave several beat opportunities inside the window.
-    heartbeat_seconds = (
-        1.0 if not math.isfinite(window) or window < 4.0
-        else min(15.0, window / 4.0)
-    )
-    return {"goal_id": gid,
-            "heartbeat_seconds": heartbeat_seconds}
+    return response
 
 
 def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_factory=None) -> dict:
@@ -1228,22 +1836,74 @@ def heartbeat(agent_id: str, goal_id: int, *, world_factory=None, halt_world_fac
         return {"continue": False, "reason": "external agents plane disabled"}
     if _emergency_stop_on(halt_world_factory):
         return {"continue": False, "reason": "the emergency stop is on; nothing is allowed until an administrator lifts it"}
-    from .agent_trust import decide_inbound
-    decision = decide_inbound(agent_id, enforced=True)
+    decision, meta = _live_run_authority(agent_id)
     if not decision.allowed:
         return {"continue": False, "reason": decision.reason}
-    meta = _load_sidecar().get(agent_id)
     if meta is None or meta.get("contained"):
         return {"continue": False,
                 "reason": "agent is contained or unenrolled"}
+    from .live_run_expiry import LIVE_RUN_EXPIRY_MESSAGE, live_expiry_signing_required, live_run_window_seconds
     from .world_model import open_world
-    alive = (world_factory or open_world)().touch_goal(int(goal_id),
-                                                       expected_owner=f"agent:{agent_id}")
-    if not alive:
+
+    window = live_run_window_seconds()
+    if window is None:
+        return {"continue": False, "reason": "The live run check-in setting could not be read."}
+    state = (world_factory or open_world)()._heartbeat_live_external_goal(
+        int(goal_id), agent_id=agent_id, window=window,
+        expiry_signing_required=window == 0 or live_expiry_signing_required(),
+    )
+    if state == "expired":
+        return {"continue": False, "reason": LIVE_RUN_EXPIRY_MESSAGE}
+    if state != "live":
         return {"continue": False,
                 "reason": "run is not live under this agent (finished, "
                           "reclaimed, or not yours)"}
     return {"continue": True, "reason": "ok"}
+
+
+def _live_finish_enrollment_binding(meta: dict) -> tuple[str, str | int | float]:
+    """Identify the enrollment without including a credential in its receipt."""
+    if "enrollment_generation" in meta:
+        generation = meta["enrollment_generation"]
+        if not isinstance(generation, str) or re.fullmatch(r"[0-9a-f]{32}", generation) is None:
+            raise ExternalAgentsDependencyError("The outside agent's enrollment could not be read.")
+        return "generation", generation
+    enrolled = meta.get("enrolled_at")
+    if type(enrolled) not in (int, float) or not (0 < enrolled < math.inf):
+        raise ExternalAgentsDependencyError("The outside agent's enrollment could not be read.")
+    return "enrolled_at", enrolled
+
+
+def _live_finish_request_hash(agent_id: str, goal_id: int, run: dict, binding: tuple) -> str:
+    """Bind a receipt to the exact result, workspace and current enrollment."""
+    from .approval_cards import ApprovalCardError, digest
+    from .paths import current_tenant_id_strict
+
+    try:
+        return digest(["external-live-finish/v1", current_tenant_id_strict(), agent_id, binding, goal_id, run])
+    except ApprovalCardError as exc:
+        raise ExternalAgentsError("The live run result could not be read.") from exc
+
+
+def _confirmed_live_finish(world: Any, goal_id: int, *, agent_id: str, request_hash: str) -> dict | None:
+    saved = world._get_live_finish_receipt(goal_id, agent_id=agent_id, request_hash=request_hash)
+    if saved is None:
+        return None
+    try:
+        result = json.loads(saved)
+    except (TypeError, ValueError) as exc:
+        raise ExternalLiveFinishPending from exc
+    return _validated_live_finish_response(result, goal_id)
+
+
+def _validated_live_finish_response(result: Any, goal_id: int) -> dict:
+    required = {"goal_id", "over_budget", "over_wall"}
+    if (not isinstance(result, dict) or not (required <= result.keys() <= required | {"contained"})
+            or type(result["goal_id"]) is not int or result["goal_id"] != goal_id
+            or type(result["over_budget"]) is not bool or type(result["over_wall"]) is not bool
+            or ("contained" in result and result["contained"] is not True)):
+        raise ExternalLiveFinishPending
+    return result
 
 
 def finish_run(agent_id: str, goal_id: int, run: dict,
@@ -1258,12 +1918,16 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     if not enabled():
         raise ExternalAgentsError("external agents plane is disabled")
     from .agent_trust import decide_inbound, lookup, record_denied
+    from .goal_mutations import LIVE_FINISH_RECOVERY_OPERATION
+    from .live_finish_delivery import deliver_live_finish, prepare_live_finish_receipt
+    from .live_run_expiry import live_expiry_signing_required, live_run_window_seconds
+
     decision = decide_inbound(agent_id, enforced=True)
     if not decision.allowed:
         record_denied(agent_id, decision, direction="inbound",
                       correlation_id="finish_run")
         raise ExternalAgentsError(f"denied: {decision.reason}")
-    meta = _load_sidecar().get(agent_id)
+    meta = _load_sidecar(strict=True).get(agent_id)
     if meta is None:
         raise ExternalAgentsError(
             f"agent {agent_id!r} has a trust entry but no enrollment")
@@ -1271,51 +1935,58 @@ def finish_run(agent_id: str, goal_id: int, run: dict,
     principal = f"agent:{agent_id}"
     from .world_model import open_world
     w = (world_factory or open_world)()
-    goal = w.get_goal(int(goal_id))
-    if goal is None or goal.owner != principal or goal.status not in (
-            "active", "pending"):
-        raise ExternalAgentsError(
-            "run is not live under this agent (finished, reclaimed, or "
-            "not yours)")
+    goal_id = int(goal_id)
+    not_live = "run is not live under this agent (finished, reclaimed, or not yours)"
+    goal = w.get_goal(goal_id)
+    if goal is None or goal.owner != principal:
+        raise ExternalAgentsError(not_live)
+    binding = _live_finish_enrollment_binding(meta)
+    request_hash = _live_finish_request_hash(agent_id, goal_id, run, binding)
+
+    def resume() -> dict:
+        saved = w._get_live_finish_receipt(
+            goal_id, agent_id=agent_id, request_hash=request_hash,
+            operation_id=LIVE_FINISH_RECOVERY_OPERATION,
+        )
+        if saved is not None:
+            return deliver_live_finish(w, goal_id, agent_id=agent_id, request_hash=request_hash,
+                                       enrollment=binding, run=run, initial=saved)
+        confirmed = _confirmed_live_finish(w, goal_id, agent_id=agent_id, request_hash=request_hash)
+        if confirmed is not None:
+            return confirmed
+        raise ExternalAgentsError(not_live)
+
+    if goal.status != "active":
+        return resume()
+    window = live_run_window_seconds()
+    if window is None:
+        raise ExternalLiveFinishPending
     if contained:
         summary, outcome, steps = _CONTAINED_CLOSE, "failure", []
     else:
         summary, outcome, steps = _finished_run_text(run, shield)
-    for step in steps:
-        w.append_event(goal_id, principal, "status", step)
     cost = max(0.0, float(run.get("cost_dollars") or 0.0))
-    eid = w.start_episode(goal_id)
-    w.end_episode(
-        eid, summary or goal.title,
-        "success" if outcome == "success" else "failure",
+    agent = lookup(agent_id)
+    duration = max(0.0, float(run.get("duration_seconds") or 0.0))
+    wall_cap = agent.max_wall_seconds if agent else None
+    over_wall = bool(wall_cap is not None and duration > wall_cap)
+    prepared = prepare_live_finish_receipt(
+        cost=cost, cap=agent.max_dollars if agent else None, over_wall=over_wall,
+        contained=contained, outcome=outcome, steps=len(steps),
+    )
+    committed = w._finish_live_external_goal(
+        goal_id, agent_id=agent_id, summary=summary, outcome=outcome, steps=steps, request_hash=request_hash,
+        operation_id=LIVE_FINISH_RECOVERY_OPERATION, receipt=prepared, heartbeat_window=window,
+        expiry_signing_required=window == 0 or live_expiry_signing_required(),
         cost_dollars=cost,
         input_tokens=max(0, int(run.get("input_tokens") or 0)),
         output_tokens=max(0, int(run.get("output_tokens") or 0)),
         tool_calls=max(0, int(run.get("tool_calls") or 0)),
     )
-    w.set_goal_status(
-        goal_id, "done" if outcome == "success" else "blocked",
-        result=summary or goal.title)
-    agent = lookup(agent_id)
-    duration = max(0.0, float(run.get("duration_seconds") or 0.0))
-    wall_cap = agent.max_wall_seconds if agent else None
-    over_wall = bool(wall_cap is not None and duration > wall_cap)
-    over_budget = _settle_spend(
-        agent_id, int(goal_id), cost=cost,
-        idem=str(run.get("idempotency_key") or "").strip()[:128],
-        over_wall=over_wall, cap=agent.max_dollars if agent else None)
-    from .audit import EventKind, audit_event
-    audit_event(EventKind.EXTERNAL_RUN_INGESTED, agent="external_agents",
-                goal_id=int(goal_id), external_agent=agent_id,
-                outcome=outcome, cost_dollars=cost, steps=len(steps),
-                over_budget=over_budget, over_wall=over_wall, live=True)
-    if not contained:  # a run closed under containment says nothing about the agent
-        _observe_drift_run(agent_id, run, outcome=outcome, cost=cost)
-    out = {"goal_id": int(goal_id), "over_budget": over_budget,
-           "over_wall": over_wall}
-    if contained:
-        out["contained"] = True
-    return out
+    if not committed:
+        return resume()
+    return deliver_live_finish(w, goal_id, agent_id=agent_id, request_hash=request_hash,
+                               enrollment=binding, run=run, initial=prepared)
 
 
 _CONTAINED_CLOSE = ("Closed while the agent was contained; its reported outcome "
@@ -1690,16 +2361,18 @@ def _organisation_approval_floor() -> str:
         return "high"
 
 
-def _emergency_stop_on(world_factory=None) -> bool:
+def _emergency_stop_on(world_factory=None, *, force_refresh: bool = False) -> bool:
     """Whether the emergency stop is on. A stop that cannot be read counts as
     on: an outside agent is refused, never waved through."""
     from . import killswitch
 
     try:
-        if world_factory is None:
-            killswitch.check(fail_closed=True)
-        else:
-            killswitch.check(fail_closed=True, world_factory=world_factory)
+        kwargs: dict[str, Any] = {"fail_closed": True}
+        if world_factory is not None:
+            kwargs["world_factory"] = world_factory
+        if force_refresh:
+            kwargs["force_refresh"] = True
+        killswitch.check(**kwargs)
     except killswitch.Halted:
         return True
     except Exception:
@@ -1772,6 +2445,26 @@ def _deny_and_count(agent_id: str, tool: str, rule: str, reason: str) -> dict:
     return _screen_verdict(agent_id, tool, False, rule, reason)
 
 
+def advance_control_generation(agent_id: str) -> str | None:
+    """Invalidate prior previews under the caller's principal authority.
+
+    Persist the new generation before applying the control. If a later step
+    fails, a retry must read the current state. Return the saved generation,
+    or ``None`` when there is no enrollment to change.
+    """
+    if agent_id not in _load_sidecar(strict=True):
+        return None
+    with _sidecar_locked():
+        sidecar = _load_sidecar(strict=True)
+        enrollment = sidecar.get(agent_id)
+        if enrollment is not None:
+            generation = secrets.token_hex(16)
+            enrollment["control_generation"] = generation
+            _save_sidecar(sidecar)
+            return generation
+    return None
+
+
 def containment_state(agent_id: str) -> bool | None:
     """Return gateway containment, or ``None`` when the id is not enrolled.
 
@@ -1793,10 +2486,12 @@ def contain(agent_id: str, *, contained_by: str = "") -> bool:
         meta = sidecar.get(agent_id)
         if meta is None:
             return False
+        generation = secrets.token_hex(16)
         meta["contained"] = True
+        meta["control_generation"] = generation
         _save_sidecar(sidecar)
         after = _load_sidecar(strict=True).get(agent_id)
-        landed = after is not None and bool(after.get("contained"))
+        landed = after is not None and bool(after.get("contained")) and after.get("control_generation") == generation
     if not landed:
         return False
     from .audit import EventKind, audit_event
@@ -1818,11 +2513,13 @@ def release(agent_id: str, *, released_by: str = "") -> bool:
         meta = sidecar.get(agent_id)
         if meta is None:
             return False
+        generation = secrets.token_hex(16)
         meta["contained"] = False
+        meta["control_generation"] = generation
         meta["denials"] = []
         _save_sidecar(sidecar)
         after = _load_sidecar(strict=True).get(agent_id)
-        landed = after is not None and not bool(after.get("contained"))
+        landed = after is not None and not bool(after.get("contained")) and after.get("control_generation") == generation
     if not landed:
         return False
     from .audit import EventKind, audit_event
@@ -3448,6 +4145,20 @@ def _audit_execution(agent_id: str, connector: str, op: str, outcome: str,
                 **extra)
 
 
+def _read_postgres_roster(
+    records: tuple[str | None, str | None] | None = None,
+) -> tuple[dict, dict[str, dict]]:
+    from .agent_trust import managed_path, registry_from_managed_record
+    from .record_documents import read_texts
+
+    try:
+        trust_text, sidecar_text = read_texts(managed_path(), registry_path()) if records is None else records
+        sidecar = _decode_sidecar(sidecar_text, strict=True)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ExternalAgentsDependencyError("external-agent enrollment authority is unavailable") from exc
+    return registry_from_managed_record(trust_text), sidecar
+
+
 def roster(*, registry: dict[str, Any] | None = None,
            strict: bool = True, now: float | None = None) -> list[dict]:
     """Enrolled agents joined across the trust plane and the sidecar (never
@@ -3459,13 +4170,37 @@ def roster(*, registry: dict[str, Any] | None = None,
     """
     from .agent_trust import load_registry
     from .config import get_external_agents
+    from .record_documents import using_postgres
 
     legacy_allowed = get_external_agents()["allow_legacy_signatures"]
-    registry = load_registry(strict=strict) if registry is None else registry
+    if registry is None and strict and using_postgres():
+        registry, sidecar = _read_postgres_roster()
+    else:
+        registry = load_registry(strict=strict) if registry is None else registry
+        sidecar = _load_sidecar(strict=strict)
+    return _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=now)
+
+
+def roster_with_enrollment_dates(
+    *, records: tuple[str | None, str | None] | None = None,
+) -> tuple[list[dict], dict[str, object]]:
+    """Build the PostgreSQL roster and enrollment dates from one display snapshot."""
+    from .config import get_external_agents
+
+    legacy_allowed = get_external_agents()["allow_legacy_signatures"]
+    registry, sidecar = _read_postgres_roster(records)
+    rows = _roster_rows(registry, sidecar, legacy_allowed=legacy_allowed, now=None)
+    return rows, {agent_id: entry.get("enrolled_at") for agent_id, entry in sidecar.items()}
+
+
+def _roster_rows(registry: dict, sidecar: dict[str, dict], *, legacy_allowed: bool,
+                 now: float | None) -> list[dict]:
     moment = time.time() if now is None else now
     out = []
-    for agent_id, meta in sorted(_load_sidecar(strict=strict).items()):
+    for agent_id, meta in sorted(sidecar.items()):
         agent = registry.get(agent_id)
+        if agent is None and _reviewed_enrollment(meta):
+            continue
         active, rule = agent.is_active(now=moment) if agent else (False, "missing_trust")
         out.append({
             "id": agent_id,
@@ -3509,7 +4244,7 @@ def roster(*, registry: dict[str, Any] | None = None,
     return out
 
 
-def _execution_history(agent_id: str) -> dict:
+def _execution_history(agent_id: str, *, world: Any) -> dict:
     """Bounded read-only metadata; no approval repair or private request data."""
     entries = (_load_sidecar(strict=True).get(agent_id) or {}).get("executions") or {}
     if not isinstance(entries, dict) or any(not isinstance(e, dict) for e in entries.values()):
@@ -3537,8 +4272,7 @@ def _execution_history(agent_id: str) -> dict:
                     row[key] = stamp
             if row["status"] == "pending" and entry.get("approval_id"):
                 try:
-                    from .world_model import open_world
-                    approval = open_world().get_approval(int(entry["approval_id"]))
+                    approval = world.get_approval(int(entry["approval_id"]))
                     row["approval_status"] = approval.status if approval else "unknown"
                 except Exception:
                     row["approval_status"] = "unknown"
@@ -3549,29 +4283,44 @@ def _execution_history(agent_id: str) -> dict:
             "displayed_count": len(rows), "limit": 20, "retention_seconds": _EXECUTION_TTL_SECONDS}}
 
 
-def agent_detail(agent_id: str) -> dict:
+def agent_detail(agent_id: str, *, world_factory=None) -> dict:
     """One agent's roster row + its Operating Record footprint."""
     rows = [r for r in roster() if r["id"] == agent_id]
     if not rows:
         raise ExternalAgentsError(f"agent {agent_id!r} is not enrolled")
     row = rows[0]
-    row.update(_execution_history(agent_id))
     principal = f"agent:{agent_id}"
+    from .world_model import close_world_if_owned, open_world
+
     try:
-        from .world_model import open_world
-        w = open_world()
-        row["record"] = w.total_spend(owner=principal)
-        row["episodes"] = [
-            {"goal_id": e.goal_id, "started_at": e.started_at,
-             "ended_at": e.ended_at, "outcome": e.outcome,
-             "cost_dollars": e.cost_dollars}
-            for e in w.list_episodes(limit=10, owner=principal)]
-    except Exception as e:
-        log.warning("external_agents: world lookup failed for %r: %s",
-                    agent_id, e)
-        row["record"] = {}
-        row["episodes"] = []
-    return row
+        w = (world_factory or open_world)()
+    except Exception as exc:
+        raise ExternalAgentsDependencyError("The agent's Operating Record could not be read.") from exc
+    try:
+        row.update(_execution_history(agent_id, world=w))
+        try:
+            row["record"] = w.total_spend(owner=principal)
+            row["episodes"] = [
+                {"goal_id": e.goal_id, "started_at": e.started_at,
+                 "ended_at": e.ended_at, "outcome": e.outcome,
+                 "cost_dollars": e.cost_dollars}
+                for e in w.list_episodes(limit=10, owner=principal)]
+        except Exception as e:
+            log.warning("external_agents: world lookup failed for %r: %s", agent_id, e)
+            row["record"] = {}
+            row["episodes"] = []
+        try:
+            row["live_runs"] = [
+                {"goal_id": goal_id, "state": "live" if expired_at is None else "expired",
+                 "heartbeat_at": heartbeat_at, "expired_at": expired_at}
+                for goal_id, heartbeat_at, expired_at in w._list_live_external_goals(agent_id)
+            ]
+        except Exception as exc:
+            raise ExternalAgentsDependencyError("The agent's live run status could not be read.") from exc
+        return row
+    finally:
+        if world_factory is None:
+            close_world_if_owned(w)
 
 
 def status(*, rows: list[dict] | None = None) -> dict:

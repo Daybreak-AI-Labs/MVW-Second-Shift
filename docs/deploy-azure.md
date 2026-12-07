@@ -319,6 +319,13 @@ and file locking before putting data on it. Ekko is off by default. Qualify
 its local SQLite-backed workflows on your storage before enabling them.
 Second Shift strips callback queries from its Uvicorn access log. Apply
 the same rule to any ingress or proxy logs and restrict log access.
+Home opens a known approval with its request number in the query. Forward
+the query to the app, but log only the path, method, and status for requests
+to `/approvals` and sign-in. Omit the query and referrer before logs are
+stored or exported, including sign-in return URLs that may carry the request
+number.
+Do not export an unredacted URL field for these requests. Do not cache
+authenticated pages at a shared proxy or override `private, no-store`.
 
 ### Settings fixed by the deployment
 
@@ -449,9 +456,10 @@ An unavailable audit record blocks the change. Read-only use may be sampled.
   revision, image digest and Key Vault versions. Take a PostgreSQL recovery
   point and a consistent Azure Files backup with the writer stopped.
 - Use the portal or `az containerapp revision deactivate -g "$rg" -n "$prefix" --revision <old-revision>`
-  to deactivate the old revision. Check that it has stopped all replicas
-  before deploying the new image. Multiple-revision mode lets you stop the
-  old writer before the new one starts. Keep only one active revision.
+  to deactivate the old revision. Wait for every old replica to stop before
+  deploying the new image and applying its schema. The rejection reason
+  migration relies on every approval worker being able to deliver the reason
+  saved with a vote. Keep one active revision in multiple-revision mode.
 - Rebuild and push the new release, then rerun the app deployment with the
   new digest and the retained parameters. Check both probes, sign-in, data
   access and audit signing before ending maintenance.
@@ -459,7 +467,10 @@ An unavailable audit record blocks the change. Read-only use may be sampled.
   if its schema and file formats are compatible. Restore PostgreSQL and files
   to a coordinated point if the release made incompatible data changes.
   Preserve Key Vault key versions and trusted historical signing public keys
-  when planning key rotation.
+  when planning key rotation. Pending rejection reasons need the at-rest key
+  that protected them until their audit delivery finishes. If a workspace
+  stored reasons with encryption disabled, finish delivering those decisions
+  before enabling strict encryption reads.
 - Budget for the always-running Container App, PostgreSQL compute, storage
   and backups, Azure Files capacity, transactions and snapshots, registry
   storage, Key Vault operations, and Log Analytics ingestion and retention.
@@ -550,7 +561,7 @@ the request reaches the agent operation. Both connection kits honor that
 hint and bound retries. Each worker admits
 up to eight bodyless recorder polls and 40 other recorder requests. Per-key
 recorder quotas apply across the replica. Each worker queues Home,
-Outside agents and Approvals requests before more than eight begin processing.
+Outside agents and Approvals requests before more than four begin processing.
 
 The round 4 load driver scheduled 2,000 synthetic recorders for one hour.
 Each asked for instructions every five seconds and sent one synthetic
@@ -599,6 +610,46 @@ python -m tools.mvw_benchmark --cpus 4 --memory-gib 8 --workers 4 --pool-size 8 
 ```
 
 [Browser and agent run](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45551358398/job/138993038063) · [Recorder hour](https://github.com/Daybreak-AI-Labs/MVW-Second-Shift/actions/runs/45547283337/job/138979818081) · [Comparison tables](mvw-performance.md)
+
+### Try the per-worker listener on a local deployment
+
+The dashboard can give each worker its own TCP listener on the same port.
+This mode is opt-in for numeric IPv4 addresses on Linux with PostgreSQL,
+2–8 workers and Uvicorn 0.54.x. Start a local test deployment with its own
+data folder and PostgreSQL data using:
+
+```bash
+SECOND_SHIFT_DASHBOARD_WORKERS=4 python -m maverick_dashboard.app \
+  --host 127.0.0.1 --port 8766 --per-worker-listeners
+```
+
+Use an isolated service account and network namespace for this mode.
+Linux allows a process with the same effective user ID to join a group
+of sockets on the same address and port. Workers start listening after
+app startup succeeds, and the launcher reports a fatal worker startup
+failure with a nonzero exit status.
+
+The Azure kit uses the shared listener. Verify the speed gates under the
+deployment's resource limits before enabling the option there.
+[Round 4 speed gates](../handoff/codex-round-4.md).
+
+To measure the production launcher on a host with independent app and
+database CPU and memory limits, use a disposable loopback PostgreSQL service
+and set `SECOND_SHIFT_LOAD_DSN` for the benchmark. Run the same image once
+with `--listener native-shared` and once with `--listener native-per-worker`.
+The driver verifies readiness on each worker before recording timings. The
+per-worker run requires Uvicorn 0.54.x in the tested image.
+
+```bash
+python -m tools.mvw_benchmark --image second-shift:benchmark \
+  --listener native-per-worker --cpus 4 --memory-gib 8 --workers 4 \
+  --pool-size 8 --mvw --population 20000 --seconds 120 --require-targets \
+  --output ./benchmark-per-worker.json
+```
+
+For the 500-arrival browser tail with live agent traffic, replace the workload
+options `--mvw --population 20000 --seconds 120 --require-targets` with
+`--mixed-live --population 20000 --burst 500 --agents 25` in both runs.
 
 ## Local verification
 

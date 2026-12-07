@@ -19,8 +19,9 @@ def require_locked_vote_review(approval, review: dict, *, status: str, actor: st
     """Check the decrypted row/time/round before any vote or outbox write.
 
     The caller must hold SQLite's write reservation or the Postgres approval
-    row lock and pass quorum data read in that same transaction. This guard
-    confers no role, employee-content or settings authority.
+    row lock. When the review binds a quorum snapshot, the caller must pass
+    live quorum data read in that transaction. This guard confers no role,
+    employee-content or settings authority.
     """
     from .channel_approvals import ChannelApprovalRefused, require_current_card
     from .safety.dual_control import distinct_people
@@ -42,5 +43,5 @@ def require_locked_vote_review(approval, review: dict, *, status: str, actor: st
         raise ChannelApprovalRefused(
             "stale_card", "This exact request, review claim or decision round changed. Read its current status and review it again.",
         )
-    if status == "approved":
+    if status == "approved" or review.get("receipt_revision") is not None:
         require_current_card(approval, binding=review.get("binding"))

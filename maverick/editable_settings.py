@@ -31,8 +31,11 @@ import json
 import math
 import os
 import re
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from hashlib import sha256
+from hmac import compare_digest
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,10 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 #: ``[settings] locked = [...]`` in the deployment's file names the keys below that only it may set.
 LOCKED_SECTION = "settings"
+WARNING_DAYS_KEY = "agent_keys.expiry_warning_days"
+_WARNING_UNAVAILABLE = "The current warning days could not be read. Try again."
+_WARNING_STALE = "The warning days or deployment settings changed. Review the current value again."
+_WARNING_LOCKED = "The deployment controls warning days. No change was made."
 
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
@@ -372,7 +379,7 @@ def _build() -> tuple[Setting, ...]:
                 "A test run is stopped when its estimated cost reaches this.", default=2.0, minimum=0.0,
                 maximum=100_000, unit="dollars"),
         # ------------------------------------------------------------ access keys
-        Setting("agent_keys.expiry_warning_days", "keys", "int", "Warn before an access key ends",
+        Setting(WARNING_DAYS_KEY, "keys", "int", "Warn before an access key ends",
                 "Administrators are alerted once when an agent's access key will end within this many days. 0 never warns.",
                 default=14, minimum=0, maximum=365, unit="days"),
         # ------------------------------------------------------------ owner notes
@@ -712,7 +719,7 @@ def layer_problem() -> str:
 
 # ------------------------------------------------------------------ what a person sees
 
-def _deployment_trees() -> tuple[dict, dict, dict]:
+def _deployment_trees(*, strict: bool = False) -> tuple[dict, dict, dict]:
     """The deployment's file, the operator overlay and the earlier dashboard overlay, each as saved
     (without the layer). Unreadable ones are empty here; ``layer_problem`` and the health check say so."""
     from .config import CONFIG_OVERLAY_ENV, _load_config_file, config_path, dashboard_overrides_path
@@ -721,6 +728,8 @@ def _deployment_trees() -> tuple[dict, dict, dict]:
         try:
             return _load_config_file(path)
         except Exception:  # noqa: BLE001 -- an unreadable file is reported elsewhere
+            if strict:
+                raise SettingRefused(_WARNING_UNAVAILABLE, 503) from None
             return {}
 
     overlay = os.environ.get(CONFIG_OVERLAY_ENV)
@@ -966,27 +975,124 @@ def _check_changeable(setting: Setting) -> dict:
 
 def _write(setting: Setting, value: Any, *, remove: bool, actor: str, old: Any) -> None:
     from .config import reset_config_cache
-    from .file_lock import atomic_write_text, cross_process_lock, ensure_private_directory
+    from .file_lock import cross_process_lock, ensure_private_directory
 
     path = layer_path()
     ensure_private_directory(path.parent)
     with cross_process_lock(path):
         tree = _read_layer_strict(path)
-        if remove:
-            _prune(tree, setting.path)
-        else:
-            _set_path(tree, setting.path, value)
-        _audit("setting_changed", setting=setting.key, old=old, new=None if remove else value,
-               reset=remove, actor=actor, source="settings page")
-        try:
-            atomic_write_text(path, dumps(tree))
-        except Exception as exc:  # noqa: BLE001
-            try:
-                _audit("setting_change_failed", setting=setting.key, actor=actor)
-            except SettingRefused:
-                pass
-            raise SettingRefused("The change could not be saved. Nothing was changed.", 503) from exc
+        _write_locked(path, tree, setting, value, remove=remove, actor=actor, old=old)
     reset_config_cache()
+
+
+def _write_locked(path: Path, tree: dict, setting: Setting, value: Any, *, remove: bool, actor: str, old: Any) -> None:
+    from .file_lock import atomic_write_text
+
+    if remove:
+        _prune(tree, setting.path)
+    else:
+        _set_path(tree, setting.path, value)
+    _audit("setting_changed", setting=setting.key, old=old, new=None if remove else value,
+           reset=remove, actor=actor, source="settings page")
+    try:
+        atomic_write_text(path, dumps(tree))
+    except Exception as exc:  # noqa: BLE001
+        try:
+            _audit("setting_change_failed", setting=setting.key, actor=actor)
+        except SettingRefused:
+            pass
+        raise SettingRefused("The change could not be saved. Nothing was changed.", 503) from exc
+
+
+def _file_witness(path: Path) -> tuple[str, tuple[int, ...] | None]:
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return str(path.absolute()), None
+    if not stat.S_ISREG(status.st_mode):
+        raise SettingRefused(_WARNING_UNAVAILABLE, 503)
+    return str(path.absolute()), (status.st_dev, status.st_ino, status.st_size, status.st_ctime_ns, status.st_mtime_ns)
+
+
+def _warning_snapshot(setting: Setting, path: Path) -> tuple[dict, dict, tuple]:
+    """Project one deployment setting. Hold the same lock as the legacy layer writers."""
+    from .config import CONFIG_OVERLAY_ENV, config_path, config_source_errors, dashboard_overrides_path
+    from .config_resets import apply_to_base
+
+    overlay = os.environ.get(CONFIG_OVERLAY_ENV)
+    paths = (path, config_path(), dashboard_overrides_path(), *((Path(overlay).expanduser(),) if overlay else ()))
+    witness = tuple(_file_witness(source) for source in paths)
+    tree = _read_layer_strict(path)
+    deployment, operator, earlier = _deployment_trees(strict=True)
+    if config_source_errors(include_tenant=False):
+        raise SettingRefused(_WARNING_UNAVAILABLE, 503)
+    # The global loader uses the deployment's original locks and applies any
+    # explicit dashboard reset to its values before selecting this setting.
+    if setting.key in locked_keys(deployment, operator):
+        raise SettingRefused(_WARNING_LOCKED, 409)
+    deployment = apply_to_base(deployment, earlier)
+    for source in (deployment, operator, earlier, tree):
+        if "agent_keys" in source and not isinstance(source["agent_keys"], dict):
+            raise SettingRefused(_WARNING_UNAVAILABLE, 503)
+        present, candidate = _get_path(source, setting.path)
+        if present and not _clamp(setting, candidate)[0]:
+            raise SettingRefused(_WARNING_UNAVAILABLE, 503)
+    saved, raw_value = _get_path(tree, setting.path)
+    if saved:
+        try:
+            validate(setting, raw_value)  # An invalid saved value is not applied by load_config.
+        except SettingRefused as exc:
+            raise SettingRefused(_WARNING_UNAVAILABLE, 503) from exc
+    current = _find(setting, {"layer": tree, "file": deployment, "operator": operator, "earlier": earlier}, {})
+    if overlay != os.environ.get(CONFIG_OVERLAY_ENV) or witness != tuple(_file_witness(source) for source in paths):
+        raise SettingRefused(_WARNING_UNAVAILABLE, 503)
+    return tree, current, witness
+
+
+def _review_warning_days(raw: Any, authority: Callable[[], tuple[str, str | None]], revision: str | None) -> dict:
+    from .config import reset_config_cache
+    from .file_lock import cross_process_lock, ensure_private_directory
+
+    setting = get(WARNING_DAYS_KEY)
+    value = validate(setting, raw)
+    path = layer_path()
+    try:
+        ensure_private_directory(path.parent)
+        with cross_process_lock(path, strict=True):
+            actor, workspace = authority()
+            tree, current, witness = _warning_snapshot(setting, path)
+            if current["locked"]:
+                raise SettingRefused(_WARNING_LOCKED, 409)
+            # Only a digest of the bound nonsecret state and file metadata is
+            # returned. The file identities also distinguish writes back to a
+            # former value/source, including legacy writes and resets.
+            before = {name: current[name] for name in ("value", "source", "source_text")}
+            expected = sha256(json.dumps([setting.key, actor, workspace, before, value, witness],
+                                         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            if revision is None:
+                return {"key": setting.key, "label": setting.label, "before": before, "after": {"value": value},
+                        "review_revision": expected}
+            if not compare_digest(expected, revision):
+                raise SettingRefused(_WARNING_STALE, 409)
+            changed = before["value"] != value
+            if changed:
+                _write_locked(path, tree, setting, value, remove=False, actor=actor, old=before["value"])
+                before = {"value": value, "source": "settings", "source_text": "Changed here."}
+    except OSError as exc:
+        raise SettingRefused(_WARNING_UNAVAILABLE, 503) from exc
+    if changed:
+        reset_config_cache()
+    return {"key": setting.key, "label": setting.label, **before, "changed": changed}
+
+
+def review_warning_days(raw: Any, *, authority: Callable[[], tuple[str, str | None]]) -> dict:
+    """Read only the reviewed deployment setting, bound to the actor and workspace."""
+    return _review_warning_days(raw, authority, None)
+
+
+def apply_warning_days(raw: Any, revision: str, *, authority: Callable[[], tuple[str, str | None]]) -> dict:
+    """Recheck the exact review under the settings layer lock before audit and save."""
+    return _review_warning_days(raw, authority, revision)
 
 
 def change(key: str, raw: Any, *, actor: str) -> dict:

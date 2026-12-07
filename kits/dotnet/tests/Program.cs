@@ -115,24 +115,40 @@ Check(!await client.HeartbeatAsync(42), "heartbeat stops");
 Check(!await client.HeartbeatAsync(42), "heartbeat malformed fails closed");
 Check(await client.FinishRunAsync(42, result) == 42, "finish receipt");
 Check(await client.ReportRunAsync(run, result) == 42, "report receipt");
-Take("POST", "/runs/start");
+CheckKey(Take("POST", "/runs/start"), null);
 for (var i = 0; i < 3; i++) Take("POST", "/runs/42/heartbeat");
 CheckResult(Take("POST", "/runs/42/finish"), false);
 CheckResult(Take("POST", "/runs"), true);
 
+var keyedStart = new RunStart(run.Title, Summary: "Waiting for admission", Department: "Support", Declared: result.Declared)
+    { IdempotencyKey = "start.Key-42_~" };
+var startReceipt = """{"ok":true,"goal_id":42,"heartbeat_seconds":5}""";
+Reply(503, startReceipt, "0");
+Reply(201, startReceipt);
+await StartMustFailClosed(keyedStart);
+var firstAttempt = Take("POST", "/runs/start");
+CheckKey(firstAttempt, keyedStart.IdempotencyKey);
+Check(requests.IsEmpty && replies.Count == 1, "unmarked service failure is not retried automatically");
+Check(await client.StartRunAsync(keyedStart) == new LiveRun(42, 5), "explicit exact start retry succeeds");
+Check(Take("POST", "/runs/start") == firstAttempt, "retry preserves the exact body");
+Reply(409, startReceipt);
+await StartMustFailClosed(keyedStart with { Title = "Changed work" });
+CheckKey(Take("POST", "/runs/start"), keyedStart.IdempotencyKey);
+
+Reply(200, receipt);
+Check(await client.FinishRunAsync(42, result with { IdempotencyKey = "finish-key" }) == 42, "keyed finish receipt");
+CheckKey(Take("POST", "/runs/42/finish"), "finish-key");
+Reply(201, receipt);
+Check(await client.ReportRunAsync(keyedStart, result with { IdempotencyKey = "report-key" }) == 42, "keyed report receipt");
+CheckKey(Take("POST", "/runs"), "report-key");
+Reply(201, receipt);
+Check(await client.ReportRunAsync(keyedStart, result) == 42, "unkeyed report receipt");
+CheckKey(Take("POST", "/runs"), null);
+
 Check(requests.IsEmpty && replies.IsEmpty, "no unexpected requests");
 await server.StopAsync();
 Check(!await Screen() && !await client.HeartbeatAsync(42), "unreachable service fails closed");
-try
-{
-    await client.StartRunAsync(run);
-    throw new Exception("offline run start must fail");
-}
-catch (InvalidOperationException e)
-{
-    Check(e.Message == "Second Shift did not return a usable response." && e.InnerException is null,
-        "transport errors omit credentials and response content");
-}
+await StartMustFailClosed(run);
 
 Console.WriteLine("All mock gateway checks passed.");
 
@@ -143,12 +159,35 @@ string Approval(string status, long? expires = null, string? hash = null, int id
 void Reply(int status, string body, string? retry = null, bool busy = false) => replies.Enqueue((status, body, retry, busy));
 Task<bool> Screen(TimeSpan? wait = null) => client.ScreenAsync("lookup", "Read item", Risk.High, wait);
 
+async Task StartMustFailClosed(RunStart request)
+{
+    try
+    {
+        await client.StartRunAsync(request);
+        throw new Exception("An unconfirmed or refused run start must fail");
+    }
+    catch (InvalidOperationException e)
+    {
+        Check(e.Message == "Second Shift did not return a usable response." && e.InnerException is null,
+            "start errors omit credentials and response content");
+    }
+}
+
 string Take(string method, string path)
 {
     Check(requests.TryDequeue(out var request), "expected a gateway request");
     Check(request.Method == method && request.Path == root + path && request.Bearer == "Bearer " + key,
         "method, path and bearer");
     return request.Body;
+}
+
+static void CheckKey(string text, string? expected)
+{
+    using var doc = JsonDocument.Parse(text);
+    var body = doc.RootElement;
+    Check(!body.TryGetProperty("idempotencyKey", out _), "no camel-case start key on the wire");
+    Check(body.TryGetProperty("idempotency_key", out var actual) == (expected is not null) &&
+        (expected is null || actual.GetString() == expected), "exact optional wire key");
 }
 
 void CheckResult(string text, bool withTitle)

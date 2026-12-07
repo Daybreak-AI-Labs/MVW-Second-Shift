@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_assets.html" import asset %}
 {% block title %}Settings · Second Shift{% endblock %}
 {% block content %}
   {#- Only administrators open this page. Every label, value and explanation is escaped by the template
@@ -70,6 +71,7 @@
 
     {% for s in section.settings %}
     <form class="settings-row" data-key="{{ s.key }}" data-kind="{{ s.kind }}" data-label="{{ s.label }}" autocomplete="off"
+          {% if s.key == 'agent_keys.expiry_warning_days' and viewer_global_admin and not s.locked %}data-warning-days-src="{{ asset('second-shift-warning-days.js') }}"{% endif %}
           style="border-top: 1px solid var(--border, rgba(127,127,127,.25)); padding: var(--space-3) 0; display: grid; gap: var(--space-2);">
       {% set fid = 'f-' ~ loop.index ~ '-' ~ section.id %}
       <div>
@@ -205,6 +207,62 @@
     }
   }
   Array.prototype.forEach.call(document.querySelectorAll("form.settings-row"), function (form) {
+    var warningDaysSrc = form.dataset.warningDaysSrc;
+    var warningPending = false;
+    var warningContextLost = false;
+    var warningApplying = false;
+    var warningDialog = null;
+    function warningAccessChanged() {
+      if (warningContextLost) return;
+      warningContextLost = true;
+      if (warningDialog && warningDialog.open) warningDialog.dispatchEvent(new Event("cancel", {cancelable: true}));
+      form.elements.value.value = "";
+      form.elements.value.disabled = true;
+      Array.prototype.forEach.call(form.querySelectorAll("button"), function (button) { button.disabled = true; });
+      say(form, warningApplying ? "Your access or workspace changed. Reopen Settings and check Access keys and the Audit trail."
+        : "Your access or workspace changed. Reopen Settings before reviewing again.", true);
+    }
+    if (warningDaysSrc) document.addEventListener("second-shift:copilot-context-changed", warningAccessChanged);
+
+    async function saveReviewedWarningDays(value) {
+      if (warningPending || warningContextLost) return;
+      warningPending = true;
+      var field = form.elements.value;
+      field.readOnly = true;
+      form.setAttribute("aria-busy", "true");
+      try {
+        var warning = await import(warningDaysSrc);
+        if (warningContextLost) return;
+        var result = await warning.reviewWarningDays(value, {
+          active: function () { return !warningContextLost && form.isConnected && rowValue(form) === value; },
+          status: function (line) { say(form, line, false); },
+          accessChanged: warningAccessChanged,
+          dialog: function (dialog) { warningDialog = dialog; },
+          onApply: function () { warningApplying = true; }
+        });
+        if (warningContextLost) return;
+        if (!result) {
+          if (rowValue(form) !== value) say(form, warningApplying
+            ? "Second Shift could not confirm the change. Check Access keys and the Audit trail before reviewing again."
+            : "The draft changed. Review the current warning days again.", true);
+          return;
+        }
+        if (result.row) {
+          show(form, result.row);
+          field.value = result.row.value;
+          if (result.changed) form.dispatchEvent(new CustomEvent("settings:saved", { bubbles: true, detail: result.row }));
+        }
+        say(form, result.message, result.error);
+        if (result.changed || result.error) window.mvToast(result.message, {error: !!result.error});
+      } catch (_) {
+        if (!warningContextLost) say(form, "Second Shift could not open the warning-days review. Try again.", true);
+      } finally {
+        warningPending = warningApplying = false;
+        warningDialog = null;
+        field.readOnly = false;
+        form.removeAttribute("aria-busy");
+      }
+    }
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       var value = rowValue(form);
@@ -212,11 +270,16 @@
         say(form, "Check the value: it is not in the form this setting takes.", true);
         return;
       }
+      if (warningDaysSrc) {
+        saveReviewedWarningDays(value);
+        return;
+      }
       save(form, { value: value, confirmed: true }, "",
         "Change " + form.dataset.label + " to " + describe(form.dataset.kind, value) + "? This is recorded in the audit log.", "Change it");
     });
     var reset = form.querySelector("[data-settings-reset]");
     if (reset) reset.addEventListener("click", function () {
+      if (warningPending || warningContextLost) return;
       save(form, { confirmed: true }, "/reset",
         "Take away the change to " + form.dataset.label + " so the deployment's value applies again? This is recorded in the audit log.", "Go back");
     });

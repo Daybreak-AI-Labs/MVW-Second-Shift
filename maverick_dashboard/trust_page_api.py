@@ -55,22 +55,26 @@ def set_agent_blocked(request: Request, agent_id: str, blocked: bool) -> None:
     require_permission(request, "admin")
     from maverick import agent_trust
     from maverick.audit import AuditRefused
+    from maverick.external_agents import ExternalAgentsDependencyError, advance_control_generation
     from maverick.revocation import ProtectedRevocationError, shared
 
     actor = _actor(request)
 
     def flip(revoked: bool) -> bool:
         try:
+            advance_control_generation(agent_id)
             return agent_trust.set_revoked(agent_id, revoked, actor=actor)
-        except OSError as exc:
+        except (ExternalAgentsDependencyError, OSError) as exc:
             raise _NotSaved from exc
 
     try:
-        changed = (
-            flip(True)
-            if blocked
-            else shared().run_if_unprotected(f"agent:{agent_id}", lambda: flip(False))
-        )
+        registry = shared()
+        principal = f"agent:{agent_id}"
+        if blocked:
+            with registry.containment_authority(principal):
+                changed = flip(True)
+        else:
+            changed = registry.run_if_unprotected(principal, lambda: flip(False))
     except (AuditRefused, agent_trust.ChangeNotRecorded) as exc:
         raise _not_recorded() from exc
     except _NotSaved as exc:

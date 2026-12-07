@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import secrets
 import threading
@@ -43,8 +44,34 @@ from ..event_admission import (
     compatible_event_goal,
     execution_binding_lock,
 )
+from ..goal_mutations import (
+    LIVE_EXPIRY_DELIVERED,
+    LIVE_EXPIRY_PENDING,
+    LIVE_EXPIRY_PENDING_INDEX,
+    LIVE_EXPIRY_PENDING_SIGNED,
+    LIVE_EXPIRY_RECEIPT_KIND,
+    LIVE_FINISH_RECEIPT_KIND,
+    LIVE_FINISH_RECEIPT_OPERATION,
+    LIVE_START_INDEX,
+    LIVE_START_INDEX_NAME,
+    LIVE_START_PENDING_ORIGIN,
+    LIVE_START_RECEIPT_KIND,
+    LIVE_START_RECEIPT_SELECT,
+    LiveExpiryAuditReceipt,
+    LiveStartConflict,
+    LiveStartSnapshot,
+    decode_live_expiry_audit_page,
+    decode_live_start_snapshot,
+    live_expiry_page_limit,
+    live_expiry_pending_state,
+    live_expiry_workspace_binding,
+    seal_live_start_receipt,
+    valid_live_expiry_audit_receipt,
+    validate_live_start_address,
+)
 from ..goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
 from ..learning_store_pg_schema import LEARNING_TENANT_MIGRATION
+from ..live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 from ..metadata_history import POSTGRES_INDEXES as _HISTORY_INDEXES
 from ..personal_alert_revisions import POSTGRES_MIGRATION as _PERSONAL_ALERT_MIGRATION
 from ..safety.dual_control import distinct_people, person_key
@@ -893,6 +920,22 @@ MIGRATIONS.append((56, [
       "END IF; END $$"
       for table in _V56_RLS_TABLES),
 ]))
+# v57: retain the exact review receipt on a committed reviewed vote.
+MIGRATIONS.append((57, [
+    "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS review_revision TEXT;",
+]))
+# v58: retain the verified acknowledgement until the signed vote is delivered.
+MIGRATIONS.append((58, [
+    "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS acknowledgement TEXT;",
+]))
+# v59: commit the optional reason with the vote that rejected an approval.
+MIGRATIONS.append((59, [
+    "ALTER TABLE approval_audit_outbox ADD COLUMN IF NOT EXISTS rejection_reason TEXT;",
+]))
+# v60: an exact outside run start address can reserve only one goal.
+MIGRATIONS.append((60, [LIVE_START_INDEX]))
+# v61: bounded workspace-local work queue for durable expiry audit facts.
+MIGRATIONS.append((61, [LIVE_EXPIRY_PENDING_INDEX]))
 #: Rows of an event or episode table filled per transaction when row-level
 #: security is turned on (``PostgresWorldModel._fill_stamped_tenants``).
 _STAMP_FILL_BATCH = 10_000
@@ -1181,6 +1224,35 @@ def _mutation_tenant_scope(column: str = "tenant_id") -> tuple[str, list]:
     return f"{column} = %s", [tenant]
 
 
+_VALID_EXTERNAL_HEARTBEAT = "g.heartbeat_at>0 AND g.heartbeat_at<'Infinity'::double precision"
+_VALID_EXPIRY_AGENT_OWNER = """g.owner COLLATE "C" ~ '^agent:[a-z0-9][a-z0-9._-]{0,63}$'"""
+_NOT_STAGED_LIVE_START = (
+    " AND NOT EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=goals.id AND o.kind=%s)"
+)
+
+
+def _live_start_owned(agent_id: str, operation_id: str) -> tuple[str, tuple]:
+    scope, params = _mutation_tenant_scope("g.tenant_id")
+    owner = f"agent:{agent_id}"
+    return (
+        LIVE_START_RECEIPT_SELECT + f" AND r.operation_id=%s AND r.actor=%s AND g.owner=%s AND {scope}",
+        (operation_id, owner, owner, *params),
+    )
+
+
+def _live_external_goal_filter() -> tuple[str, tuple]:
+    """Exact active agent run predicate; the caller aliases its goal as ``g``."""
+    scope, params = _mutation_tenant_scope("g.tenant_id")
+    return (
+        f"g.status='active' AND {scope} AND {_VALID_EXTERNAL_HEARTBEAT} "
+        "AND EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=g.id AND o.kind=%s "
+        "AND o.ref<>'' AND g.owner='agent:' || o.ref) "
+        "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=%s) "
+        "AND NOT EXISTS (SELECT 1 FROM goal_events e WHERE e.goal_id=g.id AND e.kind=%s)",
+        (*params, LIVE_RUN_ORIGIN_KIND, LIVE_FINISH_RECEIPT_KIND, LIVE_RUN_EXPIRY_KIND),
+    )
+
+
 @dataclass
 class PGGoal:
     """Mirror of maverick.world_model.Goal — same fields for drop-in compat."""
@@ -1278,6 +1350,13 @@ def _goal_from_decoded_row(row, title, description, result) -> PGGoal:
     )
 
 
+_APPROVAL_READ_COLUMNS = (
+    "id, action, risk, scope, detail, provenance, status, requested_at, decided_at, "
+    "claimed_by, claimed_at, decided_by, approvals_required, requested_by, goal_id, "
+    "department, undo_hold, tenant_id IS NULL"
+)
+
+
 def _dec_approval_row(r, *, at_rest=None, key_cache=None):
     """Build an Approval, unsealing action/scope/detail (provenance is trusted
     plaintext metadata, sealed neither here nor in SQLite). Row order: id,
@@ -1308,6 +1387,9 @@ def _dec_approval_audit_row(r):
         final_status=str(r[4]) if r[4] is not None else None,
         created_at=float(r[5]),
         delivered_at=float(r[6]) if r[6] is not None else None,
+        review_revision=r[7],
+        acknowledgement=r[8],
+        _stored_rejection_reason=r[9],
     )
 
 
@@ -1483,7 +1565,8 @@ class PostgresWorldModel:
         )
 
     @contextmanager
-    def _tx(self, *, snapshot: bool = False, pipeline: bool = False) -> Iterator:
+    def _tx(self, *, snapshot: bool = False, pipeline: bool = False,
+            observe_encryption_posture: bool = True) -> Iterator:
         """Cursor scope that commits on success and ROLLS BACK on error.
 
         Critical for autocommit=False: a single failed statement aborts
@@ -1506,6 +1589,7 @@ class PostgresWorldModel:
 
         Fixed reads can pipeline the scope bind and query. PostgreSQL applies
         the local settings before executing subsequent statements in order.
+        The exact approval read can supply the migration marker in its query.
         """
         if getattr(self._tx_depth, "value", 0):
             yield from self._nested_tx()
@@ -1525,7 +1609,8 @@ class PostgresWorldModel:
                         if snapshot:
                             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                         self._set_tenant_guc(cur)
-                        self._note_encryption_posture(cur)
+                        if observe_encryption_posture:
+                            self._note_encryption_posture(cur)
                         self._tx_depth.value, self._tx_depth.conn = 1, conn
                         self._tx_depth.scope = (_active_tenant(), _active_workspace())
                         try:
@@ -1545,7 +1630,8 @@ class PostgresWorldModel:
                     if snapshot:
                         cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     self._set_tenant_guc(cur)
-                    self._note_encryption_posture(cur)
+                    if observe_encryption_posture:
+                        self._note_encryption_posture(cur)
                     self._tx_depth.value, self._tx_depth.conn = 1, self.conn
                     self._tx_depth.scope = (_active_tenant(), _active_workspace())
                     try:
@@ -1602,18 +1688,34 @@ class PostgresWorldModel:
         finally:
             cur.close()
 
-    def _note_encryption_posture(self, cur) -> None:
+    def _encryption_posture_key(self) -> tuple[str, str | None] | None:
         if not getattr(self, "_posture_ready", False):
+            return None
+        return self._posture_identity, _active_tenant()
+
+    @staticmethod
+    def _remember_encryption_posture(key: tuple[str, str | None], migrated: bool) -> None:
+        from ..world_model import _POSTGRES_STORE_POSTURES
+
+        if migrated:
+            _POSTGRES_STORE_POSTURES[key] = True
+        else:
+            # A concurrent reader may have seen the marker in a newer snapshot.
+            # A missing marker is checked again and cannot erase that knowledge.
+            _POSTGRES_STORE_POSTURES.setdefault(key, False)
+
+    def _note_encryption_posture(self, cur) -> None:
+        key = self._encryption_posture_key()
+        if key is None:
             return
         from ..encryption_migrate import postgres_migration_scope
         from ..world_model import _POSTGRES_STORE_POSTURES
 
-        tenant = _active_tenant()
-        if _POSTGRES_STORE_POSTURES.get((self._posture_identity, tenant)):
+        if _POSTGRES_STORE_POSTURES.get(key):
             return  # The marker is never removed, so a rebound tenant stays rebound.
         cur.execute("SELECT 1 FROM encryption_migrations WHERE scope=%s",
-                    (postgres_migration_scope(tenant),))
-        _POSTGRES_STORE_POSTURES[(self._posture_identity, tenant)] = cur.fetchone() is not None
+                    (postgres_migration_scope(key[1]),))
+        self._remember_encryption_posture(key, cur.fetchone() is not None)
 
     def _set_tenant_guc(self, cur) -> None:
         """Under RLS, bind this transaction to the active tenant.
@@ -1972,6 +2074,406 @@ class PostgresWorldModel:
             row = cur.fetchone()
         return int(row[0])
 
+    def _create_live_external_goal(self, title: str, description: str, *,
+                                   agent_id: str, domain: str) -> int:
+        """Insert a new live run for an agent already authorized by the gateway."""
+        # New fields are sealed and no existing text is opened, so the
+        # migration marker for legacy reads is not needed here.
+        with self._tx(observe_encryption_posture=False) as cur:
+            now = time.time()
+            cur.execute(
+                "INSERT INTO goals(title, description, status, created_at, updated_at, "
+                "owner, domain, tenant_id, connection_selection, heartbeat_at) "
+                "VALUES(%s, %s, 'active', %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (_seal(title, "goals.title"), _seal(description, "goals.description"),
+                 now, now, f"agent:{agent_id}", domain, _active_tenant(),
+                 _seal("", "goals.connection_selection"), now),
+            )
+            goal_id = int(cur.fetchone()[0])
+            # The child RLS policy must see the new parent. In the same
+            # writable CTE its policy read would still use the old snapshot.
+            cur.execute(
+                "INSERT INTO goal_origins(goal_id, kind, ref, created_at) "
+                "VALUES(%s, %s, %s, %s) RETURNING goal_id",
+                (goal_id, LIVE_RUN_ORIGIN_KIND, agent_id, now),
+            )
+            if cur.fetchone() is None:
+                raise RuntimeError("The live run origin was not saved.")
+            return goal_id
+
+    def _prepare_live_external_goal(
+        self, title: str, description: str, *, agent_id: str, domain: str,
+        operation_id: str, request_hash: str, receipt: str,
+    ) -> LiveStartSnapshot:
+        """Reserve immutable admission input without publishing a live goal."""
+        from psycopg.errors import UniqueViolation
+
+        validate_live_start_address(operation_id, request_hash)
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        sql, params = _live_start_owned(agent_id, operation_id)
+        owner = f"agent:{agent_id}"
+        try:
+            with self._tx(observe_encryption_posture=False) as cur:
+                cur.execute(sql, params)
+                prior = cur.fetchone()
+                if prior is not None:
+                    return decode_live_start_snapshot(prior, **address)
+                now = time.time()
+                cur.execute(
+                    "INSERT INTO goals(title,description,status,created_at,updated_at,owner,domain, "
+                    "tenant_id,connection_selection) VALUES(%s,%s,'blocked',%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (_seal(title, "goals.title"), _seal(description, "goals.description"), now, now,
+                     owner, domain, _active_tenant(), _seal("", "goals.connection_selection")),
+                )
+                goal = cur.fetchone()
+                if goal is None:
+                    raise RuntimeError("The live start could not be reserved.")
+                goal_id = int(goal[0])
+                saved = seal_live_start_receipt(receipt, goal_id=goal_id, bind_tenant=True, **address)
+                # Both child RLS policies must see the parent from the prior statement.
+                cur.execute(
+                    "WITH origin AS (INSERT INTO goal_origins(goal_id,kind,ref,created_at) "
+                    "VALUES(%s,%s,%s,%s) RETURNING goal_id) "
+                    "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+                    "SELECT goal_id,%s,%s,%s,%s,%s,%s FROM origin RETURNING goal_id",
+                    (goal_id, LIVE_START_PENDING_ORIGIN, agent_id, now,
+                     LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, saved, now),
+                )
+                if cur.fetchone() is None:
+                    raise RuntimeError("The live start could not be reserved.")
+                return LiveStartSnapshot(goal_id, receipt, "prepared", None)
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name != LIVE_START_INDEX_NAME:
+                raise
+            # The competing transaction finished while inserting our receipt.
+            # Our temporary goal and origin rolled back. Re-read in a fresh scope.
+            prior = self._get_live_start_receipt(**address)
+            if prior is None:
+                raise LiveStartConflict from None
+            return prior
+
+    def _get_live_start_receipt(self, *, agent_id: str, operation_id: str, request_hash: str) -> LiveStartSnapshot | None:
+        validate_live_start_address(operation_id, request_hash)
+        sql, params = _live_start_owned(agent_id, operation_id)
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+        return decode_live_start_snapshot(row, agent_id=agent_id, operation_id=operation_id,
+                                          request_hash=request_hash) if row is not None else None
+
+    def _activate_live_external_goal(
+        self, goal_id: int, *, agent_id: str, operation_id: str, request_hash: str,
+        expected_receipt: str, response: str,
+    ) -> bool:
+        """Atomically activate only the exact prepared and audited start."""
+        validate_live_start_address(operation_id, request_hash)
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        sql, params = _live_start_owned(agent_id, operation_id)
+        scope, scoped_params = _mutation_tenant_scope("g.tenant_id")
+        owner = f"agent:{agent_id}"
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(sql + " AND g.id=%s FOR UPDATE OF g", (*params, goal_id))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            prior = decode_live_start_snapshot(row, **address)
+            if prior.state != "prepared" or prior.receipt != expected_receipt:
+                return False
+            saved = seal_live_start_receipt(response, goal_id=goal_id, bind_tenant=True, **address)
+            now = time.time()
+            cur.execute(
+                "WITH activated AS (UPDATE goals g SET status='active',heartbeat_at=%s, "
+                "updated_at=GREATEST(updated_at + 0.000001,%s) "
+                "WHERE g.id=%s AND g.owner=%s AND g.status='blocked' AND g.heartbeat_at IS NULL "
+                f"AND g.updated_at=%s AND {scope} RETURNING g.id,g.updated_at), "
+                "origin AS (UPDATE goal_origins o SET kind=%s FROM activated a "
+                "WHERE o.goal_id=a.id AND o.kind=%s AND o.ref=%s RETURNING o.goal_id), "
+                "stamped AS (UPDATE goal_mutation_receipts r SET receipt=%s,created_at=a.updated_at "
+                "FROM activated a JOIN origin o ON o.goal_id=a.id WHERE r.goal_id=a.id AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt=%s AND r.created_at=%s "
+                "RETURNING r.goal_id), "
+                "invalidated_signoffs AS (DELETE FROM signoffs USING activated WHERE signoffs.goal_id=activated.id) "
+                "SELECT EXISTS(SELECT FROM activated), EXISTS(SELECT FROM stamped)",
+                (now, now, goal_id, owner, row[2], *scoped_params, LIVE_RUN_ORIGIN_KIND,
+                 LIVE_START_PENDING_ORIGIN, agent_id, saved, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash,
+                 row[7], row[8]),
+            )
+            activated, stamped = cur.fetchone()
+            if activated != stamped:
+                raise RuntimeError("The live start could not be activated.")
+            return activated
+
+    @staticmethod
+    def _expire_locked_live_external_goals(cur, goal_ids: list[int], *, now: float, window: float,
+                                          workspace_binding: str, signing_required: bool) -> int:
+        """Commit stop, Operating Record event and pending audit together."""
+        live, params = _live_external_goal_filter()
+        cur.execute(
+            "WITH expired AS ("
+            " UPDATE goals g SET status='blocked', result=%s, completed_at=NULL, "
+            " updated_at=GREATEST(g.updated_at + 0.000001, %s) "
+            f" WHERE g.id=ANY(%s::int[]) AND g.heartbeat_at<=%s AND {live} "
+            f" AND {_VALID_EXPIRY_AGENT_OWNER} RETURNING g.id,g.owner"
+            "), expiry_events AS ("
+            " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
+            " SELECT id, 'external_agents', %s, %s, %s FROM expired RETURNING goal_id,id,ts"
+            "), expiry_audit AS ("
+            " INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+            " SELECT e.goal_id,%s,e.id::text,x.owner,%s,%s,e.ts "
+            " FROM expiry_events e JOIN expired x ON x.id=e.goal_id RETURNING goal_id"
+            "), invalidated_signoffs AS ("
+            " DELETE FROM signoffs USING expired WHERE signoffs.goal_id=expired.id"
+            ") SELECT (SELECT count(*) FROM expired), (SELECT count(*) FROM expiry_events), "
+            "(SELECT count(*) FROM expiry_audit)",
+            (_seal(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_ids, now - window, *params,
+             LIVE_RUN_EXPIRY_KIND, _seal(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now,
+             LIVE_EXPIRY_RECEIPT_KIND, workspace_binding,
+             live_expiry_pending_state(signing_required)),
+        )
+        expired, events, receipts = cur.fetchone()
+        if expired != events or expired != receipts:
+            raise RuntimeError("The live run expiry was not saved.")
+        return int(expired)
+
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float,
+                                      expiry_signing_required: bool = True) -> str:
+        """Refresh a truly live exact run, or record an overdue stop."""
+        live, params = _live_external_goal_filter()
+        owned_live = f"g.id=%s AND g.owner=%s AND {live}"
+        bound = (goal_id, f"agent:{agent_id}", *params)
+        workspace_binding = live_expiry_workspace_binding(_active_workspace()) if window > 0 else None
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(f"SELECT g.heartbeat_at FROM goals g WHERE {owned_live} FOR UPDATE", bound)
+            row = cur.fetchone()
+            if row is None or not valid_heartbeat(row[0]):
+                return "inactive"
+            now = time.time()
+            if workspace_binding is not None and row[0] <= now - window:
+                stopped = self._expire_locked_live_external_goals(
+                    cur, [goal_id], now=now, window=window, workspace_binding=workspace_binding,
+                    signing_required=expiry_signing_required,
+                )
+                return "expired" if stopped else "inactive"
+            # Recheck terminal markers on the fresh UPDATE snapshot. A wait
+            # for an earlier writer can make the original snapshot stale.
+            cur.execute(
+                "UPDATE goals g SET heartbeat_at=GREATEST(g.heartbeat_at, %s) "
+                f"WHERE {owned_live} RETURNING g.id",
+                (now, *bound),
+            )
+            return "live" if cur.fetchone() is not None else "inactive"
+
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50,
+                                    expiry_signing_required: bool = True) -> int:
+        """Expire a bounded batch, skipping goals other workers are touching."""
+        bound_limit = max(0, min(int(limit), 50))
+        if not 0 < window < math.inf or not bound_limit:
+            return 0
+        live, params = _live_external_goal_filter()
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                f"SELECT g.id FROM goals g WHERE g.heartbeat_at<=%s AND {live} "
+                f"AND {_VALID_EXPIRY_AGENT_OWNER} "
+                "ORDER BY g.heartbeat_at, g.id LIMIT %s FOR UPDATE OF g SKIP LOCKED",
+                (time.time() - window, *params, bound_limit),
+            )
+            goal_ids = [row[0] for row in cur.fetchall()]
+            if not goal_ids:
+                return 0
+            # Recheck still-current rows and the clock after the lock; a
+            # backward clock adjustment does not prematurely stop a run.
+            return self._expire_locked_live_external_goals(
+                cur, goal_ids, now=time.time(), window=window, workspace_binding=workspace_binding,
+                signing_required=expiry_signing_required,
+            )
+
+    def _pending_live_expiry_audits(
+        self, *, after: tuple[int, str] | None = None, limit: int = 8,
+    ) -> tuple[list[LiveExpiryAuditReceipt], tuple[int, str] | None]:
+        """Inspect one bounded workspace page, including unreadable candidates."""
+        bound_limit = live_expiry_page_limit(after, limit)
+        if not bound_limit:
+            return [], None
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
+        keyset = " AND (goal_id,operation_id)>(%s,%s)" if after is not None else ""
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "WITH pending AS (SELECT goal_id,operation_id,actor,created_at,receipt FROM goal_mutation_receipts "
+                f"WHERE {LIVE_EXPIRY_PENDING} AND request_hash=%s{keyset} ORDER BY goal_id,operation_id LIMIT %s) "
+                "SELECT p.goal_id,p.operation_id,p.actor,p.created_at,p.receipt,e.id,e.ts FROM pending p "
+                f"LEFT JOIN goals g ON g.id=p.goal_id AND {scope} "
+                "LEFT JOIN goal_events e ON e.goal_id=g.id AND e.id::text=p.operation_id "
+                "AND e.kind=%s AND e.agent='external_agents' ORDER BY p.goal_id,p.operation_id",
+                (workspace_binding, *(after or ()), bound_limit + 1,
+                 *params, LIVE_RUN_EXPIRY_KIND),
+            )
+            rows = cur.fetchall()
+        return decode_live_expiry_audit_page(rows, bound_limit)
+
+    def _set_live_expiry_audit_state(self, receipt: LiveExpiryAuditReceipt, state: str) -> bool:
+        if not valid_live_expiry_audit_receipt(receipt):
+            return False
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        workspace_binding = live_expiry_workspace_binding(_active_workspace())
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "WITH owned AS (SELECT g.id FROM goals g WHERE g.id=%s AND " + scope + " FOR UPDATE) "
+                "UPDATE goal_mutation_receipts r SET receipt=%s FROM owned g "
+                "WHERE r.goal_id=g.id AND r.kind=%s AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s "
+                "AND r.receipt=%s AND r.created_at=%s "
+                "AND EXISTS (SELECT 1 FROM goal_events e WHERE e.id=%s AND e.goal_id=g.id "
+                "AND e.kind=%s AND e.agent='external_agents' AND e.ts=r.created_at) RETURNING r.goal_id",
+                (receipt.goal_id, *params, state, LIVE_EXPIRY_RECEIPT_KIND, str(receipt.event_id),
+                 f"agent:{receipt.agent_id}", workspace_binding,
+                 live_expiry_pending_state(receipt.signing_required), receipt.occurred_at,
+                 receipt.event_id, LIVE_RUN_EXPIRY_KIND),
+            )
+            return cur.fetchone() is not None
+
+    def _require_live_expiry_audit_signing(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_PENDING_SIGNED)
+
+    def _ack_live_expiry_audit(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_DELIVERED)
+
+    def _list_live_external_goals(self, agent_id: str) -> list:
+        """Report only the latest live or explicitly expired runs for this agent."""
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "SELECT g.id, g.heartbeat_at, expiry.expired_at FROM goal_origins o "
+                "JOIN goals g ON g.id=o.goal_id "
+                "LEFT JOIN LATERAL (SELECT max(e.ts) AS expired_at FROM goal_events e "
+                "WHERE e.goal_id=g.id AND e.kind=%s) expiry ON true "
+                f"WHERE o.kind=%s AND o.ref=%s AND g.owner=%s AND {scope} "
+                "AND ((g.status='active' AND expiry.expired_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=%s)) "
+                "OR (g.status='blocked' AND expiry.expired_at IS NOT NULL)) "
+                "ORDER BY g.id DESC LIMIT 10",
+                (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}", *params,
+                 LIVE_FINISH_RECEIPT_KIND),
+            )
+            return cur.fetchall()
+
+    def _finish_live_external_goal(
+        self, goal_id: int, *, agent_id: str, summary: str, outcome: str, steps: list[str],
+        cost_dollars: float, input_tokens: int, output_tokens: int, tool_calls: int,
+        request_hash: str, operation_id: str = LIVE_FINISH_RECEIPT_OPERATION, receipt: str = "null",
+        heartbeat_window: float = 0.0,
+        expiry_signing_required: bool = True,
+    ) -> bool:
+        """Finish an owned live run and reserve its receipt in one transaction."""
+        if outcome not in {"success", "failure"}:
+            raise ValueError("invalid live run outcome")
+        from ..crypto_at_rest import EncryptionUnavailable
+        from ..world_model import _UNSEALED_WITHHELD
+
+        owner = f"agent:{agent_id}"
+        status = "done" if outcome == "success" else "blocked"
+        # Even a deliberate reopen does not make a receipted agent run new.
+        # Check again in the UPDATE's fresh snapshot after taking the goal lock.
+        live, params = _live_external_goal_filter()
+        owned_live = f"g.id=%s AND g.owner=%s AND {live}"
+        bound = (goal_id, owner, *params)
+        workspace_binding = live_expiry_workspace_binding(_active_workspace()) if heartbeat_window > 0 else None
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT CASE WHEN %s THEN g.title END, g.tenant_id IS NULL, g.heartbeat_at FROM goals g "
+                f"WHERE {owned_live} FOR UPDATE",
+                (not summary, *bound),
+            )
+            row = cur.fetchone()
+            if row is None or not valid_heartbeat(row[2]):
+                return False
+            now = time.time()
+            if workspace_binding is not None and row[2] <= now - heartbeat_window:
+                self._expire_locked_live_external_goals(
+                    cur, [goal_id], now=now, window=heartbeat_window, workspace_binding=workspace_binding,
+                    signing_required=expiry_signing_required,
+                )
+                return False
+            result = summary or _unseal(row[0], "goals.title", legacy_row=bool(row[1]))
+            if not summary and (result is None or result == _UNSEALED_WITHHELD):
+                raise EncryptionUnavailable("The saved run title could not be read.")
+
+            # Every write depends on the same locked, exact parent. Child
+            # rows get their tenant stamp from it, not from the caller.
+            cur.execute(
+                "WITH finished AS ("
+                " UPDATE goals g SET completed_at=CASE WHEN %s='done' "
+                " THEN GREATEST(updated_at + 0.000001, %s) END, status=%s, result=%s, "
+                " updated_at=GREATEST(updated_at + 0.000001, %s) "
+                f" WHERE {owned_live} RETURNING id, updated_at"
+                "), step_events AS ("
+                " INSERT INTO goal_events(goal_id, agent, kind, content, ts) "
+                " SELECT finished.id, %s, 'status', step.content, %s FROM finished "
+                " CROSS JOIN unnest(%s::text[]) WITH ORDINALITY AS step(content, ordinal) "
+                " ORDER BY step.ordinal"
+                "), completed_episode AS ("
+                " INSERT INTO episodes(goal_id, started_at, ended_at, summary, outcome, "
+                " cost_dollars, input_tokens, output_tokens, tool_calls) "
+                " SELECT id, %s, %s, %s, %s, %s, %s, %s, %s FROM finished"
+                "), invalidated_signoffs AS ("
+                " DELETE FROM signoffs USING finished WHERE signoffs.goal_id=finished.id"
+                "), finish_receipt AS ("
+                " INSERT INTO goal_mutation_receipts(goal_id, kind, operation_id, actor, "
+                " request_hash, receipt, created_at) "
+                " SELECT id, %s, %s, %s, %s, %s, updated_at FROM finished RETURNING goal_id"
+                ") SELECT EXISTS(SELECT FROM finish_receipt) FROM finished",
+                (status, now, status, _seal(result, "goals.result"), now, *bound,
+                 owner, now, [_seal(step, "goal_events.content") for step in steps],
+                 now, now, _seal(result, "episodes.summary"), _seal(outcome, "episodes.outcome"),
+                 cost_dollars, input_tokens, output_tokens, tool_calls,
+                 LIVE_FINISH_RECEIPT_KIND, operation_id, owner, request_hash, receipt),
+            )
+            closed = cur.fetchone()
+            if closed is not None and not closed[0]:
+                raise RuntimeError("The live finish receipt was not saved.")
+            return closed is not None
+
+    def _get_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str,
+        operation_id: str = LIVE_FINISH_RECEIPT_OPERATION,
+    ) -> str | None:
+        """Read the receipt only while its exact finished goal is still owned."""
+        owner = f"agent:{agent_id}"
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        # Only the receipt metadata is selected, not sealed goal fields.
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "SELECT r.receipt FROM goals g JOIN goal_mutation_receipts r ON r.goal_id=g.id "
+                "WHERE g.id=%s AND g.owner=%s AND g.status IN ('done', 'blocked') "
+                f"AND {scope} AND r.created_at=g.updated_at AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s",
+                (goal_id, owner, *params, LIVE_FINISH_RECEIPT_KIND, operation_id, owner, request_hash),
+            )
+            row = cur.fetchone()
+        return row[0] if row is not None else None
+
+    def _complete_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str, response: str,
+        expected_receipt: str = "null", operation_id: str = LIVE_FINISH_RECEIPT_OPERATION,
+    ) -> bool:
+        """Advance only the exact receipt for the same owned terminal version."""
+        owner = f"agent:{agent_id}"
+        scope, params = _mutation_tenant_scope("g.tenant_id")
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            # Lock the current goal before the child, in the same order as finish.
+            cur.execute(
+                "WITH owned_terminal AS ("
+                " SELECT g.id, g.updated_at FROM goals g WHERE g.id=%s AND g.owner=%s "
+                f" AND g.status IN ('done', 'blocked') AND {scope} FOR UPDATE"
+                ") UPDATE goal_mutation_receipts r SET receipt=%s FROM owned_terminal g "
+                "WHERE r.goal_id=g.id AND r.created_at=g.updated_at AND r.kind=%s "
+                "AND r.operation_id=%s AND r.actor=%s AND r.request_hash=%s AND r.receipt=%s "
+                "RETURNING r.goal_id",
+                (goal_id, owner, *params, response, LIVE_FINISH_RECEIPT_KIND,
+                 operation_id, owner, request_hash, expected_receipt),
+            )
+            return cur.fetchone() is not None
+
     def get_goal(self, goal_id: int) -> PGGoal | None:
         frag, params = _tenant_scope()
         sql = (
@@ -2012,6 +2514,9 @@ class PostgresWorldModel:
         if frag:
             sql += " AND " + frag
             params += fparams
+        if status in {"pending", "active", "running"}:
+            sql += _NOT_STAGED_LIVE_START
+            params.append(LIVE_START_PENDING_ORIGIN)
         legacy_refused = False
         binding_scope = (execution_binding_lock(self, goal_id)
                          if status in {"active", "running"}
@@ -2083,6 +2588,8 @@ class PostgresWorldModel:
         if expected_owner is not None:
             sql += " AND owner=%s"
             params.append(str(expected_owner))
+        sql += _NOT_STAGED_LIVE_START
+        params.append(LIVE_START_PENDING_ORIGIN)
         sql += " AND " + frag
         params += fparams
         with execution_binding_lock(self, goal_id) as binding_locked, self._tx() as cur:
@@ -2568,26 +3075,45 @@ class PostgresWorldModel:
         WorldModel._emit_approval_event(self, event, approval_id, payload)
 
     def get_approval(self, approval_id: int, *, strict_tenant: bool = False):
+        from ..encryption_migrate import postgres_migration_scope
+        from ..world_model import _POSTGRES_STORE_POSTURES
+
         if strict_tenant:
             tenant = _active_tenant()
             frag, params = ("tenant_id = %s", [tenant]) if tenant is not None else ("tenant_id IS NULL", [])
         else:
             frag, params = _tenant_scope()
-        sql = (
-            "SELECT id, action, risk, scope, detail, provenance, status, "
-            "requested_at, decided_at, claimed_by, claimed_at, decided_by, "
-            "approvals_required, requested_by, goal_id, department, undo_hold, "
-            "tenant_id IS NULL "
-            "FROM approvals WHERE id = %s"
-        )
+        predicate = "id = %s"
         p: list = [approval_id]
         if frag:
-            sql += " AND " + frag
+            predicate += " AND " + frag
             p += params
-        with self._tx() as cur:
+
+        nested = getattr(getattr(self, "_tx_depth", None), "value", 0)
+        posture = None if nested else self._encryption_posture_key()
+        read_marker = posture is not None and not _POSTGRES_STORE_POSTURES.get(posture)
+        if read_marker:
+            # The anchor keeps the marker visible when the exact approval is
+            # absent or belongs to a different workspace.
+            sql = (
+                "SELECT EXISTS(SELECT 1 FROM encryption_migrations WHERE scope = %s), "
+                f"{_APPROVAL_READ_COLUMNS} FROM (VALUES (1)) AS anchor(present) "
+                f"LEFT JOIN approvals ON {predicate}"
+            )
+            p.insert(0, postgres_migration_scope(posture[1]))
+        else:
+            sql = f"SELECT {_APPROVAL_READ_COLUMNS} FROM approvals WHERE {predicate}"
+
+        transaction = self._tx(observe_encryption_posture=False) if posture is not None else self._tx()
+        with transaction as cur:
             cur.execute(sql, tuple(p))
             row = cur.fetchone()
-        return _dec_approval_row(row) if row else None
+        if read_marker:
+            if row is None:
+                raise RuntimeError("The approval encryption migration status could not be read.")
+            self._remember_encryption_posture(posture, row[0])
+            row = row[1:] if row[1] is not None else None
+        return self._decode_approval_rows((row,))[0] if row is not None else None
 
     def pending_unattached_approvals(self, owner: str, *, limit: int, since: float) -> tuple[list, bool]:
         """Read one bounded snapshot in the exact workspace."""
@@ -2672,7 +3198,7 @@ class PostgresWorldModel:
         with self._tx() as cur:
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {scope}",
                 tuple([str(event_id), *params]),
             )
@@ -2688,7 +3214,7 @@ class PostgresWorldModel:
         scope, params = _approval_outbox_scope()
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             f"WHERE delivered_at IS NULL AND {scope}"
         )
         values: list = list(params)
@@ -2716,12 +3242,11 @@ class PostgresWorldModel:
 
     def _require_locked_approval_review(self, cur, approval_id: int, status: str,
                                         approver: str, event_id: str, review: dict, effect_guard=None) -> None:
-        """Read reviewed card, quorum and content owner under the held row lock."""
+        """Read the exact card, content owner and any bound quorum under the row lock."""
         from ..approval_vote_review import require_locked_vote_review
         from ..world_model import _single_approver
 
         approval_scope, approval_params = _mutation_tenant_scope()
-        outbox_scope, outbox_params = _approval_outbox_scope()
         sql = ("SELECT id, action, risk, scope, detail, provenance, status, requested_at, decided_at, claimed_by, claimed_at, decided_by, approvals_required, requested_by, goal_id, department, undo_hold FROM approvals WHERE id = %s")
         values = [int(approval_id)]
         if approval_scope:
@@ -2729,11 +3254,24 @@ class PostgresWorldModel:
             values += approval_params
         cur.execute(sql, tuple(values))
         locked = cur.fetchone()
-        exact = _dec_approval_row(locked) if locked is not None else None
-        cur.execute("SELECT approver, decision FROM approval_signoffs WHERE approval_id = %s ORDER BY decided_at", (int(approval_id),))
-        approvers = _single_approver(exact, [row[0] for row in cur.fetchall() if row[1] == "approved"]) if exact is not None else []
-        cur.execute(f"SELECT COUNT(*) FROM approval_audit_outbox WHERE approval_id = %s AND delivered_at IS NULL AND {outbox_scope}", tuple([int(approval_id), *outbox_params]))
-        audit_pending = int(cur.fetchone()[0])
+        exact = self._decode_approval_rows((locked,))[0] if locked is not None else None
+        approvers: list[str] = []
+        audit_pending = 0
+        # Native queue and Teams reviews bind the card, not the tally. The
+        # vote still enforces quorum and audit delivery separately under lock.
+        if isinstance(review, dict) and review.get("state") is not None:
+            outbox_scope, outbox_params = _approval_outbox_scope()
+            cur.execute(
+                "SELECT approver, decision FROM approval_signoffs WHERE approval_id = %s ORDER BY decided_at",
+                (int(approval_id),),
+            )
+            if exact is not None:
+                approvers = _single_approver(exact, [row[0] for row in cur.fetchall() if row[1] == "approved"])
+            cur.execute(
+                f"SELECT COUNT(*) FROM approval_audit_outbox WHERE approval_id = %s AND delivered_at IS NULL AND {outbox_scope}",
+                (int(approval_id), *outbox_params),
+            )
+            audit_pending = int(cur.fetchone()[0])
         content_owner = (exact.requested_by or "") if exact is not None else None
         if exact is not None and exact.goal_id:
             owner_sql = "SELECT owner,domain FROM goals WHERE id = %s"
@@ -2759,16 +3297,22 @@ class PostgresWorldModel:
         decided_by: str,
         reviewed_card: dict | None = None,
         effect_guard=None,
+        rejection_reason: str | None = None,
     ):
         """Atomically accept a vote and queue its signed-audit delivery."""
+        from ..world_model import (
+            _approval_audit_event_id,
+            _check_approval_rejection_reason,
+            _store_approval_rejection_reason,
+        )
+        from ..world_records import ApprovalAuditEvent
+
         if status not in ("approved", "denied"):
             raise ValueError("status must be 'approved' or 'denied'")
+        _check_approval_rejection_reason(status, rejection_reason)
         approver = (decided_by or "").strip()
         if not approver:
             return None
-
-        from ..world_model import _approval_audit_event_id
-        from ..world_records import ApprovalAuditEvent
 
         tenant = _active_tenant()
         approval_scope, approval_params = _mutation_tenant_scope()
@@ -2799,7 +3343,7 @@ class PostgresWorldModel:
 
             cur.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 f"WHERE event_id = %s AND {outbox_scope}",
                 tuple([event_id, *outbox_params]),
             )
@@ -2871,7 +3415,7 @@ class PostgresWorldModel:
                     )
                 cur.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                     f"WHERE event_id = %s AND {outbox_scope}",
                     tuple([event_id, *outbox_params]),
                 )
@@ -2912,11 +3456,14 @@ class PostgresWorldModel:
                     if distinct_people(row[0] for row in cur.fetchall()) >= required:
                         final_status = "approved"
 
+            review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
+            acknowledgement = reviewed_card.get("acknowledgement") if review_revision and status == "approved" else None
+            stored_reason = _store_approval_rejection_reason(rejection_reason, event_id, bind_tenant=True)
             cur.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at, tenant_id) "
-                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s)",
+                "created_at, delivered_at, tenant_id, review_revision, acknowledgement, rejection_reason) "
+                "VALUES(%s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s)",
                 (
                     event_id,
                     int(approval_id),
@@ -2925,6 +3472,9 @@ class PostgresWorldModel:
                     final_status,
                     now,
                     tenant,
+                    review_revision,
+                    acknowledgement,
+                    stored_reason,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2935,6 +3485,9 @@ class PostgresWorldModel:
                 final_status=final_status,
                 created_at=now,
                 delivered_at=None,
+                review_revision=review_revision,
+                acknowledgement=acknowledgement,
+                _stored_rejection_reason=stored_reason,
             )
             if effect_guard:
                 effect_guard()
@@ -3028,29 +3581,52 @@ class PostgresWorldModel:
         return True
 
     def approval_state(self, approval_id: int) -> dict | None:
-        """Quorum progress for an approval (tenant-scoped), or None if unknown.
-        Mirrors the SQLite backend's shape."""
-        appr = self.get_approval(approval_id)
-        if appr is None:
-            return None
-        with self._tx() as cur:
-            cur.execute(
-                "SELECT approver, decision FROM approval_signoffs "
-                "WHERE approval_id = %s ORDER BY decided_at, approver", (approval_id,),
-            )
-            rows = cur.fetchall()
+        """Read quorum progress and pending audit deliveries in one snapshot."""
         from ..world_model import _approval_state_view, _single_approver
 
-        approvers = _single_approver(appr, [r[0] for r in rows if r[1] == "approved"])
-        scope, params = _approval_outbox_scope()
-        with self._tx() as cur:
+        approval_scope, approval_params = _tenant_scope("a.tenant_id")
+        outbox_scope, outbox_params = _approval_outbox_scope("o.tenant_id")
+        with self._tx(pipeline=True) as cur:
             cur.execute(
-                "SELECT COUNT(*) FROM approval_audit_outbox "
-                f"WHERE approval_id = %s AND delivered_at IS NULL AND {scope}",
-                tuple([approval_id, *params]),
+                f"SELECT {_APPROVAL_READ_COLUMNS}, "
+                "ARRAY(SELECT s.approver FROM approval_signoffs s "
+                "WHERE s.approval_id = a.id AND s.decision = 'approved' "
+                "ORDER BY s.decided_at, s.approver), "
+                "(SELECT COUNT(*) FROM approval_audit_outbox o WHERE o.approval_id = a.id "
+                f"AND o.delivered_at IS NULL AND {outbox_scope}) "
+                f"FROM approvals a WHERE a.id = %s AND {approval_scope}",
+                (*outbox_params, approval_id, *approval_params),
             )
-            audit_pending = int(cur.fetchone()[0])
-        return _approval_state_view(appr, approvers, audit_pending)
+            row = cur.fetchone()
+        if row is None:
+            return None
+        approval = self._decode_approval_rows((row[:-2],))[0]
+        approvers, audit_pending = row[-2:]
+        return _approval_state_view(approval, _single_approver(approval, approvers), int(audit_pending))
+
+    def approval_decision_summary(self, approval_id: int) -> dict | None:
+        """Describe a saved vote, without reading approval content or receipts."""
+        from ..world_model import _with_single_decider
+
+        scope, params = _approval_outbox_scope("a.tenant_id")
+        # The vote is already recorded in this exact workspace. No sealed
+        # columns are selected, so this read does not need the migration marker.
+        with self._tx(pipeline=True, observe_encryption_posture=False) as cur:
+            cur.execute(
+                "SELECT a.status, a.approvals_required, a.decided_by, "
+                "ARRAY(SELECT s.approver FROM approval_signoffs s "
+                "WHERE s.approval_id = a.id AND s.decision = 'approved' "
+                "ORDER BY s.decided_at, s.approver) "
+                f"FROM approvals a WHERE a.id = %s AND {scope}",
+                (approval_id, *params),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        status, required, decided_by, approved = row
+        required = max(1, int(required or 1))
+        return {"status": status, "approvals_required": required,
+                "approved_count": distinct_people(_with_single_decider(status, required, decided_by, approved))}
 
     def pending_approval_signoffs(self, approval_ids: list[int]) -> dict[int, list[str]]:
         """Approved votes on the requested rows that are pending in this tenant."""

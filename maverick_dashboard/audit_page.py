@@ -2,7 +2,8 @@
 
 Lists entries newest first from the day-files the audit writer keeps, with
 filters (dates, kind of event, agent, person), paging, an export of the
-filtered entries, and an integrity check of the signed chain.
+filtered entries, and an integrity check of the signed chain. Exact links
+select one retained agent limit, authenticated run expiry or ordinary isolation in this workspace.
 
 Every read is bounded: a day contributes at most ``DAY_ROWS`` of its newest
 rows, a request examines at most ``SCAN_ROWS`` rows and a page is
@@ -10,10 +11,10 @@ rows, a request examines at most ``SCAN_ROWS`` rows and a page is
 list is never mistaken for a complete one.
 
 The log is content-free by design and this module adds nothing to it: every
-sentence is built from fields the row already holds, and the raw row is shown
-as it is stored. Nothing here changes a record except the export, which writes
-one row (``audit_exported``) before any data is sent; if that row cannot be
-written, nothing is exported. The integrity check is expensive, so it runs only
+sentence is built from fields the row already holds. Presentation does not
+change the raw audit export. The export writes one row (``audit_exported``)
+before any data is sent; if that row cannot be written, nothing is exported.
+The integrity check is expensive, so it runs only
 when asked for (``GET /audit/integrity``), never when the page loads.
 """
 
@@ -25,6 +26,8 @@ import json
 import logging
 import re
 import time
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +51,12 @@ VERIFY_DAYS_DEFAULT = 30
 VERIFY_DAYS_MAX = 90
 RAW_MAX = 8_000
 _TEXT_MAX = 200
+_HASH = re.compile(r"[0-9a-f]{64}")
+_SIGNATURE = re.compile(r"[0-9a-f]{128}")
+_KEY_ID = re.compile(r"[0-9a-f]{16}")
+_PRIVATE = {"Cache-Control": "private, no-store"}
+_RUN_EXPIRY_RECORDED = "external_run_expiry_recorded"
+_CHAIN_FIELDS = ("hash", "sig", "key_id", "prev_hash")
 
 #: The kinds of event a person can filter by, in the words shown to them.
 GROUPS: tuple[tuple[str, str], ...] = (
@@ -208,6 +217,8 @@ def _sentence(row: dict, who: str, agent: str) -> str:  # noqa: C901 - one flat 
         return f"An access key was created for {a} ({_text(row, 'surface')})."
     if kind == "external_run_started":
         return f"{a} started a task."
+    if kind == "external_run_start_admission_recorded":
+        return f"A start request from {a} was recorded."
     if kind == "external_run_ingested":
         cost = _money(row.get("cost_dollars"))
         return f"{a} finished a task ({_text(row, 'outcome') or 'no outcome given'})" + (f", reported cost {cost}." if cost else ".")
@@ -267,25 +278,179 @@ def _sentence(row: dict, who: str, agent: str) -> str:  # noqa: C901 - one flat 
     return (humanize(kind) or "An event") + (f" by {who}." if who != "Second Shift" else ".")
 
 
+def _expiry_view(row: dict) -> tuple[str, dict | None]:
+    """Show only the exact outside agent, task and committed expiry time."""
+    from maverick.agent_trust import valid_agent_id
+    from maverick.safety.secret_detector import redact
+
+    from .plain_labels import datetime_text
+
+    agent = row.get("external_agent")
+    if row.get("agent") != "external_agents" or not valid_agent_id(agent):
+        return "", None
+    try:
+        if redact(agent)[0] != agent:
+            return "", None
+    except Exception:  # noqa: BLE001 -- an unreadable safe-display check never reveals the ID
+        return "", None
+    task, occurred_at = row.get("goal_id"), row.get("occurred_at")
+    if type(task) is not int or task <= 0 or type(occurred_at) not in (int, float) or occurred_at <= 0:
+        return agent, None
+    when = datetime_text(occurred_at, seconds=True)
+    return agent, {"task": task, "when": when} if when else None
+
+
 def describe(row: dict, *, day: str = "") -> dict:
-    """One row in plain words, with its raw fields kept for the page to offer."""
-    who, who_raw = _who(row)
-    agent = _agent(row)
+    """One row in plain words, with the original evidence kept for export."""
+    kind = str(row.get("kind") or "")
+    is_expiry = kind == _RUN_EXPIRY_RECORDED
+    expiry = None
+    if is_expiry:
+        who, who_raw = "Second Shift", ""
+        agent, expiry = _expiry_view(row)
+        what = "Run expired after it stopped checking in." if expiry else "Run expiry details could not be read."
+    else:
+        who, who_raw = _who(row)
+        agent = _agent(row)
+        what = _sentence(row, who, agent)
     group = group_of(row)
+    ts, when = entry_time(row, day=day)
+    return {"ts": ts, "when": when, "day": day, "kind": kind, "group": group,
+            "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
+            "what": what, "is_expiry": is_expiry, "expiry": expiry, "row": row}
+
+
+def entry_time(row: dict, *, day: str = "") -> tuple[float, str]:
     try:
         ts = float(row.get("ts"))
         when = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (TypeError, ValueError, OverflowError, OSError):
         ts, when = 0.0, day
-    return {"ts": ts, "when": when, "kind": str(row.get("kind") or ""), "group": group,
-            "group_label": _GROUP_LABEL[group], "who": who, "who_raw": who_raw, "agent": agent,
-            "what": _sentence(row, who, agent), "row": row}
+    return ts, when
 
 
 def raw_text(row: dict) -> str:
     """The row as stored, for the "raw fields" view."""
     raw = json.dumps(row, sort_keys=True, default=str, indent=2)
     return raw if len(raw) <= RAW_MAX else raw[:RAW_MAX] + "\n… (shortened here; the log holds the whole entry)"
+
+
+def _limit_entry_href(row: dict, day: str) -> str | None:
+    """Use the physical UTC audit day and the stored row fingerprint."""
+    from maverick.audit.events import is_valid_day
+
+    row_hash, signature = row.get("hash"), row.get("sig")
+    if (row.get("kind") != "control_plane_action" or row.get("verb") != "attenuate"
+            or row.get("ok") is not True or not _text(row, "principal").startswith("agent:")
+            or not isinstance(row_hash, str) or not _HASH.fullmatch(row_hash)
+            or not isinstance(signature, str) or not _SIGNATURE.fullmatch(signature) or not is_valid_day(day)):
+        return None
+    return f"/audit/entry/{day}/{row_hash}"
+
+
+def _signed_entry_href(row: dict, day: str) -> str | None:
+    """Select a structurally signed row from its physical recording day."""
+    from maverick.audit.events import SCHEMA_VERSION
+
+    if type(row.get("v")) is not int or row["v"] != SCHEMA_VERSION:
+        return None
+    chain = {key: row.get(key) for key in _CHAIN_FIELDS}
+    if (not all(isinstance(value, str) for value in chain.values())
+            or not _SIGNATURE.fullmatch(chain["sig"]) or not _KEY_ID.fullmatch(chain["key_id"])
+            or (chain["prev_hash"] and not _HASH.fullmatch(chain["prev_hash"]))
+            or not is_exact_entry_locator(day, chain["hash"])):
+        return None
+    return f"/audit/entry/{day}/{chain['hash']}"
+
+
+def _expiry_entry_href(row: dict, day: str) -> str | None:
+    """Only the sink's fixed expiry shape can become an exact entry."""
+    from maverick.audit.writer import _audit_idempotency_identity
+
+    href = _signed_entry_href(row, day)
+    if row.get("kind") != _RUN_EXPIRY_RECORDED or href is None:
+        return None
+    try:
+        _audit_idempotency_identity({key: value for key, value in row.items() if key not in _CHAIN_FIELDS})
+    except ValueError:
+        return None
+    ts = row.get("ts")
+    _, expiry = _expiry_view(row)
+    if not expiry or type(ts) not in (int, float) or ts <= 0 or not entry_time(row)[1]:
+        return None
+    return href
+
+
+def _ordinary_isolation_row(row: dict) -> bool:
+    return (row.get("kind") == "control_plane_action" and row.get("verb") == "contain"
+            and row.get("isolation_mode") == "ordinary")
+
+
+def _isolation_summary(row: dict) -> dict | None:
+    """Only the safe agent ID and recording time describe this past event."""
+    from maverick.agent_trust import valid_agent_id
+    from maverick.safety.secret_detector import redact
+
+    if (not _ordinary_isolation_row(row) or row.get("agent") != "control_plane" or row.get("ok") is not True
+            or any(key in row for key in ("timebox_id", "timebox_status", "release_at"))):
+        return None
+    principal, stamp = row.get("principal"), row.get("ts")
+    if (not isinstance(principal, str) or not principal.startswith("agent:")
+            or type(stamp) not in (int, float) or stamp <= 0):
+        return None
+    agent = principal.removeprefix("agent:")
+    _, when = entry_time(row)
+    if not when or not valid_agent_id(agent):
+        return None
+    try:
+        if redact(agent)[0] != agent:
+            return None
+    except Exception:  # noqa: BLE001 -- an unknown disclosure check never reveals the agent
+        return None
+    return {"what": "Agent isolated", "agent": agent, "when": when, "is_isolation": True}
+
+
+def _isolated_entry_href(row: dict, day: str) -> str | None:
+    href = _signed_entry_href(row, day)
+    return href if href and _isolation_summary(row) is not None else None
+
+
+def _signed_exact_candidate(row: dict) -> bool:
+    return row.get("kind") == _RUN_EXPIRY_RECORDED or _ordinary_isolation_row(row)
+
+
+def _signed_row_proof(row: dict, keys: dict[str, str] | None = None) -> str:
+    """Authenticate the selected signed row, without claiming a chain proof."""
+    from maverick.audit import signing
+
+    try:
+        if signing.canonical_row_hash(row) != row["hash"]:
+            return "broken"
+        from cryptography.exceptions import InvalidSignature
+
+        public_keys = signing.trusted_audit_public_keys() if keys is None else keys
+        public = bytes.fromhex(public_keys.get(row["key_id"], ""))
+        if len(public) != 32:
+            return "unreadable"
+        try:
+            signing._verify_live_finish_signature(public, bytes.fromhex(row["sig"]), bytes.fromhex(row["hash"]))
+        except InvalidSignature:
+            return "broken"
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return "unreadable"
+    return "intact"
+
+
+def _limit_values(row: dict) -> list[tuple[str, str]]:
+    ceiling = row.get("ceiling")
+    if not isinstance(ceiling, dict):
+        return []
+    risk, dollars, duration = (_text(ceiling, field) for field in ("max_risk", "max_dollars", "max_wall_seconds"))
+    denied = ceiling.get("deny_tools")
+    tools = ", ".join(tool for tool in denied if isinstance(tool, str)) if isinstance(denied, list) else ""
+    fields = [("Maximum risk", risk.title()), ("Spending limit", f"${dollars}" if dollars else ""),
+              ("Time limit", f"{duration} seconds" if duration else ""), ("Blocked tools", tools)]
+    return [(label, value) for label, value in fields if value]
 
 
 # --------------------------------------------------------------------- reading
@@ -314,7 +479,7 @@ def _matches(entry: dict, filters: Filters) -> bool:
     return True
 
 
-def read(filters: Filters, *, want: int) -> Result:
+def read(filters: Filters, *, want: int, exact_signed: bool = False, stop_after_lookahead: bool = False) -> Result:
     """The newest ``want`` entries that pass the filters (one more is read to
     know whether there is a next page), within the read bounds."""
     from maverick.audit.reader import tail_events
@@ -339,28 +504,56 @@ def read(filters: Filters, *, want: int) -> Result:
             truncated = True
             break
         report = ReadReport()
-        rows = tail_events(path, min(DAY_ROWS, budget), report=report)
+        rows = tail_events(path, min(DAY_ROWS, budget), report=report,
+                           exact_candidate=_signed_exact_candidate if exact_signed else None)
         if report.failures:
             unreadable.append(path.stem)
         scanned += len(rows)
         if len(rows) >= min(DAY_ROWS, budget):
             truncated = True
+        hashes = (Counter(row["hash"] for row in rows if isinstance(row.get("hash"), str))
+                  if exact_signed and not report.failures and any(_signed_exact_candidate(row) for row in rows)
+                  else {})
         for row in reversed(rows):
             entry = describe(row, day=path.stem)
             if _matches(entry, filters):
+                if isinstance(row.get("hash"), str) and hashes.get(row["hash"]) == 1 and _signed_exact_candidate(row):
+                    entry["signed_exact_candidate"] = True
                 found.append(entry)
+                # The whole tail and all collision checks above are already
+                # done. The index does not need descriptions after lookahead.
+                if stop_after_lookahead and len(found) > want:
+                    break
         if len(found) > want:
             break
     return Result(entries=found[:want + 1], has_next=len(found) > want, truncated=truncated, unreadable_days=unreadable)
 
 
-def page_of(filters: Filters) -> Result:
+def page_of(filters: Filters, *, exact_access: Callable[[], None] | None = None) -> Result:
+    from maverick.audit.signing import trusted_audit_public_keys
+
     want = filters.page * PAGE_SIZE
-    result = read(filters, want=want)
+    result = read(filters, want=want, exact_signed=exact_access is not None, stop_after_lookahead=True)
     start = (filters.page - 1) * PAGE_SIZE
     shown = result.entries[start:want]
+    candidates = []
     for entry in shown:
-        entry["raw"] = raw_text(entry["row"])
+        if not entry["is_expiry"]:
+            entry["raw"] = raw_text(entry["row"])
+        entry["entry_href"] = _limit_entry_href(entry["row"], entry["day"])
+        if entry.get("signed_exact_candidate"):
+            maker = _expiry_entry_href if entry["is_expiry"] else _isolated_entry_href
+            if href := maker(entry["row"], entry["day"]):
+                candidates.append((entry, href))
+    if exact_access is not None and candidates:
+        try:
+            exact_access()
+            keys = trusted_audit_public_keys()
+        except (HTTPException, ImportError, OSError, RuntimeError, ValueError):
+            keys = {}
+        for entry, href in candidates:
+            if _signed_row_proof(entry["row"], keys) == "intact":
+                entry["entry_href"] = href
     return Result(entries=shown, has_next=result.has_next, truncated=result.truncated,
                   unreadable_days=result.unreadable_days)
 
@@ -501,6 +694,68 @@ def _href(filters: Filters, page: int) -> str:
     return "/audit?" + query if query else "/audit"
 
 
+_ENTRY_MESSAGES = {
+    "not_checked": "Check the signatures and chain links for the saved entries in this day.",
+    "intact": "The selected entry was found and the saved entries in this day passed the signature and chain checks.",
+    "broken": "The entry or its day's signature chain did not pass the integrity checks.",
+    "unreadable": "The audit data could not be checked within the read limits or with the available signing keys. "
+                  "Try again or return to the audit trail.",
+    "missing": "This entry is no longer available in this workspace's audit trail.",
+}
+_ENTRY_FAILURE_STATUS = {"missing": 404, "broken": 409, "unreadable": 503}
+
+
+def require_exact_entry_access(request: Request) -> None:
+    """Use the native audit permission and the current visibility rules."""
+    from maverick.client import ClientBindingError
+    from maverick.paths import TenantPolicyError, current_tenant_id_strict
+
+    from .app import require_page_visible
+    from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+    try:
+        require_permission(request, "audit")
+        current_tenant_id_strict()
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/audit")
+    except (ClientBindingError, TenantPolicyError, VisibilityStoreError):
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+
+
+def is_exact_entry_locator(day: str, row_hash: str) -> bool:
+    from maverick.audit.events import is_valid_day
+
+    return is_valid_day(day) and bool(_HASH.fullmatch(row_hash))
+
+
+def read_entry(day: str, row_hash: str, *, verify: bool = False,
+               include_isolation: bool = False) -> tuple[dict | None, str, str | None]:
+    """Read one supported entry, authenticating any opted-in ordinary isolation."""
+    from maverick.audit.reader import read_exact_event
+
+    try:
+        row, state = read_exact_event(audit_dir() / f"{day}.ndjson", row_hash, verify=verify)
+    except (OSError, RuntimeError, ValueError):
+        return None, "unreadable", None
+    if row is None:
+        return None, state, None
+    signed_entry = row.get("kind") == _RUN_EXPIRY_RECORDED or (include_isolation and _ordinary_isolation_row(row))
+    if signed_entry:
+        maker = _expiry_entry_href if row.get("kind") == _RUN_EXPIRY_RECORDED else _isolated_entry_href
+        href = maker(row, day)
+        if href is None:
+            return None, "missing", None
+        proof = state if verify else _signed_row_proof(row)
+        if proof != "intact":
+            return None, proof, None
+    else:
+        href = _limit_entry_href(row, day)
+    return (row, state, href) if href is not None else (None, "missing", None)
+
+
 def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
     router = APIRouter(tags=["audit-trail-page"])
 
@@ -511,7 +766,7 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
         problem = ""
         result = Result([], False, False, [])
         try:
-            result = await run_in_threadpool(page_of, filters)
+            result = await run_in_threadpool(page_of, filters, exact_access=lambda: require_exact_entry_access(request))
         except AuditUnreadable as error:
             problem = f"{error} Nothing is shown until it can be read."
         return templates.TemplateResponse(
@@ -522,6 +777,31 @@ def create_audit_page_router(templates: Jinja2Templates) -> APIRouter:
              "next_href": _href(filters, filters.page + 1) if result.has_next and filters.page < MAX_PAGE else ""},
             status_code=503 if problem else 200,
             headers={"Cache-Control": "private, no-store"})
+
+    @router.get("/audit/entry/{day}/{row_hash}", response_class=HTMLResponse, include_in_schema=False)
+    def audit_entry(request: Request, day: str, row_hash: str) -> HTMLResponse:
+        require_exact_entry_access(request)
+        checks = request.query_params.getlist("verify")
+        if not is_exact_entry_locator(day, row_hash) or checks not in ([], ["1"]):
+            raise HTTPException(400, "This audit entry link is invalid. Open the entry from the audit trail.",
+                                headers=_PRIVATE)
+        row, state, entry_href = read_entry(day, row_hash, verify=bool(checks), include_isolation=True)
+        entry = None
+        if row is not None:
+            if _ordinary_isolation_row(row):
+                entry = _isolation_summary(row)
+                if entry is None:
+                    state, entry_href = "missing", None
+            else:
+                entry = describe(row, day=day)
+                if not entry["is_expiry"]:
+                    entry["raw"] = raw_text(row)
+                    entry["limits"] = _limit_values(row)
+        code = 200 if entry else _ENTRY_FAILURE_STATUS[state]
+        return templates.TemplateResponse(
+            request, "audit_entry.html",
+            {"entry": entry, "entry_href": entry_href, "state": state, "message": _ENTRY_MESSAGES[state]},
+            status_code=code, headers=_PRIVATE)
 
     @router.get("/audit/integrity", include_in_schema=False)
     async def audit_integrity(request: Request, days: int = VERIFY_DAYS_DEFAULT) -> JSONResponse:

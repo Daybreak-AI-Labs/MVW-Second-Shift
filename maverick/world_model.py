@@ -44,7 +44,31 @@ from .file_lock import (
     ensure_private_file,
     prepare_private_directory,
 )
+from .goal_mutations import (
+    LIVE_EXPIRY_DELIVERED,
+    LIVE_EXPIRY_PENDING,
+    LIVE_EXPIRY_PENDING_INDEX,
+    LIVE_EXPIRY_PENDING_SIGNED,
+    LIVE_EXPIRY_RECEIPT_KIND,
+    LIVE_FINISH_RECEIPT_KIND,
+    LIVE_START_INDEX,
+    LIVE_START_PENDING_ORIGIN,
+    LIVE_START_RECEIPT_KIND,
+    LIVE_START_RECEIPT_SELECT,
+    LiveExpiryAuditReceipt,
+    LiveStartConflict,
+    LiveStartSnapshot,
+    decode_live_expiry_audit_page,
+    decode_live_start_snapshot,
+    live_expiry_page_limit,
+    live_expiry_pending_state,
+    live_expiry_workspace_binding,
+    seal_live_start_receipt,
+    valid_live_expiry_audit_receipt,
+    validate_live_start_address,
+)
 from .goal_mutations import SCHEMA as _GOAL_MUTATION_SCHEMA
+from .live_run_expiry import LIVE_RUN_EXPIRY_KIND, LIVE_RUN_EXPIRY_MESSAGE, LIVE_RUN_ORIGIN_KIND, valid_heartbeat
 from .metadata_history import SQLITE_INDEXES as _HISTORY_INDEXES
 from .paths import bind_tenant_namespace, current_tenant_id, data_dir
 from .personal_alert_revisions import SQLITE_MIGRATION as _PERSONAL_ALERT_MIGRATION
@@ -65,13 +89,23 @@ log = logging.getLogger(__name__)
 # intentional override from the untouched compatibility constant.
 _INITIAL_DEFAULT_DB = data_dir("world.db")
 DEFAULT_DB = _INITIAL_DEFAULT_DB
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 61
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 WAL_SWITCH_BUSY_TIMEOUT_MS = 50
 WAL_SWITCH_RETRY_SECONDS = 5.0
 
 # Valid PRAGMA synchronous levels (we don't expose OFF — corruption risk).
 _SYNC_MODES = {"NORMAL", "FULL", "EXTRA"}
+
+_UNFINISHED_EXTERNAL_RUN = (
+    "g.status='active' AND NOT EXISTS (SELECT 1 FROM goal_mutation_receipts r "
+    "WHERE r.goal_id=g.id AND r.kind=?) AND NOT EXISTS (SELECT 1 FROM goal_events e "
+    "WHERE e.goal_id=g.id AND e.kind=?)"
+)
+_LIVE_START_OWNED = LIVE_START_RECEIPT_SELECT + " AND r.operation_id=? AND r.actor=? AND g.owner=?"
+_NOT_STAGED_LIVE_START = (
+    " AND NOT EXISTS (SELECT 1 FROM goal_origins o WHERE o.goal_id=goals.id AND o.kind=?)"
+)
 
 
 def _synchronous_mode() -> str:
@@ -454,6 +488,16 @@ def _bootstrap_schema(conn: sqlite3.Connection) -> str:
 
 
 MIGRATIONS: dict[int, list[str]] = {
+    # v61: bounded workspace-local work queue for durable expiry audit facts.
+    61: [LIVE_EXPIRY_PENDING_INDEX],
+    # v60: an exact outside run start address can reserve only one goal.
+    60: [LIVE_START_INDEX],
+    # v59: commit the optional reason with the vote that rejected an approval.
+    59: ["ALTER TABLE approval_audit_outbox ADD COLUMN rejection_reason TEXT"],
+    # v58: deliver the acknowledgement with its accepted reviewed vote.
+    58: ["ALTER TABLE approval_audit_outbox ADD COLUMN acknowledgement TEXT"],
+    # v57: committed reviewed votes keep the exact review receipt for retry.
+    57: ["ALTER TABLE approval_audit_outbox ADD COLUMN review_revision TEXT"],
     # v56: Postgres row policies for the tables that had none. SQLite has no
     # row-level security (each workspace has its own file); this keeps the
     # two schema heads aligned.
@@ -1159,14 +1203,13 @@ def _approvals_from_rows(rows: list) -> list[Approval]:
 
 
 def _single_approver(approval, approvers: list[str]) -> list[str]:
+    return _with_single_decider(approval.status, approval.approvals_required, approval.decided_by, approvers)
+
+
+def _with_single_decider(status: str, required: int | None, decided_by: str | None, approvers: list[str]) -> list[str]:
     """A one-approver request keeps no sign-off rows: its approver is the decider."""
-    if (
-        not approvers
-        and approval.status == "approved"
-        and max(1, int(approval.approvals_required or 1)) <= 1
-        and approval.decided_by
-    ):
-        return [approval.decided_by]
+    if not approvers and status == "approved" and max(1, int(required or 1)) <= 1 and decided_by:
+        return [decided_by]
     return approvers
 
 
@@ -1197,8 +1240,61 @@ def _approval_state_view(approval, approvers: list[str], audit_pending: int) -> 
     }
 
 
+_APPROVAL_REASON_PLAINTEXT_PREFIX = "plain-v1:"
+
+
+def _check_approval_rejection_reason(status: str, reason: str | None) -> None:
+    if reason is None:
+        return
+    if (status != "denied" or type(reason) is not str or not 0 < len(reason) <= 2000
+            or reason != " ".join(reason.split()) or "\x00" in reason):
+        raise ValueError("Enter a valid rejection reason.")
+    try:
+        reason.encode("utf-8")
+    except UnicodeError:
+        raise ValueError("Enter a valid rejection reason.") from None
+
+
+def _approval_rejection_reason_context(event_id: str) -> str:
+    identity = hashlib.sha256(event_id.encode("utf-8")).hexdigest()
+    return f"approval_audit_outbox.rejection_reason.vote_{identity}"
+
+
+def _store_approval_rejection_reason(reason: str | None, event_id: str, *, bind_tenant: bool = False) -> str | None:
+    if reason is None:
+        return None
+    from .crypto_at_rest import at_rest_enabled, seal_bound_to_str
+
+    if not at_rest_enabled():
+        return _APPROVAL_REASON_PLAINTEXT_PREFIX + reason
+    return seal_bound_to_str(reason, _approval_rejection_reason_context(event_id), bind_tenant=bind_tenant)
+
+
+def _read_approval_rejection_reason(stored: str | None, event_id: str) -> str | None:
+    if stored is None:
+        return None
+    from .crypto_at_rest import EncryptionUnavailable, at_rest_enabled, unseal_bound_from_str
+
+    if not isinstance(stored, str):
+        raise EncryptionUnavailable("The saved rejection reason could not be read.")
+    if stored.startswith(_APPROVAL_REASON_PLAINTEXT_PREFIX):
+        if at_rest_enabled() and _strict_reads():
+            raise EncryptionUnavailable("The saved rejection reason is not sealed.")
+        reason = stored.removeprefix(_APPROVAL_REASON_PLAINTEXT_PREFIX)
+    else:
+        # The write policy may have changed since accepting this exact vote.
+        reason = unseal_bound_from_str(stored, _approval_rejection_reason_context(event_id))
+    try:
+        _check_approval_rejection_reason("denied", reason)
+    except ValueError as exc:
+        raise EncryptionUnavailable("The saved rejection reason could not be read.") from exc
+    return reason
+
+
 def _approval_audit_event_from_row(row) -> ApprovalAuditEvent:
-    return ApprovalAuditEvent(**_row_for(ApprovalAuditEvent, dict(row)))
+    values = dict(row)
+    values["_stored_rejection_reason"] = values.pop("rejection_reason", None)
+    return ApprovalAuditEvent(**_row_for(ApprovalAuditEvent, values))
 
 
 def default_db_path() -> Path:
@@ -1814,6 +1910,364 @@ class WorldModel:
             goal_id = cur.lastrowid
         return goal_id
 
+    def _create_live_external_goal(self, title: str, description: str, *,
+                                   agent_id: str, domain: str) -> int:
+        """Insert a new live run for an agent already authorized by the gateway."""
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            cur = conn.execute(
+                "INSERT INTO goals(title, description, status, created_at, updated_at, "
+                "heartbeat_at, owner, domain, connection_selection) VALUES(?, ?, 'active', ?, ?, ?, ?, ?, ?)",
+                (_enc_field(title, "goals.title"), _enc_field(description, "goals.description"),
+                 now, now, now, f"agent:{agent_id}", domain,
+                 _enc_field("", "goals.connection_selection")),
+            )
+            goal_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO goal_origins(goal_id, kind, ref, created_at) VALUES(?, ?, ?, ?)",
+                (goal_id, LIVE_RUN_ORIGIN_KIND, agent_id, now),
+            )
+            return goal_id
+
+    def _live_start_scope(self, operation_id: str, request_hash: str) -> None:
+        from .paths import current_tenant_id_strict
+
+        validate_live_start_address(operation_id, request_hash)
+        if self._event_admission_tenant != current_tenant_id_strict():
+            raise LiveStartConflict
+
+    def _prepare_live_external_goal(
+        self, title: str, description: str, *, agent_id: str, domain: str,
+        operation_id: str, request_hash: str, receipt: str,
+    ) -> LiveStartSnapshot:
+        """Reserve the exact start without making the goal executable."""
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(_LIVE_START_OWNED, (operation_id, owner, owner)).fetchone()
+            if prior is not None:
+                return decode_live_start_snapshot(prior, **address)
+            if conn.execute(
+                "SELECT 1 FROM goal_mutation_receipts WHERE kind='external_live_start' AND operation_id=?",
+                (operation_id,),
+            ).fetchone():
+                raise LiveStartConflict
+            now = time.time()
+            goal = conn.execute(
+                "INSERT INTO goals(title,description,status,created_at,updated_at,owner,domain,connection_selection) "
+                "VALUES(?,?,'blocked',?,?,?,?,?)",
+                (_enc_field(title, "goals.title"), _enc_field(description, "goals.description"), now, now,
+                 owner, domain, _enc_field("", "goals.connection_selection")),
+            )
+            if goal.rowcount != 1:
+                raise RuntimeError("The live start could not be reserved.")
+            goal_id = int(goal.lastrowid)
+            saved = seal_live_start_receipt(receipt, goal_id=goal_id, bind_tenant=False, **address)
+            origin = conn.execute(
+                "INSERT INTO goal_origins(goal_id,kind,ref,created_at) VALUES(?,?,?,?)",
+                (goal_id, LIVE_START_PENDING_ORIGIN, agent_id, now),
+            )
+            stamped = conn.execute(
+                "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+                "VALUES(?,?,?,?,?,?,?)", (goal_id, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, saved, now),
+            )
+            if origin.rowcount != 1 or stamped.rowcount != 1:
+                raise RuntimeError("The live start could not be reserved.")
+            return LiveStartSnapshot(goal_id, receipt, "prepared", None)
+
+    def _get_live_start_receipt(self, *, agent_id: str, operation_id: str, request_hash: str) -> LiveStartSnapshot | None:
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        row = self._read_one(_LIVE_START_OWNED, (operation_id, owner, owner))
+        return decode_live_start_snapshot(row, agent_id=agent_id, operation_id=operation_id,
+                                          request_hash=request_hash) if row is not None else None
+
+    def _activate_live_external_goal(
+        self, goal_id: int, *, agent_id: str, operation_id: str, request_hash: str,
+        expected_receipt: str, response: str,
+    ) -> bool:
+        """Promote the exact prepared start after its audit is confirmed."""
+        self._live_start_scope(operation_id, request_hash)
+        owner = f"agent:{agent_id}"
+        address = {"agent_id": agent_id, "operation_id": operation_id, "request_hash": request_hash}
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(_LIVE_START_OWNED + " AND g.id=?", (operation_id, owner, owner, goal_id)).fetchone()
+            if row is None:
+                return False
+            prior = decode_live_start_snapshot(row, **address)
+            if prior.state != "prepared" or prior.receipt != expected_receipt:
+                return False
+            saved = seal_live_start_receipt(response, goal_id=goal_id, bind_tenant=False, **address)
+            now = time.time()
+            revision = max(row[2] + 0.000001, now)
+            goal = conn.execute(
+                "UPDATE goals SET status='active',heartbeat_at=?,updated_at=? "
+                "WHERE id=? AND owner=? AND status='blocked' AND heartbeat_at IS NULL AND updated_at=?",
+                (now, revision, goal_id, owner, row[2]),
+            )
+            origin = conn.execute(
+                "UPDATE goal_origins SET kind=? WHERE goal_id=? AND kind=? AND ref=?",
+                (LIVE_RUN_ORIGIN_KIND, goal_id, LIVE_START_PENDING_ORIGIN, agent_id),
+            )
+            stamped = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=?,created_at=? "
+                "WHERE goal_id=? AND kind=? AND operation_id=? AND actor=? AND request_hash=? "
+                "AND receipt=? AND created_at=?",
+                (saved, revision, goal_id, LIVE_START_RECEIPT_KIND, operation_id, owner, request_hash, row[7], row[8]),
+            )
+            if goal.rowcount != 1 or origin.rowcount != 1 or stamped.rowcount != 1:
+                raise RuntimeError("The live start could not be activated.")
+            conn.execute("DELETE FROM signoffs WHERE goal_id=?", (goal_id,))
+            self._goal_changed(goal_id)
+            return True
+
+    @staticmethod
+    def _locked_live_external_goal(conn: sqlite3.Connection, goal_id: int, agent_id: str,
+                                   *, with_title: bool = False):
+        # Hold the writer reservation before reading ownership or freshness.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        fields = "g.heartbeat_at, g.title" if with_title else "g.heartbeat_at"
+        return conn.execute(
+            f"SELECT {fields} FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
+            "WHERE g.id=? AND g.owner=? AND o.kind=? AND o.ref=? AND " + _UNFINISHED_EXTERNAL_RUN,
+            (goal_id, f"agent:{agent_id}", LIVE_RUN_ORIGIN_KIND, agent_id,
+             LIVE_FINISH_RECEIPT_KIND, LIVE_RUN_EXPIRY_KIND),
+        ).fetchone()
+
+    def _live_expiry_workspace_binding(self) -> str:
+        from .paths import current_tenant_id_strict
+
+        tenant = current_tenant_id_strict()
+        if tenant != self._event_admission_tenant:
+            raise ValueError("The live expiry workspace could not be confirmed.")
+        return live_expiry_workspace_binding(tenant)
+
+    def _mark_live_external_expired(self, conn: sqlite3.Connection, goal_id: int, agent_id: str,
+                                    now: float, *, workspace_binding: str, signing_required: bool) -> None:
+        """Commit stop, Operating Record event and pending audit together."""
+        owner = f"agent:{agent_id}"
+        changed = conn.execute(
+            "UPDATE goals SET status='blocked', completed_at=NULL, result=?, "
+            "updated_at=MAX(updated_at + 0.000001, ?) WHERE id=? AND owner=? AND status='active'",
+            (_enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goals.result"), now, goal_id, owner),
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("The live run expiry could not be saved.")
+        conn.execute("DELETE FROM signoffs WHERE goal_id=?", (goal_id,))
+        event = conn.execute(
+            "INSERT INTO goal_events(goal_id, agent, kind, content, ts) VALUES(?, ?, ?, ?, ?)",
+            (goal_id, "external_agents", LIVE_RUN_EXPIRY_KIND,
+             _enc_field(LIVE_RUN_EXPIRY_MESSAGE, "goal_events.content"), now),
+        )
+        if event.rowcount != 1 or event.lastrowid is None:
+            raise RuntimeError("The live run expiry event could not be saved.")
+        audit = conn.execute(
+            "INSERT INTO goal_mutation_receipts(goal_id,kind,operation_id,actor,request_hash,receipt,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (goal_id, LIVE_EXPIRY_RECEIPT_KIND, str(event.lastrowid), owner, workspace_binding,
+             live_expiry_pending_state(signing_required), now),
+        )
+        if audit.rowcount != 1:
+            raise RuntimeError("The live run expiry audit could not be staged.")
+        self._goal_changed(goal_id)
+
+    def _heartbeat_live_external_goal(self, goal_id: int, *, agent_id: str, window: float,
+                                      expiry_signing_required: bool = True) -> str:
+        workspace_binding = self._live_expiry_workspace_binding() if window > 0 else None
+        with self._writing() as conn:
+            row = self._locked_live_external_goal(conn, goal_id, agent_id)
+            if row is None or not valid_heartbeat(row[0]):
+                return "inactive"
+            now = time.time()
+            if workspace_binding is not None and row[0] <= now - window:
+                from .agent_trust import valid_agent_id
+
+                if not valid_agent_id(agent_id):
+                    return "inactive"
+                self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                 signing_required=expiry_signing_required)
+                return "expired"
+            conn.execute("UPDATE goals SET heartbeat_at=MAX(heartbeat_at, ?) WHERE id=?", (now, goal_id))
+            return "live"
+
+    def _expire_live_external_goals(self, *, window: float, limit: int = 50,
+                                    expiry_signing_required: bool = True) -> int:
+        """Stop at most one batch of overdue marked runs in this workspace."""
+        from .agent_trust import valid_agent_id
+
+        bound_limit = max(0, min(int(limit), 50))
+        if not 0 < window < float("inf") or not bound_limit:
+            return 0
+        workspace_binding = self._live_expiry_workspace_binding()
+        with self._writing() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            rows = conn.execute(
+                "SELECT g.id,o.ref FROM goals g JOIN goal_origins o ON o.goal_id=g.id "
+                "WHERE o.kind=? AND 'agent:' || o.ref=g.owner AND g.heartbeat_at>0 "
+                "AND length(o.ref)<=64 AND o.ref GLOB '[a-z0-9]*' AND o.ref NOT GLOB '*[^a-z0-9._-]*' "
+                "AND instr(o.ref,char(0))=0 "
+                "AND g.heartbeat_at<=? AND " + _UNFINISHED_EXTERNAL_RUN +
+                " ORDER BY g.heartbeat_at, g.id LIMIT ?",
+                (LIVE_RUN_ORIGIN_KIND, now - window, LIVE_FINISH_RECEIPT_KIND,
+                 LIVE_RUN_EXPIRY_KIND, bound_limit),
+            ).fetchall()
+            expired = 0
+            for goal_id, agent_id in rows:
+                if valid_agent_id(agent_id):
+                    self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                     signing_required=expiry_signing_required)
+                    expired += 1
+            return expired
+
+    def _pending_live_expiry_audits(
+        self, *, after: tuple[int, str] | None = None, limit: int = 8,
+    ) -> tuple[list[LiveExpiryAuditReceipt], tuple[int, str] | None]:
+        """Inspect one bounded workspace page, including unreadable candidates."""
+        bound_limit = live_expiry_page_limit(after, limit)
+        if not bound_limit:
+            return [], None
+        keyset = " AND (goal_id,operation_id)>(?,?)" if after is not None else ""
+        rows = self._read_all(
+            "WITH pending AS (SELECT goal_id,operation_id,actor,created_at,receipt FROM goal_mutation_receipts "
+            f"WHERE {LIVE_EXPIRY_PENDING} AND request_hash=?{keyset} ORDER BY goal_id,operation_id LIMIT ?) "
+            "SELECT p.goal_id,p.operation_id,p.actor,p.created_at,p.receipt,e.id,e.ts FROM pending p "
+            "LEFT JOIN goals g ON g.id=p.goal_id "
+            "LEFT JOIN goal_events e ON e.id=CAST(p.operation_id AS INTEGER) AND e.goal_id=g.id "
+            "AND e.kind=? AND e.agent='external_agents' ORDER BY p.goal_id,p.operation_id",
+            (self._live_expiry_workspace_binding(), *(after or ()), bound_limit + 1, LIVE_RUN_EXPIRY_KIND),
+        )
+        return decode_live_expiry_audit_page(rows, bound_limit)
+
+    def _set_live_expiry_audit_state(self, receipt: LiveExpiryAuditReceipt, state: str) -> bool:
+        if not valid_live_expiry_audit_receipt(receipt):
+            return False
+        workspace_binding = self._live_expiry_workspace_binding()
+        with self._writing() as conn:
+            changed = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=? WHERE goal_id=? AND kind=? AND operation_id=? "
+                "AND actor=? AND request_hash=? AND receipt=? AND created_at=? "
+                "AND EXISTS (SELECT 1 FROM goal_events e JOIN goals g ON g.id=e.goal_id "
+                "WHERE e.id=? AND g.id=goal_mutation_receipts.goal_id "
+                "AND e.kind=? AND e.agent='external_agents' AND e.ts=goal_mutation_receipts.created_at)",
+                (state, receipt.goal_id, LIVE_EXPIRY_RECEIPT_KIND, str(receipt.event_id), f"agent:{receipt.agent_id}",
+                 workspace_binding, live_expiry_pending_state(receipt.signing_required),
+                 receipt.occurred_at, receipt.event_id, LIVE_RUN_EXPIRY_KIND),
+            )
+            return changed.rowcount == 1
+
+    def _require_live_expiry_audit_signing(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_PENDING_SIGNED)
+
+    def _ack_live_expiry_audit(self, receipt: LiveExpiryAuditReceipt) -> bool:
+        return self._set_live_expiry_audit_state(receipt, LIVE_EXPIRY_DELIVERED)
+
+    def _list_live_external_goals(self, agent_id: str) -> list:
+        """Read the latest live or idle-stopped records for the exact agent."""
+        return self._read_all(
+            "SELECT g.id, g.heartbeat_at, MAX(e.ts) AS expired_at FROM goals g "
+            "JOIN goal_origins o ON o.goal_id=g.id "
+            "LEFT JOIN goal_events e ON e.goal_id=g.id AND e.kind=? "
+            "WHERE o.kind=? AND o.ref=? AND g.owner=? AND g.status IN ('active', 'blocked') "
+            "GROUP BY g.id HAVING (g.status='active' AND MAX(e.ts) IS NULL AND NOT EXISTS "
+            "(SELECT 1 FROM goal_mutation_receipts r WHERE r.goal_id=g.id AND r.kind=?)) "
+            "OR (g.status='blocked' AND MAX(e.ts) IS NOT NULL) ORDER BY g.id DESC LIMIT 10",
+            (LIVE_RUN_EXPIRY_KIND, LIVE_RUN_ORIGIN_KIND, agent_id, f"agent:{agent_id}", LIVE_FINISH_RECEIPT_KIND),
+        )
+
+    def _finish_live_external_goal(
+        self, goal_id: int, *, agent_id: str, summary: str, outcome: str,
+        steps: list[str], cost_dollars: float, input_tokens: int,
+        output_tokens: int, tool_calls: int, request_hash: str,
+        operation_id: str = "v1", receipt: str = "null", heartbeat_window: float = 0.0,
+        expiry_signing_required: bool = True,
+    ) -> bool:
+        """Commit the terminal run with a pending finish receipt."""
+        if outcome not in {"success", "failure"}:
+            raise ValueError("invalid live run outcome")
+        owner = f"agent:{agent_id}"
+        workspace_binding = self._live_expiry_workspace_binding() if heartbeat_window > 0 else None
+        with self._writing() as conn:
+            row = self._locked_live_external_goal(conn, goal_id, agent_id, with_title=not summary)
+            if row is None or not valid_heartbeat(row[0]):
+                return False
+            now = time.time()
+            if workspace_binding is not None and row[0] <= now - heartbeat_window:
+                from .agent_trust import valid_agent_id
+
+                if valid_agent_id(agent_id):
+                    self._mark_live_external_expired(conn, goal_id, agent_id, now, workspace_binding=workspace_binding,
+                                                     signing_required=expiry_signing_required)
+                return False
+            result = summary
+            if not result:
+                title = _dec_field(row[1], context="goals.title")
+                if title is None or title == _UNSEALED_WITHHELD:
+                    from .crypto_at_rest import EncryptionUnavailable
+
+                    raise EncryptionUnavailable("The saved run title could not be read.")
+                result = title
+            for step in steps:
+                self.append_event(goal_id, owner, "status", step)
+            episode_id = self.start_episode(goal_id)
+            self.end_episode(
+                episode_id, result, outcome,
+                cost_dollars=cost_dollars, input_tokens=input_tokens,
+                output_tokens=output_tokens, tool_calls=tool_calls,
+            )
+            self.set_goal_status(goal_id, "done" if outcome == "success" else "blocked", result=result)
+            # Bind the receipt to the actual monotonic goal version, not the
+            # wall clock. A later edit or reopen invalidates the old receipt.
+            saved = conn.execute(
+                "INSERT INTO goal_mutation_receipts(goal_id, kind, operation_id, actor, "
+                "request_hash, receipt, created_at) "
+                "SELECT id, ?, ?, ?, ?, ?, updated_at FROM goals WHERE id=?",
+                (LIVE_FINISH_RECEIPT_KIND, operation_id, owner, request_hash, receipt, goal_id),
+            )
+            if saved.rowcount != 1:
+                raise RuntimeError("The live finish receipt could not be saved.")
+            return True
+
+    def _get_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str, operation_id: str = "v1",
+    ) -> str | None:
+        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND
+
+        row = self._read_one(
+            "SELECT r.receipt FROM goal_mutation_receipts r JOIN goals g ON g.id=r.goal_id "
+            "WHERE g.id=? AND g.owner=? AND g.status IN ('done', 'blocked') AND g.updated_at=r.created_at "
+            "AND r.kind=? AND r.operation_id=? AND r.actor=g.owner AND r.request_hash=?",
+            (goal_id, f"agent:{agent_id}", LIVE_FINISH_RECEIPT_KIND, operation_id, request_hash),
+        )
+        return row[0] if row is not None else None
+
+    def _complete_live_finish_receipt(
+        self, goal_id: int, *, agent_id: str, request_hash: str, response: str,
+        expected_receipt: str = "null", operation_id: str = "v1",
+    ) -> bool:
+        from .goal_mutations import LIVE_FINISH_RECEIPT_KIND
+
+        with self._writing() as conn:
+            written = conn.execute(
+                "UPDATE goal_mutation_receipts SET receipt=? "
+                "WHERE goal_id=? AND kind=? AND operation_id=? AND actor=? AND request_hash=? "
+                "AND receipt=? AND EXISTS (SELECT 1 FROM goals g "
+                "WHERE g.id=goal_mutation_receipts.goal_id AND g.owner=goal_mutation_receipts.actor "
+                "AND g.status IN ('done', 'blocked') AND g.updated_at=goal_mutation_receipts.created_at)",
+                (response, goal_id, LIVE_FINISH_RECEIPT_KIND, operation_id,
+                 f"agent:{agent_id}", request_hash, expected_receipt),
+            )
+            return written.rowcount == 1
+
     # ---- projects ("matters"): a workspace grouping related goals ----------
 
     # -- backend-portable raw reads ------------------------------------------
@@ -1886,6 +2340,10 @@ class WorldModel:
                         )
                         conn.execute("DELETE FROM signoffs WHERE goal_id=?", (int(goal_id),))
             if not legacy_refused:
+                start_guard = _NOT_STAGED_LIVE_START if status in {"pending", "active", "running"} else ""
+                params = (status, now, status, now, _enc_field(result, "goals.result"), goal_id, status)
+                if start_guard:
+                    params += (LIVE_START_PENDING_ORIGIN,)
                 cur = conn.execute(
                 "UPDATE goals SET completed_at = CASE WHEN ? <> 'done' THEN NULL "
                 "WHEN status = 'done' THEN completed_at "
@@ -1893,8 +2351,8 @@ class WorldModel:
                 "status = ?, updated_at = MAX(updated_at + 0.000001, ?), "
                 "result = COALESCE(?, result) WHERE id = ? "
                 # A finished task stays finished: a late cancel changes nothing.
-                "AND NOT (status = 'done' AND ? = 'cancelled')",
-                (status, now, status, now, _enc_field(result, "goals.result"), goal_id, status),
+                "AND NOT (status = 'done' AND ? = 'cancelled')" + start_guard,
+                params,
                 )
                 self._goal_changed(goal_id)
             # A sign-off is authority over one immutable terminal payload, not
@@ -1929,6 +2387,8 @@ class WorldModel:
         if expected_owner is not None:
             sql += " AND owner = ?"
             params += (str(expected_owner),)
+        sql += _NOT_STAGED_LIVE_START
+        params += (LIVE_START_PENDING_ORIGIN,)
         with execution_binding_lock(self, goal_id) as binding_locked, self._writing() as conn:
             owner_clause = " AND g.owner=?" if expected_owner is not None else ""
             legacy = conn.execute(
@@ -2306,7 +2766,7 @@ class WorldModel:
     ) -> ApprovalAuditEvent | None:
         row = self._read_one(
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             "WHERE event_id = ?",
             (str(event_id),),
         )
@@ -2321,7 +2781,7 @@ class WorldModel:
         """Undelivered approval audit events, oldest first."""
         sql = (
             "SELECT event_id, approval_id, status, decided_by, final_status, "
-            "created_at, delivered_at FROM approval_audit_outbox "
+            "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
             "WHERE delivered_at IS NULL"
         )
         params: tuple[Any, ...] = ()
@@ -2358,6 +2818,7 @@ class WorldModel:
         decided_by: str,
         reviewed_card: dict | None = None,
         effect_guard=None,
+        rejection_reason: str | None = None,
     ) -> ApprovalAuditEvent | None:
         """Atomically accept a vote and queue its signed-audit delivery.
 
@@ -2373,6 +2834,7 @@ class WorldModel:
         """
         if status not in ("approved", "denied"):
             raise ValueError("status must be 'approved' or 'denied'")
+        _check_approval_rejection_reason(status, rejection_reason)
         approver = (decided_by or "").strip()
         if not approver:
             return None
@@ -2412,7 +2874,7 @@ class WorldModel:
 
             prior = conn.execute(
                 "SELECT event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at FROM approval_audit_outbox "
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                 "WHERE event_id = ?",
                 (event_id,),
             ).fetchone()
@@ -2496,7 +2958,7 @@ class WorldModel:
                     )
                 prior = conn.execute(
                     "SELECT event_id, approval_id, status, decided_by, final_status, "
-                    "created_at, delivered_at FROM approval_audit_outbox "
+                    "created_at, delivered_at, review_revision, acknowledgement, rejection_reason FROM approval_audit_outbox "
                     "WHERE event_id = ?",
                     (event_id,),
                 ).fetchone()
@@ -2539,10 +3001,14 @@ class WorldModel:
                     if approved >= required:
                         final_status = "approved"
 
+            review_revision = reviewed_card.get("receipt_revision") if reviewed_card is not None else None
+            acknowledgement = reviewed_card.get("acknowledgement") if review_revision and status == "approved" else None
+            stored_reason = _store_approval_rejection_reason(rejection_reason, event_id)
             conn.execute(
                 "INSERT INTO approval_audit_outbox("
                 "event_id, approval_id, status, decided_by, final_status, "
-                "created_at, delivered_at) VALUES(?, ?, ?, ?, ?, ?, NULL)",
+                "created_at, delivered_at, review_revision, acknowledgement, rejection_reason) "
+                "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
                 (
                     event_id,
                     int(approval_id),
@@ -2550,6 +3016,9 @@ class WorldModel:
                     approver,
                     final_status,
                     now,
+                    review_revision,
+                    acknowledgement,
+                    stored_reason,
                 ),
             )
             result = ApprovalAuditEvent(
@@ -2560,6 +3029,9 @@ class WorldModel:
                 final_status=final_status,
                 created_at=now,
                 delivered_at=None,
+                review_revision=review_revision,
+                acknowledgement=acknowledgement,
+                _stored_rejection_reason=stored_reason,
             )
             self._check_effect_guard(effect_guard)
             return result
@@ -2671,6 +3143,13 @@ class WorldModel:
             )[0]
         )
         return _approval_state_view(appr, approvers, audit_pending)
+
+    def approval_decision_summary(self, approval_id: int) -> dict | None:
+        """Read existing vote progress for a post-decision channel response."""
+        state = self.approval_state(approval_id)
+        if state is None:
+            return None
+        return {key: state[key] for key in ("status", "approvals_required", "approved_count")}
 
     def pending_approval_signoffs(self, approval_ids: list[int]) -> dict[int, list[str]]:
         """Approved votes for the requested rows that are still pending."""

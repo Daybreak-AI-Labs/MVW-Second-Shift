@@ -1,7 +1,7 @@
 """Domain records shared by world-store adapters. SQL and tenancy remain backend-owned."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -71,6 +71,18 @@ class ApprovalAuditEvent:
     final_status: str | None
     created_at: float
     delivered_at: float | None
+    # An opaque receipt for a reviewed vote, absent for native and older votes.
+    review_revision: str | None = None
+    # The risk acknowledged on a reviewed approval, never the text typed.
+    acknowledgement: str | None = None
+    # Receipt reads do not open this value. Only audit delivery needs the reason.
+    _stored_rejection_reason: str | None = field(default=None, repr=False)
+
+    @property
+    def rejection_reason(self) -> str | None:
+        from .world_model import _read_approval_rejection_reason
+
+        return _read_approval_rejection_reason(self._stored_rejection_reason, self.event_id)
 
     def matches(self, approval_id: int, status: str, decided_by: str) -> bool:
         """Whether this row is the exact vote represented by its stable id."""

@@ -942,7 +942,8 @@
     .mv-form__title { margin: 0 0 var(--space-3); font-size: var(--text-lg); }
     .mv-form__field { margin-bottom: var(--space-3); }
     .mv-form__field > label { display: block; font-size: var(--text-sm); margin-bottom: var(--space-1); }
-    .mv-form__field input.input, .mv-form__field select { width: 100%; }
+    .mv-form__field input.input, .mv-form__field textarea.input, .mv-form__field select { width: 100%; }
+    .mv-form__field textarea.input { resize: vertical; }
     .mv-form__check { display: flex; align-items: center; gap: var(--space-2); }
     .mv-form__help { color: var(--muted); font-size: var(--text-xs); margin-top: var(--space-0-5); }
     /* "Required" beside the label of a [required] field (added by second-shift-ui.js). */
@@ -2412,3 +2413,31 @@ body.glass-on:not(.theme-hicontrast) .settings-platform-card {
   .settings-workspace--interactive .settings-navigation-list { display: none; }
   .settings-workspace--interactive .settings-navigation-select { display: grid; gap: var(--space-1); }
 }
+
+/* Exact agent lookup in the shared Copilot surface. */
+.workspace-copilot__panel { box-sizing: border-box; }
+.workspace-copilot__panel[hidden], .workspace-copilot__panel [hidden] { display: none !important; }
+.workspace-copilot__header, .workspace-copilot__find {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.workspace-copilot__header { justify-content: space-between; }
+.workspace-copilot__links { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.workspace-copilot h2, .workspace-copilot h3 { margin: 0; }
+.workspace-copilot__panel form, .workspace-copilot__record,
+.workspace-copilot__controls, .workspace-copilot__controls label {
+  display: grid;
+  gap: var(--space-2);
+}
+.workspace-copilot__find .input { min-width: 0; flex: 1 1 auto; }
+.workspace-copilot__find button { flex-shrink: 0; }
+.workspace-copilot__record {
+  margin-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+  padding-block-start: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.workspace-copilot__record p, .workspace-copilot__status { margin: 0; }
+.workspace-copilot__status { margin-block-start: var(--space-2); }
+.workspace-copilot__record .btn { justify-self: start; }

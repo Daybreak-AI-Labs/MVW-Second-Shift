@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import multiprocessing
@@ -26,6 +27,8 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 OP_NAMES = ("Home", "Outside agents", "Approvals", "Screen", "Report run", "Teams card")
+LISTENER_MODES = ("fixture", "native-shared", "native-per-worker")
+NATIVE_READY_HEADER = "X-Second-Shift-Benchmark-Worker"
 BOT_ID = "0f0f0f0f-1111-2222-3333-444444444444"
 TENANT_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 TEAMS_ACTOR = "11111111-aaaa-aaaa-aaaa-111111111111"
@@ -140,6 +143,25 @@ def benchmark_app():
     return app
 
 
+def _with_worker_readiness(app):
+    """Identify the ready PID in the local benchmark without changing the app's probes."""
+    from starlette.datastructures import MutableHeaders
+
+    async def native_app(scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "GET" or scope.get("path") != "/readyz":
+            await app(scope, receive, send)
+            return
+
+        async def send_ready(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                MutableHeaders(scope=message)[NATIVE_READY_HEADER] = str(os.getpid())
+            await send(message)
+
+        await app(scope, receive, send_ready)
+
+    return native_app
+
+
 def seed_people(population):
     """Prepopulate the real indexed identity and sign-out stores."""
     from maverick import teams_identity
@@ -192,15 +214,75 @@ def seed_recorders(count):
     return recorders
 
 
-def run_app(pipe, directory, dsn, people, pool_size, workers=1, population=0, recorders=0):
-    """Run the normal app, bound only to loopback, using synthetic identities."""
-    with socket.socket() as listener:
+@contextmanager
+def _benchmark_listener(workers):
+    # Match asyncio's host/port socket for one worker and Uvicorn's parent
+    # socket for multiple workers. Leave listen() to post-lifespan startup.
+    protocol = socket.IPPROTO_TCP if workers == 1 else 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, protocol) as listener:
         listener.bind(("127.0.0.1", 0))
-        listener.listen(4096)
-        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        yield listener
+
+
+def _serve_benchmark(listener, workers):
+    import uvicorn
+    from uvicorn.config import STARTUP_FAILURE
+    from uvicorn.supervisors import Multiprocess
+
+    config = uvicorn.Config("tools.load_check:benchmark_app", factory=True, workers=workers,
+                            backlog=4096, access_log=False, log_level="error", lifespan="on")
+    server = uvicorn.Server(config)
+    if workers == 1:
+        server.run(sockets=[listener])
+        if not server.started:
+            raise SystemExit(STARTUP_FAILURE)
+        return
+
+    listener.set_inheritable(True)
+    # Older supported Uvicorn versions take the worker's serve callable.
+    options = {"target": server.run} if "target" in inspect.signature(Multiprocess).parameters else {}
+    Multiprocess(config, sockets=[listener], **options).run()
+
+
+def _serve_native_benchmark(port, workers, listener_mode):
+    """Run the product CLI with its local synthetic ASGI fixture."""
+    from unittest.mock import patch
+
+    import uvicorn
+
+    from maverick_dashboard import app as dashboard
+    from maverick_dashboard import worker_listener
+    from maverick_dashboard.worker_coordination import WORKER_COUNT
+
+    def with_fixture(native_launch):
+        def launch(_target, **options):
+            # Uvicorn can otherwise write access logs to the JSON startup pipe.
+            options["log_level"] = "warning"
+            return native_launch("tools.load_check_native:app", **options)
+
+        return launch
+
+    argv = ["second-shift", "--host", "127.0.0.1", "--port", str(port)]
+    if listener_mode == "native-per-worker":
+        argv.append("--per-worker-listeners")
+    with (
+        patch.object(sys, "argv", argv),
+        patch.dict(os.environ, {WORKER_COUNT: str(workers)}),
+        patch.object(uvicorn, "run", with_fixture(uvicorn.run)),
+        patch.object(worker_listener, "serve", with_fixture(worker_listener.serve)),
+    ):
+        dashboard.main()
+
+
+def run_app(pipe, directory, dsn, people, pool_size, workers=1, population=0, recorders=0, *, listener_mode="fixture"):
+    """Run the normal app, bound only to loopback, using synthetic identities."""
+    if listener_mode not in LISTENER_MODES:
+        raise ValueError("Choose a supported benchmark listener mode.")
+    with _benchmark_listener(workers) as listener:
+        port = listener.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
         session_secret = configure_app(directory, origin, dsn, pool_size, recorders)
 
-        import uvicorn
         from starlette.requests import Request
 
         from maverick import record_documents, teams_identity
@@ -233,9 +315,12 @@ def run_app(pipe, directory, dsn, people, pool_size, workers=1, population=0, re
         # The setup process uses the same synthetic signer as its fresh workers.
         if workers > 1:
             os.environ["MAVERICK_AUDIT_SIGNING_KEY"] = signing_key
-        with supervisor(workers):
-            uvicorn.run("tools.load_check:benchmark_app", factory=True, workers=workers, fd=listener.fileno(),
-                        backlog=4096, access_log=False, log_level="error", lifespan="on")
+        if listener_mode == "fixture":
+            with supervisor(workers):
+                _serve_benchmark(listener, workers)
+            return
+    # Native launchers bind their own socket after the reservation is closed.
+    _serve_native_benchmark(port, workers, listener_mode)
 
 
 def expect(response, status, name):

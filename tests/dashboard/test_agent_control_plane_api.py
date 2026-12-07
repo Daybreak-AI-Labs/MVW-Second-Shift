@@ -407,11 +407,12 @@ def test_bulk_select_then_resume_uses_a_snapshot_pinned_tenant_roster(monkeypatc
     )
     assert suspended.status_code == 200, suspended.text
 
-    selected = client.post(f"{BASE}/bulk/select", json={"tenant": "tenant-a"})
+    selected = client.post(f"{BASE}/bulk/select", json={"tenant": "tenant-a", "verb": "resume"})
     assert selected.status_code == 200, selected.text
     selection = selected.json()
     assert selection["schema"] == "second-shift.agent-control-plane-selection.v1"
     assert selection["tenant"] == "tenant-a"
+    assert selection["verb"] == "resume"
     assert selection["principals"] == ["user:fleet-one"]
 
     resumed = client.post(
@@ -432,7 +433,7 @@ def test_bulk_action_refuses_a_stale_snapshot_before_any_action(monkeypatch):
         f"{BASE}/agents/user:fleet-one/suspend",
         json={"reason": "operator review"},
     ).status_code == 200
-    selected = client.post(f"{BASE}/bulk/select", json={"tenant": "tenant-a"})
+    selected = client.post(f"{BASE}/bulk/select", json={"tenant": "tenant-a", "verb": "resume"})
     assert selected.status_code == 200, selected.text
     assert client.post(
         f"{BASE}/agents/user:fleet-two/suspend",
@@ -445,7 +446,7 @@ def test_bulk_action_refuses_a_stale_snapshot_before_any_action(monkeypatch):
     )
 
     assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"] == "control plane operation was refused"
+    assert refused.json()["detail"] == "The group or its pauses changed. Review the group again."
     assert is_revoked("user:fleet-one")
 
 

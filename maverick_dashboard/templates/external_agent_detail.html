@@ -5,7 +5,7 @@
 {% from "_back_link.html" import back_link with context %}
   {% set _LIFECYCLE = {'active': 'Active', 'suspended': 'Paused', 'revoked': 'Access blocked', 'contained': 'Blocked for rule breaks', 'expired': 'Access expired'} %}
   <h1 class="page-title">{{ _name }}</h1>
-  <p class="page-subtitle">{{ a.platform_label }}{% if a.description %} · {{ a.id }}{% endif %} · {{ back_link('/external-agents', 'Outside agents') }}</p>
+  <p class="page-subtitle">{{ a.platform_label }}{% if a.id != _name %} · {{ a.id }}{% endif %} · {{ back_link('/external-agents', 'Outside agents') }}</p>
 
   <div class="panel">
     <p style="margin: 0 0 var(--space-3);">
@@ -95,6 +95,27 @@
   </div>
   {% endif %}
 
+  {% if a.live_runs %}
+  <section class="panel" id="outside-agent-live-runs" aria-labelledby="outside-agent-live-runs-title">
+    <h2 id="outside-agent-live-runs-title" style="margin-top:0">Live run status</h2>
+    <p class="muted">Expired runs are not counted as completed tasks.</p>
+    <table>
+      <thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Last check-in</th></tr></thead>
+      <tbody>
+        {% for run in a.live_runs %}
+        <tr>
+          <th scope="row">Task {{ run.goal_id }}</th>
+          <td>{% if run.state == 'live' %}<span class="badge active">Active</span>
+              {% else %}<span class="badge failure">Expired</span>
+              <br><small class="muted">Stopped checking in. Expiry recorded {{ run.expired_at | datetime }}.</small>{% endif %}</td>
+          <td>{{ run.heartbeat_at | datetime }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
   <div class="panel">
     <h2 style="margin-top:0">Recent tasks</h2>
     {% if a.episodes %}
@@ -115,8 +136,8 @@
     </table>
     {% else %}
     <div class="mv-empty">
-      <p class="mv-empty__title">No tasks yet</p>
-      <p class="mv-empty__body">When the agent reports work, or starts a live task, it shows up here.</p>
+      <p class="mv-empty__title">No task reports yet</p>
+      <p class="mv-empty__body">Results appear here when the agent reports a finished task.</p>
       <a class="btn btn--ghost" href="/external-agents">Back to outside agents</a>
     </div>
     {% endif %}

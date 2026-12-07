@@ -3,10 +3,12 @@
    access, remove. Each asks first and explains the result in plain words. #}
 <div class="panel" id="xa-token-panel" hidden>
   <h2 style="margin-top:0">Your new access key — copy it now</h2>
+  <p id="xa-token-target"></p>
   <p class="muted">You won’t see it again. Paste it into the place your platform keeps secrets, never into the agent’s instructions. Creating another key replaces this one straight away.</p>
   <p><code id="xa-token" style="word-break: break-all;"></code></p>
   <button type="button" class="btn" id="xa-token-copy">Copy the key</button>
 </div>
+<script nonce="{{ csp_script_nonce }}" src="{{ asset('second-shift-external-agent-key.js') }}"></script>
 <script nonce="{{ csp_script_nonce }}">
 (function () {
   async function call(url, opts, okMsg, reload, what) {
@@ -21,23 +23,19 @@
   function label(b) { return b.getAttribute("data-xa-label") || "this agent"; }
   var copyBtn = document.getElementById("xa-token-copy");
   if (copyBtn) copyBtn.addEventListener("click", function () {
-    window.mvCopy(document.getElementById("xa-token").textContent);
+    var token = document.getElementById("xa-token").textContent;
+    if (token) window.mvCopy(token);
   });
   function bind(root) {
   root.querySelectorAll("[data-xa-mint]").forEach(function (b) {
-    b.addEventListener("click", async function () {
-      var id = b.getAttribute("data-xa-mint");
-      if (!(await window.mvConfirm("Create a new access key for " + label(b) + "? Any older key stops working straight away.", { okText: "Create key" }))) return;
-      var out = await call("/api/v1/external-agents/" + encodeURIComponent(id) + "/credentials", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ surface: "rest" }),
-      }, "Access key created — copy it now.", false, "create the access key");
-      if (out && out.token) {
-        var panel = document.getElementById("xa-token-panel");
-        document.getElementById("xa-token").textContent = out.token;
-        panel.hidden = false;
-        panel.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
+    window.xaBindAccessKey(b, function () {
+      return {id: b.dataset.xaMint, label: label(b)};
+    }, function (token, agent) {
+      var panel = document.getElementById("xa-token-panel");
+      document.getElementById("xa-token-target").textContent = agent + " · REST access key";
+      document.getElementById("xa-token").textContent = token;
+      panel.hidden = false;
+      panel.scrollIntoView({behavior: "smooth", block: "center"});
     });
   });
   root.querySelectorAll("[data-xa-release]").forEach(function (b) {

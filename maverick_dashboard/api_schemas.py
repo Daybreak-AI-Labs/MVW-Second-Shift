@@ -5,6 +5,8 @@ Importing here changes no behavior: these are pure data schemas.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -39,10 +41,29 @@ class ExternalAgentIn(BaseModel):
     # The agent's record on its home platform, "<platform check>:<id>". None keeps
     # the stored link on re-enrollment and "" removes it.
     external_ref: str | None = Field(default=None, max_length=300)
+    discovery_revision: str | None = Field(default=None, strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    enrollment_id: str | None = Field(default=None, strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+    enrollment_mode: Literal["manual"] | None = None
+    enrollment_edit_revision: str | None = Field(
+        default=None, strict=True, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$",
+    )
     # The risk rating from which a person must approve this agent's actions ("" removes
     # it), and which starter rule set the form began from.
     approval_at: str | None = Field(default=None, pattern="^(low|medium|high|)$")
     starter: str | None = Field(default=None, max_length=32)
+
+
+class ExternalEnrollmentRecoveryIn(BaseModel):
+    """Resume one reviewed outside-agent enrollment."""
+
+    enrollment_id: str = Field(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+
+
+class ExternalCredentialRecoveryIn(BaseModel):
+    """Read back an access key issuance and finish its audit delivery."""
+
+    surface: str = Field(default="rest", pattern="^(rest|a2a|grpc|mcp)$")
+    issuance_id: str = Field(strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
 
 
 class ExternalCredentialIn(BaseModel):
@@ -51,7 +72,8 @@ class ExternalCredentialIn(BaseModel):
     ``approval_id`` replays a step-up mint approval when ``[external_agents]
     mint_approval`` gates the mint (one approval mints exactly one token)."""
     surface: str = Field(default="rest", pattern="^(rest|a2a|grpc|mcp)$")
-    approval_id: int | None = None
+    approval_id: int | None = Field(default=None, strict=True, ge=1, le=2_147_483_647)
+    issuance_id: str | None = Field(default=None, strict=True, min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
 
 
 class HaltIn(BaseModel):

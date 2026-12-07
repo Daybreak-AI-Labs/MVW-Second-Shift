@@ -5,12 +5,15 @@ Goals run through the shared BackgroundTask runner in ``maverick.runner``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import stat
 import time
+from functools import partial
 from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -20,13 +23,20 @@ from starlette.responses import JSONResponse
 from . import step_up
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
-from .api_schemas import ExternalAgentIn, ExternalCredentialIn, HaltIn, TrustRevokeIn
+from .api_schemas import (
+    ExternalAgentIn,
+    ExternalCredentialIn,
+    ExternalCredentialRecoveryIn,
+    ExternalEnrollmentRecoveryIn,
+    HaltIn,
+    TrustRevokeIn,
+)
 from .approval_decisions import (
     _audit_approval_decision,
     _record_vote_or_raise,
     _require_acknowledgement,
     _require_separate_approver,
-    _safe_action_label,
+    parse_rejection_reason,
     require_current_decision_card,
 )
 from .auth import (
@@ -931,24 +941,129 @@ async def trust_agent_revoke(request: Request, agent_id: str, payload: TrustRevo
 
 
 @router.get("/external-agents")
-async def external_agents_list(request: Request) -> dict:
+def external_agents_list(request: Request) -> dict:
     """The bring-your-own-agent roster: platform provenance, ownership,
     ceilings, lifecycle, reported spend, and which credential surfaces each
     agent holds (never token values)."""
     require_page_permission(request, "/external-agents")
     from maverick import external_agents as xa
 
-    return {"enabled": xa.enabled(), "status": xa.status(), "agents": xa.roster()}
+    agents = xa.roster()
+    return {"enabled": xa.enabled(), "status": xa.status(rows=agents), "agents": agents}
+
+
+def _check_external_discovery(payload: ExternalAgentIn, sidecar: dict[str, dict]) -> None:
+    """Read the saved discovery at the enrollment boundary, without a platform call."""
+    from maverick import external_agents as xa
+    from maverick import outside_roster
+    from maverick.config import config_source_errors, load_config, single_read
+
+    from .app import _platform_checks_view
+
+    with single_read(fresh=True):
+        load_config()
+        if config_source_errors():
+            raise xa.ExternalAgentsDependencyError("The platform settings could not be read.")
+        if not xa.enabled():
+            raise xa.DiscoveryEnrollmentConflict
+        claimed = frozenset(str(row.get("external_ref") or "").casefold() for row in sidecar.values()) - {""}
+        checks = _platform_checks_view(claimed)
+        if checks is None:
+            raise xa.ExternalAgentsDependencyError("The saved discovery could not be read.")
+        selected = next((row for row in outside_roster.eligible_discoveries(checks)
+                         if row["external_ref"] == payload.external_ref), None)
+        if (selected is None or outside_roster.CHECK_PLATFORMS.get(selected["platform"], "custom") != payload.platform
+                or not secrets.compare_digest(outside_roster.discovery_revision(selected), payload.discovery_revision)):
+            raise xa.DiscoveryEnrollmentConflict
+
+
+_ENROLLMENT_PRIVATE = {"Cache-Control": "private, no-store"}
+_ENROLLMENT_UNAVAILABLE = "The enrollment records could not be read or saved. Open Outside agents and try again."
+_ENROLLMENT_EDIT_CHANGED = "The agent enrollment changed. Refresh Outside agents and review it again."
+
+
+def external_enrollment_actor(request: Request) -> str:
+    """Bind a reviewed write to the signed caller or authorized admin mode."""
+    return caller_principal(request) or ("dashboard-token" if _dashboard_token() else "local-admin")
+
+
+def external_enrollment_browser_scope(actor: str) -> str:
+    from maverick.paths import current_tenant_id_strict
+
+    binding = json.dumps(["second-shift-discovery-enrollment", current_tenant_id_strict(), actor])
+    return hashlib.sha256(binding.encode()).hexdigest()
+
+
+def _require_enrollment_edit_page(request: Request) -> None:
+    from .app import require_page_visible
+    from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+    try:
+        require_permission(request, "admin")
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/external-agents")
+    except VisibilityStoreError as exc:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_ENROLLMENT_PRIVATE) from exc
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_ENROLLMENT_PRIVATE}
+        raise
+
+
+@router.get("/external-agents/{agent_id}/enrollment-edit")
+def external_agent_enrollment_edit(request: Request, agent_id: str, response: Response) -> dict:
+    """Open a private review of the exact enrolled agent the administrator selected."""
+    from maverick import external_agents as xa
+    from maverick.agent_trust import valid_agent_id
+    from maverick.config import single_read
+
+    with single_read(fresh=True):
+        _require_enrollment_edit_page(request)
+        if not valid_agent_id(agent_id):
+            raise HTTPException(422, "Enter one exact outside-agent ID.", headers=_ENROLLMENT_PRIVATE)
+        try:
+            review = xa.enrollment_edit_review(agent_id, external_enrollment_actor(request))
+        except xa.EnrollmentEditConflict as exc:
+            raise HTTPException(409, _ENROLLMENT_EDIT_CHANGED, headers=_ENROLLMENT_PRIVATE) from exc
+        except (xa.ExternalAgentsDependencyError, OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
+    response.headers.update(_ENROLLMENT_PRIVATE)
+    return review
 
 
 @router.post("/external-agents", status_code=201)
-async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> dict:
+async def external_agent_enroll(request: Request, payload: ExternalAgentIn, response: Response) -> dict:
     """Enroll an agent built on another platform (admin): trust entry +
     fleet-memory roster + platform metadata in one call."""
     require_permission(request, "admin")
     from maverick import connect_guide, starter_rules
     from maverick import external_agents as xa
 
+    reviewed = payload.discovery_revision is not None
+    manual = payload.enrollment_mode == "manual"
+    edit = None
+    if payload.enrollment_edit_revision is not None:
+        if reviewed or manual or payload.enrollment_id is not None:
+            raise HTTPException(422, "Review the edit separately from a new enrollment.", headers=_ENROLLMENT_PRIVATE)
+        response.headers.update(_ENROLLMENT_PRIVATE)
+        edit = xa.EnrollmentEdit(external_enrollment_actor(request), payload.enrollment_edit_revision,
+                                 partial(_require_enrollment_edit_page, request))
+    if manual and (payload.enrollment_id is None or reviewed):
+        raise HTTPException(422, "Review the manual enrollment and provide its enrollment reference.",
+                            headers=_ENROLLMENT_PRIVATE)
+    if payload.enrollment_id is not None and not (reviewed or manual):
+        raise HTTPException(422, "An enrollment reference requires a reviewed discovery.", headers=_ENROLLMENT_PRIVATE)
+    receipt = None
+    if reviewed or manual:
+        response.headers.update(_ENROLLMENT_PRIVATE)
+        reviewed_fields = payload.model_dump(
+            exclude_unset=True, exclude={"enrollment_id", "enrollment_mode", "enrollment_edit_revision"},
+        )
+        if manual:
+            reviewed_fields["external_ref"] = (payload.external_ref or "").strip()
+        digest = hashlib.sha256(json.dumps(reviewed_fields, sort_keys=True).encode()).hexdigest()
+        receipt = xa.DiscoveryEnrollment(payload.enrollment_id or secrets.token_hex(16),
+                                         external_enrollment_actor(request), digest,
+                                         mode="manual" if manual else "discovery")
     limits = {
         key: getattr(payload, key)
         for key in ("max_risk", "max_dollars", "expires_days", "budget_period", "approval_at")
@@ -958,11 +1073,12 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
             sent = {k: v for k, v in limits.items() if k in payload.model_fields_set}
             limits = starter_rules.resolve(payload.starter, sent)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail="That starter rule set does not exist.") from e
+            raise HTTPException(status_code=400, detail="That starter rule set does not exist.",
+                                headers=_ENROLLMENT_PRIVATE if receipt or edit else None) from e
     try:
-        out = xa.enroll(
-            payload.id,
-            payload.platform,
+        discovery_check = partial(_check_external_discovery, payload) if reviewed else None
+        out = await run_in_threadpool(
+            xa.enroll, payload.id, payload.platform,
             description=payload.description,
             owner=payload.owner,
             owner_object_id=payload.owner_object_id,
@@ -979,10 +1095,51 @@ async def external_agent_enroll(request: Request, payload: ExternalAgentIn) -> d
             external_ref=payload.external_ref,
             approval_at=limits["approval_at"],
             starter=payload.starter,
+            discovery_check=discovery_check,
+            discovery_receipt=receipt,
+            enrollment_edit=edit,
         )
+    except xa.EnrollmentEditConflict as exc:
+        raise HTTPException(409, _ENROLLMENT_EDIT_CHANGED, headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.DiscoveryEnrollmentConflict as exc:
+        raise HTTPException(409, str(exc), headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return {**out, "connection_gate": connect_guide.gate_for(payload.platform, payload.external_ref or "")}
+        if edit is not None:
+            raise HTTPException(400, "Check the agent details and review the edit again.", headers=_ENROLLMENT_PRIVATE) from e
+        raise HTTPException(status_code=400, detail=str(e), headers=_ENROLLMENT_PRIVATE if receipt else None) from e
+    except (OSError, RuntimeError, ValueError) as exc:
+        if edit is None:
+            raise
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
+    if out.get("status") == "pending":
+        response.status_code = 202
+        return out
+    platform, reference = ((out["platform"], out["external_ref"]) if manual or edit
+                           else (payload.platform, payload.external_ref or ""))
+    return {**out, "connection_gate": connect_guide.gate_for(platform, reference)}
+
+
+@router.post("/external-agents/{agent_id}/enrollment/recover")
+async def external_agent_enrollment_recover(request: Request, agent_id: str,
+                                            payload: ExternalEnrollmentRecoveryIn, response: Response) -> dict:
+    require_permission(request, "admin")
+    from maverick import external_agents as xa
+
+    try:
+        out = await run_in_threadpool(xa.recover_discovery_enrollment, agent_id, payload.enrollment_id,
+                                      external_enrollment_actor(request))
+    except xa.DiscoveryEnrollmentNotFound as exc:
+        raise HTTPException(404, "This enrollment attempt was not found.", headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.DiscoveryEnrollmentConflict as exc:
+        raise HTTPException(409, str(exc), headers=_ENROLLMENT_PRIVATE) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, _ENROLLMENT_UNAVAILABLE, headers=_ENROLLMENT_PRIVATE) from exc
+    response.headers.update(_ENROLLMENT_PRIVATE)
+    if out["status"] == "pending":
+        response.status_code = 202
+    return out
 
 
 @router.post("/external-agents/{agent_id}/release")
@@ -1039,29 +1196,63 @@ async def external_agent_detail(request: Request, agent_id: str, response: Respo
     return await run_in_threadpool(detail_for, request, agent_id)
 
 
+_CREDENTIAL_PRIVATE = {"Cache-Control": "private, no-store"}
+
+
+def _credential_mint_authority(request: Request, agent_id: str, surface: str) -> object:
+    from .approval_authority import require_approval_authority
+
+    require_permission(request, "admin")
+    return require_approval_authority(
+        request, action="external_agents.credential_mint", resource=f"{agent_id}:{surface}",
+    )
+
+
+@router.get("/external-agents/{agent_id}/credentials/approval")
+def external_agent_credential_approval(request: Request, agent_id: str) -> JSONResponse:
+    """Check a requesting administrator's exact approval without minting a key."""
+    from maverick import external_agents as xa
+    from maverick.config import single_read
+
+    surfaces = request.query_params.getlist("surface")
+    ids = request.query_params.getlist("approval_id")
+    surface = surfaces[0] if len(surfaces) == 1 else ""
+    with single_read(fresh=True):
+        authority = _credential_mint_authority(request, agent_id, surface)
+        if (surface not in xa.TOKEN_SURFACES or len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", ids[0])
+                or int(ids[0]) > xa.MAX_MINT_APPROVAL_ID):
+            raise HTTPException(422, "Enter an access key surface and one exact approval ID.",
+                                headers=_CREDENTIAL_PRIVATE)
+        approval_id = int(ids[0])
+        try:
+            status = xa.credential_mint_approval_status(agent_id, surface, approval_id, mint_authority=authority)
+        except xa.MintApprovalNotFound as exc:
+            raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.MintApprovalStale as exc:
+            raise HTTPException(409, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except Exception as exc:  # noqa: BLE001 -- dependency errors may contain registry or record data
+            raise HTTPException(503, "The access key approval could not be checked. Try again.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+    return JSONResponse({"id": agent_id, "surface": surface, "approval_id": approval_id, "status": status},
+                        headers=_CREDENTIAL_PRIVATE)
+
+
 @router.post("/external-agents/{agent_id}/credentials")
 async def external_agent_mint(
-    request: Request, agent_id: str, payload: ExternalCredentialIn
-) -> dict:
+    request: Request, agent_id: str, payload: ExternalCredentialIn,
+) -> JSONResponse:
     """Mint or rotate one per-surface bearer (admin). The token appears in
     THIS response only — it is stored for verification, never for reading.
     With ``[external_agents] mint_approval`` on, the first call parks a
     step-up approval and answers 409 with its id; re-post with
     ``approval_id`` once a decision-maker approves."""
-    require_permission(request, "admin")
     from maverick import external_agents as xa
 
-    from .approval_authority import require_approval_authority
-
+    mint_authority = _credential_mint_authority(request, agent_id, payload.surface)
     try:
-        mint_authority = require_approval_authority(
-            request,
-            action="external_agents.credential_mint",
-            resource=f"{agent_id}:{payload.surface}",
-        )
-        token = xa.mint_token(
-            agent_id,
-            payload.surface,
+        issuance = await run_in_threadpool(
+            xa.issue_credential, agent_id, payload.surface,
+            issuance_id=payload.issuance_id,
             mint_approval_id=payload.approval_id,
             mint_authority=mint_authority,
         )
@@ -1069,10 +1260,56 @@ async def external_agent_mint(
         return JSONResponse(
             status_code=409,
             content={"detail": str(e), "status": "approval_required", "approval_id": e.approval_id},
+            headers=_CREDENTIAL_PRIVATE,
         )
+    except xa.CredentialIssuanceNotFound as exc:
+        raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+    except (xa.MintApprovalStale, xa.CredentialIssuanceConflict) as exc:
+        raise HTTPException(409, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+    except xa.ExternalAgentsDependencyError as exc:
+        raise HTTPException(503, "The access key request could not be completed. Check its status before trying again.",
+                            headers=_CREDENTIAL_PRIVATE) from exc
     except xa.ExternalAgentsError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return {"ok": True, "id": agent_id, "surface": payload.surface, "token": token}
+        raise HTTPException(status_code=400, detail=str(e), headers=_CREDENTIAL_PRIVATE) from e
+    return _credential_issuance_response(agent_id, payload.surface, issuance)
+
+
+def _credential_issuance_response(agent_id: str, surface: str, issuance) -> JSONResponse:
+    payload = {"id": agent_id, "surface": surface, "issuance_id": issuance.issuance_id}
+    if issuance.token is not None:
+        payload.update(ok=True, token=issuance.token)
+    else:
+        payload["status"] = "issued" if issuance.audit_delivered else "audit_pending"
+    return JSONResponse(payload, status_code=200 if issuance.audit_delivered else 202,
+                        headers=_CREDENTIAL_PRIVATE)
+
+
+@router.post("/external-agents/{agent_id}/credentials/recover")
+def external_agent_credential_recover(
+    request: Request, agent_id: str, payload: ExternalCredentialRecoveryIn,
+) -> JSONResponse:
+    """Finish the audit of the administrator's exact credential issuance."""
+    from maverick import external_agents as xa
+    from maverick.config import single_read
+
+    from .app import _require_same_origin
+
+    _require_same_origin(request)
+    with single_read(fresh=True):
+        mint_authority = _credential_mint_authority(request, agent_id, payload.surface)
+        try:
+            issuance = xa.recover_credential_issuance(
+                agent_id, payload.surface, payload.issuance_id, mint_authority=mint_authority,
+            )
+        except xa.CredentialIssuanceNotFound as exc:
+            raise HTTPException(404, str(exc), headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.ExternalAgentsDependencyError as exc:
+            raise HTTPException(503, "The access key result could not be checked. Try again.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+        except xa.ExternalAgentsError as exc:
+            raise HTTPException(404, "No matching access key result was found.",
+                                headers=_CREDENTIAL_PRIVATE) from exc
+    return _credential_issuance_response(agent_id, payload.surface, issuance)
 
 
 @router.delete("/external-agents/{agent_id}", status_code=204)
@@ -1082,14 +1319,19 @@ async def external_agent_unenroll(request: Request, agent_id: str) -> None:
     Prefer revoking (POST /trust/agents/{id}/revoke) to keep the entry."""
     require_permission(request, "admin")
     from maverick import external_agents as xa
-    from maverick.agent_trust import ChangeNotRecorded, RevokedAgentRemovalRefused
+    from maverick.agent_trust import (
+        ChangeNotRecorded,
+        CredentialIssuancePending,
+        DiscoveryEnrollmentPending,
+        RevokedAgentRemovalRefused,
+    )
     from maverick.audit import AuditRefused
 
     from .trust_page_api import _UNRECORDED, _UNSAVED, _actor
 
     try:
         removed = xa.unenroll(agent_id, actor=_actor(request))
-    except RevokedAgentRemovalRefused as e:
+    except (RevokedAgentRemovalRefused, CredentialIssuancePending, DiscoveryEnrollmentPending) as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except (AuditRefused, ChangeNotRecorded) as e:
         raise HTTPException(status_code=503, detail=_UNRECORDED) from e
@@ -1101,18 +1343,14 @@ async def external_agent_unenroll(request: Request, agent_id: str) -> None:
 
 @router.get("/approvals")
 def list_approvals(request: Request, response: Response) -> dict:
-    """Actions waiting for a person's decision.
-
-    The queue has no per-user owner, so listing it requires the ``approve``
-    permission: the same gate as approving and rejecting.
-    """
+    """List waiting requests the caller has permission to read."""
     require_permission(request, "approve")
     response.headers["Cache-Control"] = "private, no-store"
     w = _world()
-    from .content_access import can_read_approval
+    from .content_access import readable_approvals
 
     rows = list(w.pending_approvals())
-    readable = [a for a in rows if can_read_approval(request, a, w)]
+    readable = readable_approvals(request, rows, w)
     return {"approvals": [_approval_api_row(a) for a in readable],
             "private_count": len(rows) - len(readable)}
 
@@ -1123,9 +1361,9 @@ def approvals_waiting_count(request: Request, response: Response) -> dict:
     require_permission(request, "approve")
     response.headers["Cache-Control"] = "private, no-store"
     w = _world()
-    from .content_access import can_read_approval
+    from .content_access import readable_approvals
 
-    return {"waiting": sum(1 for a in w.pending_approvals() if can_read_approval(request, a, w))}
+    return {"waiting": len(readable_approvals(request, w.pending_approvals(), w))}
 
 
 def _approval_api_row(approval) -> dict:
@@ -1219,33 +1457,39 @@ def _decider_name(principal) -> str:
 
 
 def _approval_decision_response(world, event, audit_delivered: bool) -> Response:
-    """Make pending-vs-effective state explicit at the HTTP boundary."""
+    """Keep the durable receipt independent of the availability of current progress."""
     try:
-        state = world.approval_state(event.approval_id) or {}
+        state = world.approval_state(event.approval_id)
     # The decision/outbox transaction has already committed. A diagnostic read
     # failure must not turn that into a misleading 500/retry; fall back to the
     # conservative state derivable from the delivery result.
     # failure-policy: fail_soft_with_audit
     except Exception:
-        log.exception(
-            "approval state read failed after accepted decision (event_id=%s)",
-            event.event_id,
-        )
-        state = {}
+        # Storage exceptions can carry private values. The accepted vote and
+        # audit receipt still identify the decision on the authorized surface.
+        log.error("approval state read failed after accepted decision")
+        state = None
     fallback_status = (
-        event.final_status if audit_delivered and event.final_status is not None else "pending"
+        event.final_status if audit_delivered and event.final_status in ("approved", "denied") else "pending"
     )
-    approval_status = str(state.get("status") or fallback_status)
+    state = state if isinstance(state, dict) else {}
+    observed_status = state.get("status")
+    status_known = observed_status in ("pending", "approved", "denied")
+    approval_status = observed_status if status_known else fallback_status
+    count, required = state.get("approved_count"), state.get("approvals_required")
+    tally_known = status_known and type(count) is int and count >= 0 and type(required) is int and required > 0
     common_headers = {
         "X-Second-Shift-Decision-Id": event.event_id,
         "X-Second-Shift-Approval-Audit": ("delivered" if audit_delivered else "pending"),
         "X-Second-Shift-Approval-State": approval_status,
-        "X-Second-Shift-Approval-Count": str(state.get("approved_count", 0)),
-        "X-Second-Shift-Approval-Required": str(state.get("approvals_required", 1)),
+        "X-Second-Shift-Approval-State-Read": "current" if tally_known else "unavailable",
         "X-Second-Shift-Decided-By": (
             _decider_name(event.decided_by).encode("ascii", "backslashreplace").decode("ascii")
         ),
     }
+    if tally_known:
+        common_headers["X-Second-Shift-Approval-Count"] = str(count)
+        common_headers["X-Second-Shift-Approval-Required"] = str(required)
     if audit_delivered and approval_status != "pending" and _held_for_undo(world, event.approval_id):
         from maverick.safety.consent import approval_undo_grace_seconds
 
@@ -1271,15 +1515,15 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
                      binding: str | None = None, reviewed: dict | None = None, effect_guard=None) -> Response:
     """The synchronous native queue decision, shared with typed Copilot controls.
 
-    The HTTP routes retain their exact statuses, headers and denial-note
-    behavior. Copilot additionally binds the queued material at this effect
-    boundary; callers cannot provide a substitute authority or actor.
+    A rejection reason is redacted before it enters the same transaction as
+    the vote. Copilot binds the reviewed material at this effect boundary.
     """
     from .approval_authority import require_approval_authority
 
     if status not in {"approved", "denied"}:
         raise HTTPException(422, "Choose approve or reject.")
     approving = status == "approved"
+    reviewed_approval = approving and reviewed is not None and reviewed.get("receipt_revision") is not None
     require_approval_authority(request, action="approval.approve" if approving else "approval.deny",
                                resource=str(approval_id))
     who, world = _supervisor(request), _world()
@@ -1294,40 +1538,23 @@ def _decide_approval(request: Request, approval_id: int, payload: dict, status: 
         event_id = world.approval_audit_event_id(approval_id, status, who)
         if original is not None and world.get_approval_audit_event(event_id) is None:
             vote_guard = guard(world, original, who, status,
-                               request.headers.get("X-Second-Shift-Approval-Binding", "") if binding is None else binding,
-                               bind_state=False)
+                               request.headers.get("X-Second-Shift-Approval-Binding", "") if binding is None else binding)
     if approving:
         if binding is None:
             _require_current_decision_card(world, approval_id, request)
         else:
             require_current_decision_card(world, approval_id, binding)
         _require_separate_approver(world, approval_id, who)
-        _require_acknowledgement(world, approval_id, payload, who, channel="dashboard")
-    reason = " ".join(str(payload.get("reason") or "").split())[:2000] if not approving else ""
-    before = world.get_approval(approval_id) if reason else None
+        if reviewed_approval:
+            acknowledgement = _require_acknowledgement(world, approval_id, payload, who, reviewed=reviewed)
+            vote_guard = {**reviewed, "acknowledgement": acknowledgement}
+        else:
+            _require_acknowledgement(world, approval_id, payload, who, channel="dashboard")
+    reason = None if approving else parse_rejection_reason(payload.get("reason"))
     effect_options = {"effect_guard": effect_guard} if effect_guard is not None else {}
-    event = (_record_vote_or_raise(world, approval_id, status, who, **effect_options) if vote_guard is None
-             else _record_vote_or_raise(world, approval_id, status, who, reviewed_card=vote_guard, **effect_options))
+    event = _record_vote_or_raise(world, approval_id, status, who, reviewed_card=vote_guard,
+                                  rejection_reason=reason, **effect_options)
     delivered = _audit_approval_decision(world, event, **effect_options)
-    if reason and delivered and before is not None:
-        from maverick import audit
-        from maverick.safety.secret_detector import redact
-
-        try:
-            reason, _matches = redact(reason)
-        except Exception:
-            reason = "Reason removed because redaction failed."
-        label = _safe_action_label(before)
-        if not audit.audit_event(
-            audit.EventKind.CONSENT_RESULT,
-            agent=who,
-            actor=who,
-            action="approval_rejection_reason",
-            approval_id=int(approval_id),
-            reason=reason,
-            summary=f"{who} rejected '{label}' and gave a reason: {reason}",
-        ):
-            log.warning("approval rejection reason audit write failed (approval_id=%s)", approval_id)
     return _approval_decision_response(world, event, delivered)
 
 
@@ -1386,7 +1613,7 @@ async def approve_approval(request: Request, approval_id: int) -> Response:
 )
 async def deny_approval(request: Request, approval_id: int) -> Response:
     """Deny a parked action (a single deny rejects it); the polling consent path
-    then refuses it. An optional JSON ``reason`` is written to the audit log."""
+    then refuses it. An optional JSON ``reason`` is saved with the vote for audit."""
     from .approval_authority import require_approval_authority
 
     require_approval_authority(request, action="approval.deny", resource=str(approval_id))
@@ -1406,14 +1633,14 @@ def approval_state(request: Request, approval_id: int) -> dict:
     approval = world.get_approval(approval_id)
     if st is None or approval is None:
         raise HTTPException(status_code=404, detail="no such approval")
+    from maverick.channel_approvals import FACTORY_RELEASE_PROVENANCE
+
     from .approval_decisions import own_request_note
 
     who = _supervisor(request)
     own = bool(st.get("requested_by")) and st.get("requested_by") == who
-    # What is actually enforced: the person who asked may approve unless
-    # someone else must (the separate-approver rule for a high-risk request,
-    # or two-person approval without self-approval); the note says why.
-    note = own_request_note(world, approval, who) if own else ""
+    # Factory also bars the last editor, who may not be the requester.
+    note = own_request_note(world, approval, who) if own or approval.provenance == FACTORY_RELEASE_PROVENANCE else ""
     from maverick.safety.dual_control import includes_person
 
     return {**st, "your_approval_recorded": includes_person(st.get("approvers", []), who),

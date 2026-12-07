@@ -57,6 +57,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -70,9 +71,24 @@ log = logging.getLogger(__name__)
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # Raw Ed25519 public key, hex-encoded: exactly 32 bytes.
 _PUBKEY_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_ASCII_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RISK_LEVELS = ("low", "medium", "high")
 _DIRECTIONS = frozenset({"inbound", "outbound", "both"})
 _MAX_AGENTS = 256
+_MAX_MANAGED_SIZE = 4 * 1024 * 1024
+_CREDENTIAL_ISSUANCES = "_credential_issuances"
+_MAX_CREDENTIAL_ISSUANCES = 16
+_ISSUANCE_ID_RE = re.compile(r"[0-9a-f]{32}")
+_ISSUANCE_FIELDS = frozenset({
+    "issuance_id", "workspace", "actor", "surface", "approval_id", "occurred_at", "require_signed", "delivered",
+})
+_ISSUANCE_BEARER_RE = re.compile(r"ss-(?:rest|a2a|grpc|mcp)-[A-Za-z0-9_-]{20,}")
+_DISCOVERY_ENROLLMENT = "_discovery_enrollment"
+_DISCOVERY_FIELDS = frozenset({"enrollment_id", "request_digest", "actor", "metadata"})
+_DISCOVERY_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+_DISCOVERY_PLATFORM_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_DISCOVERY_REF_RE = re.compile(r"[a-z][a-z0-9_]{0,39}:[^\s\x00-\x1f\x7f]{1,250}")
+_MAX_DISCOVERY_METADATA = 32_768
 
 # Serializes the managed-registry load-modify-save. _save_managed is already
 # atomic (no torn read), but the mutators are lock-free RMW: a set_revoked
@@ -108,6 +124,14 @@ class RevokedAgentRemovalRefused(AgentTrustError):
     """Removing this managed entry would lift a revocation (see
     :func:`remove_agent`). Callers report it as a conflict (HTTP 409) with
     ``str(exc)``, not as a server error."""
+
+
+class CredentialIssuancePending(AgentTrustError):
+    """A registry change would lose undelivered access key audit evidence."""
+
+
+class DiscoveryEnrollmentPending(AgentTrustError):
+    """The staged enrollment must be completed before changing its trust."""
 
 
 def valid_agent_id(agent_id: object) -> bool:
@@ -505,7 +529,7 @@ def _agent_from_entry(entry: dict) -> TrustedAgent | None:
             not isinstance(value, str)
             or value != value.strip()
             or len(value) > 4096
-            or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+            or _ASCII_CONTROL_RE.search(value) is not None
         ):
             log.warning(
                 "[agent_trust] agent %r: malformed %s; dropping entry",
@@ -586,6 +610,15 @@ def load_registry(
     Operator roster callers pass ``strict=True`` so an authority outage cannot
     masquerade as a healthy deployment with zero external agents.
     """
+    return _registry(cfg, strict=strict, read_managed=_load_managed)
+
+
+def registry_from_managed_record(text: str | None) -> dict[str, TrustedAgent]:
+    """Resolve current trust for a roster using its saved record snapshot."""
+    return _registry(None, strict=True, read_managed=lambda: _decode_managed(text))
+
+
+def _registry(cfg: dict | None, *, strict: bool, read_managed: Callable[[], list[dict]]) -> dict[str, TrustedAgent]:
     cfg = _registry_config(cfg, strict=strict)
     if cfg is None:
         return {}
@@ -608,7 +641,8 @@ def load_registry(
     # managed entries add to / override the hand-edited config ones, so
     # `maverick trust` add/rotate/revoke take effect without editing TOML.
     try:
-        managed = _load_managed()
+        managed = read_managed()
+        staged = {item["id"] for item in managed if _enrollment_is_pending(item)}
     except AgentTrustError as e:
         # The overlay may contain a revocation or stricter replacement for a
         # TOML entry.  Continuing with TOML after losing that overlay would
@@ -619,6 +653,10 @@ def load_registry(
             ) from e
         log.warning("agent_trust: %s; registry is empty (fail-closed)", e)
         return {}
+    # Staging never opens trust. A matching config fallback, including one
+    # added after staging, stays unavailable until verified completion.
+    for agent_id in staged:
+        out.pop(agent_id, None)
     for item in managed:
         agent = _agent_from_entry(item)
         if agent is None:
@@ -629,6 +667,8 @@ def load_registry(
             log.warning("agent_trust: malformed managed entry; registry is "
                         "empty (fail-closed)")
             return {}
+        if agent.id in staged:
+            continue
         config_agent = out.get(agent.id)
         if config_agent is not None and config_agent.revoked and not agent.revoked:
             # An operator's ``revoked = true`` in config.toml wins over an
@@ -656,8 +696,6 @@ def managed_path():
 
 
 def _load_managed() -> list[dict]:
-    import json
-
     from .file_lock import ensure_private_directory, ensure_private_file
     from .paths import maverick_home
     from .record_documents import at, using_postgres
@@ -671,30 +709,39 @@ def _load_managed() -> list[dict]:
                 return []
             ensure_private_file(p)
         raw = at(p).read_text()
-        if raw is None:
-            return []
-        if len(raw) > 4 * 1024 * 1024:
-            raise AgentTrustError("managed registry exceeds the size limit")
+    except AgentTrustError:
+        raise
+    except (OSError, UnicodeError, ValueError) as e:
+        raise AgentTrustError("managed registry is unreadable or invalid") from e
+    return _decode_managed(raw)
 
-        def _reject_constant(value: str):
-            raise ValueError(f"non-finite number {value!r}")
 
-        def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-            out: dict[str, object] = {}
-            for key, value in pairs:
-                if key in out:
-                    raise ValueError(f"duplicate key {key!r}")
-                out[key] = value
-            return out
+def _decode_managed(raw: str | None) -> list[dict]:
+    import json
 
+    if raw is None:
+        return []
+    if len(raw) > _MAX_MANAGED_SIZE:
+        raise AgentTrustError("managed registry exceeds the size limit")
+
+    def _reject_constant(value: str):
+        raise ValueError(f"non-finite number {value!r}")
+
+    def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"duplicate key {key!r}")
+            out[key] = value
+        return out
+
+    try:
         data = json.loads(
             raw,
             parse_constant=_reject_constant,
             object_pairs_hook=_object,
         )
-    except AgentTrustError:
-        raise
-    except (OSError, UnicodeError, ValueError) as e:
+    except (UnicodeError, ValueError) as e:
         raise AgentTrustError("managed registry is unreadable or invalid") from e
     if not isinstance(data, list):
         raise AgentTrustError("managed registry root must be a list")
@@ -714,7 +761,178 @@ def _save_managed(entries: list[dict]) -> None:
     if not using_postgres():
         ensure_private_directory(maverick_home())
     body = json.dumps(entries[:_MAX_AGENTS], indent=2, sort_keys=True)
+    if len(body) > _MAX_MANAGED_SIZE:
+        raise AgentTrustError("managed registry exceeds the size limit")
     at(p).write_text(body)
+
+
+def _issuance_workspace() -> str:
+    from .paths import current_tenant_id_strict
+
+    return current_tenant_id_strict() or "local"
+
+
+def _validate_issuance(value: object, workspace: str) -> dict:
+    if not isinstance(value, dict) or value.keys() != _ISSUANCE_FIELDS:
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    issuance_id = value["issuance_id"]
+    actor = value["actor"]
+    surface = value["surface"]
+    approval_id = value["approval_id"]
+    occurred_at = value["occurred_at"]
+    if (not isinstance(issuance_id, str) or not _ISSUANCE_ID_RE.fullmatch(issuance_id)
+            or value["workspace"] != workspace
+            or not isinstance(actor, str) or not 0 < len(actor) <= 256
+            or actor != actor.strip() or not actor.isprintable() or _ISSUANCE_BEARER_RE.search(actor)
+            or _ISSUANCE_BEARER_RE.search(workspace)
+            or not isinstance(surface, str) or surface not in _TOKEN_ATTRS
+            or (approval_id is not None and (type(approval_id) is not int or not 0 < approval_id <= 2_147_483_647))
+            or type(occurred_at) not in (int, float) or not 0 < occurred_at < 253402300800
+            or type(value["require_signed"]) is not bool or type(value["delivered"]) is not bool):
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    return dict(value)
+
+
+def _entry_issuances(entry: dict | None) -> list[dict]:
+    if entry is None or _CREDENTIAL_ISSUANCES not in entry:
+        return []
+    stored = entry[_CREDENTIAL_ISSUANCES]
+    if not isinstance(stored, list) or len(stored) > _MAX_CREDENTIAL_ISSUANCES:
+        raise AgentTrustError("The access key issuance history is invalid.")
+    workspace = _issuance_workspace()
+    receipts = [_validate_issuance(value, workspace) for value in stored]
+    if len({receipt["issuance_id"] for receipt in receipts}) != len(receipts):
+        raise AgentTrustError("The access key issuance history is invalid.")
+    return receipts
+
+
+def credential_issuances(agent_id: str) -> list[dict]:
+    """Read internal audit receipts for one exact agent, without its credentials."""
+    if not valid_agent_id(agent_id):
+        raise AgentTrustError("Enter a valid outside-agent ID.")
+    entry = next((entry for entry in _load_managed() if entry.get("id") == agent_id), None)
+    return _entry_issuances(entry)
+
+
+def mark_credential_issuance_delivered(agent_id: str, issuance_id: str) -> bool:
+    """Mark a known audit receipt delivered, preserving the active key hash."""
+    if not valid_agent_id(agent_id) or not isinstance(issuance_id, str) or not _ISSUANCE_ID_RE.fullmatch(issuance_id):
+        raise AgentTrustError("The access key issuance receipt is invalid.")
+    with _managed_locked():
+        entries = _load_managed()
+        entry = next((entry for entry in entries if entry.get("id") == agent_id), None)
+        if entry is None:
+            return False
+        receipts = _entry_issuances(entry)
+        for receipt in receipts:
+            if receipt["issuance_id"] == issuance_id:
+                if not receipt["delivered"]:
+                    receipt["delivered"] = True
+                    entry[_CREDENTIAL_ISSUANCES] = receipts
+                    _save_managed(entries)
+                return True
+    return False
+
+
+def _validate_discovery_intent(intent: object, *, check_metadata: bool = False) -> dict:
+    invalid = "The saved enrollment could not be read."
+    if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS | {"state"}:
+        raise AgentTrustError(invalid)
+    enrollment_id, digest, actor = (intent[key] for key in ("enrollment_id", "request_digest", "actor"))
+    metadata = intent["metadata"]
+    if (intent["state"] not in ("pending", "complete") or not isinstance(metadata, dict)
+            or not isinstance(enrollment_id, str) or not _ISSUANCE_ID_RE.fullmatch(enrollment_id)
+            or not isinstance(digest, str) or not _DISCOVERY_DIGEST_RE.fullmatch(digest)
+            or not isinstance(actor, str) or not 0 < len(actor) <= 256 or not actor.isprintable()
+            or actor != actor.strip() or _ISSUANCE_BEARER_RE.search(actor)):
+        raise AgentTrustError(invalid)
+    ref, platform, generation = (metadata.get(key) for key in ("external_ref", "platform", "enrollment_generation"))
+    manual = "reviewed_manual" in metadata
+    if manual and (metadata["reviewed_manual"] is not True or "reviewed_discovery" in metadata):
+        raise AgentTrustError(invalid)
+    if (not isinstance(ref, str)
+            or not ((manual and ref == "") or (_DISCOVERY_REF_RE.fullmatch(ref) and ref.isprintable()))
+            or not isinstance(platform, str) or not _DISCOVERY_PLATFORM_RE.fullmatch(platform)
+            or not isinstance(generation, str) or not _ISSUANCE_ID_RE.fullmatch(generation)):
+        raise AgentTrustError(invalid)
+    if not check_metadata:
+        return intent
+
+    import json
+
+    from .safety.secret_detector import scan
+
+    try:
+        encoded = json.dumps(metadata, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise AgentTrustError(invalid) from exc
+    if len(encoded) > _MAX_DISCOVERY_METADATA or _ISSUANCE_BEARER_RE.search(encoded) or scan(encoded):
+        raise AgentTrustError(invalid)
+    return {**intent, "metadata": json.loads(encoded)}
+
+
+def _enrollment_is_pending(entry: dict) -> bool:
+    if _DISCOVERY_ENROLLMENT not in entry:
+        return False
+    if not valid_agent_id(entry.get("id")):
+        raise AgentTrustError("The saved enrollment could not be read.")
+    return _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["state"] == "pending"
+
+
+def discovery_enrollment_intents(*, include_completed: bool = True) -> dict[str, dict]:
+    """Read private recovery records or just the pending reservations for a page."""
+    intents = {}
+    seen = set()
+    for entry in _load_managed():
+        if _DISCOVERY_ENROLLMENT in entry:
+            agent_id = entry.get("id")
+            if not valid_agent_id(agent_id) or agent_id in seen:
+                raise AgentTrustError("The saved enrollment could not be read.")
+            seen.add(agent_id)
+            intent = entry[_DISCOVERY_ENROLLMENT]
+            if include_completed or _validate_discovery_intent(intent)["state"] == "pending":
+                intents[agent_id] = _validate_discovery_intent(intent, check_metadata=True)
+    return intents
+
+
+def complete_discovery_enrollment(agent_id: str, enrollment_id: str) -> bool:
+    """Activate the exact staged agent once its caller has verified enrollment."""
+    with _managed_locked():
+        entries = _load_managed()
+        matching = [entry for entry in entries if entry.get("id") == agent_id]
+        if len(matching) != 1 or _DISCOVERY_ENROLLMENT not in matching[0]:
+            raise AgentTrustError("No matching enrollment was found.")
+        entry = matching[0]
+        intent = _validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT], check_metadata=True)
+        if intent["enrollment_id"] != enrollment_id:
+            raise AgentTrustError("No matching enrollment was found.")
+        if intent["state"] == "pending":
+            if _config_defines(agent_id):
+                raise AgentTrustError("The agent is now defined in the server settings. Review the enrollment again.")
+            entry[_DISCOVERY_ENROLLMENT] = {**intent, "state": "complete"}
+            _save_managed(entries)
+    return True
+
+
+def _update_discovery_enrollment(clean: dict, loaded: list[dict], prior: dict | None,
+                                 intent: dict | None, has_issuance: bool) -> None:
+    if prior is not None and _enrollment_is_pending(prior):
+        raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check that enrollment first.")
+    if intent is None:
+        if prior is not None and _DISCOVERY_ENROLLMENT in prior:
+            clean[_DISCOVERY_ENROLLMENT] = prior[_DISCOVERY_ENROLLMENT]
+        return
+    if prior is not None or _config_defines(clean["id"]):
+        raise AgentTrustError("An agent with that ID already exists. Review the enrollment again.")
+    if not isinstance(intent, dict) or intent.keys() != _DISCOVERY_FIELDS:
+        raise AgentTrustError("The saved enrollment could not be read.")
+    if has_issuance or any(key in clean for key in _HASHABLE_TOKEN_ATTRS):
+        raise AgentTrustError("Finish the enrollment before creating an access key.")
+    checked = _validate_discovery_intent({**intent, "state": "pending"}, check_metadata=True)
+    if any(_validate_discovery_intent(entry[_DISCOVERY_ENROLLMENT])["enrollment_id"] == checked["enrollment_id"]
+           for entry in loaded if _DISCOVERY_ENROLLMENT in entry):
+        raise AgentTrustError("That enrollment is already recorded. Check its current state.")
+    clean[_DISCOVERY_ENROLLMENT] = checked
 
 
 def _entry_from_agent(agent: TrustedAgent) -> dict[str, Any]:
@@ -739,25 +957,10 @@ def hash_overlay_tokens(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def attenuate_agent(
-    agent_id: str,
-    *,
-    deny_tools: object = (),
-    max_risk: str | None = None,
-    max_dollars: float | None = None,
-    max_wall_seconds: float | None = None,
-) -> tuple[TrustedAgent, bool]:
-    """Atomically narrow one effective trust entry.
-
-    The effective read, union/tightening calculation, managed-overlay write and
-    post-write verification all occur under the managed registry's thread and
-    cross-process locks. Concurrent deny additions therefore union instead of
-    overwriting one another. Empty, widening, and unchanged requests raise
-    before :func:`_save_managed`, so no cosmetic write can look like a policy
-    change. Returns ``(persisted_agent, created_overlay)``.
-    """
-    if not valid_agent_id(agent_id):
-        raise AgentTrustError("invalid agent id")
+def _validate_attenuation_request(
+    deny_tools: object, max_risk: str | None, max_dollars: float | None, max_wall_seconds: float | None,
+) -> set[str]:
+    """Check the request shape before the native path reads the registry."""
     if isinstance(deny_tools, str):
         raw_deny: object = [deny_tools]
     else:
@@ -778,7 +981,13 @@ def attenuate_agent(
         raise AgentTrustError("attenuation requires at least one tighter constraint")
     if max_risk is not None and max_risk not in _RISK_LEVELS:
         raise AgentTrustError("max_risk must be one of low, medium, high")
+    return extra_deny
 
+
+def _project_attenuation(
+    agent: TrustedAgent, extra_deny: set[str], max_risk: str | None,
+    max_dollars: float | None, max_wall_seconds: float | None,
+) -> dict:
     def _cap(current: float | None, requested: float | None, label: str) -> float | None:
         if requested is None:
             return current
@@ -791,6 +1000,68 @@ def attenuate_agent(
             )
         return parsed
 
+    new_deny = frozenset(agent.deny_tools) | frozenset(extra_deny)
+    new_risk = agent.max_risk
+    if max_risk is not None:
+        current_rank = (
+            _RISK_LEVELS.index(agent.max_risk)
+            if agent.max_risk in _RISK_LEVELS else len(_RISK_LEVELS)
+        )
+        if _RISK_LEVELS.index(max_risk) > current_rank:
+            raise AgentTrustError(f"max_risk {max_risk} would widen {agent.max_risk}")
+        new_risk = max_risk
+    new_dollars = _cap(agent.max_dollars, max_dollars, "max_dollars")
+    new_wall = _cap(agent.max_wall_seconds, max_wall_seconds, "max_wall_seconds")
+    if (
+        new_deny == agent.deny_tools
+        and new_risk == agent.max_risk
+        and new_dollars == agent.max_dollars
+        and new_wall == agent.max_wall_seconds
+    ):
+        raise AgentTrustError("attenuation request does not tighten the current ceiling")
+    return {
+        "deny_tools": sorted(new_deny),
+        "max_risk": new_risk,
+        "max_dollars": new_dollars,
+        "max_wall_seconds": new_wall,
+    }
+
+
+def project_attenuation(
+    agent: TrustedAgent,
+    *,
+    deny_tools: object = (),
+    max_risk: str | None = None,
+    max_dollars: float | None = None,
+    max_wall_seconds: float | None = None,
+) -> dict:
+    """Compute the same narrowed ceiling as a native save, without a storage read or write."""
+    if not valid_agent_id(agent.id):
+        raise AgentTrustError("invalid agent id")
+    extra_deny = _validate_attenuation_request(deny_tools, max_risk, max_dollars, max_wall_seconds)
+    return _project_attenuation(agent, extra_deny, max_risk, max_dollars, max_wall_seconds)
+
+
+def attenuate_agent(
+    agent_id: str,
+    *,
+    deny_tools: object = (),
+    max_risk: str | None = None,
+    max_dollars: float | None = None,
+    max_wall_seconds: float | None = None,
+) -> tuple[TrustedAgent, bool]:
+    """Atomically narrow one effective trust entry.
+
+    The effective read, union/tightening calculation, managed-overlay write and
+    post-write verification all occur under the managed registry's thread and
+    cross-process locks. Concurrent deny additions therefore union instead of
+    overwriting one another. Empty, widening, and unchanged requests raise
+    before :func:`_save_managed`, so no cosmetic write can look like a policy
+    change. Returns ``(persisted_agent, created_overlay)``.
+    """
+    if not valid_agent_id(agent_id):
+        raise AgentTrustError("invalid agent id")
+    extra_deny = _validate_attenuation_request(deny_tools, max_risk, max_dollars, max_wall_seconds)
     with _managed_locked():
         registry = load_registry(strict=True)
         agent = registry.get(agent_id)
@@ -805,38 +1076,8 @@ def attenuate_agent(
         created_overlay = managed is None
         entry = managed if managed is not None else _entry_from_agent(agent)
 
-        new_deny = frozenset(agent.deny_tools) | frozenset(extra_deny)
-        new_risk = agent.max_risk
-        if max_risk is not None:
-            current_rank = (
-                _RISK_LEVELS.index(agent.max_risk)
-                if agent.max_risk in _RISK_LEVELS else len(_RISK_LEVELS)
-            )
-            if _RISK_LEVELS.index(max_risk) > current_rank:
-                raise AgentTrustError(
-                    f"max_risk {max_risk} would widen {agent.max_risk}"
-                )
-            new_risk = max_risk
-        new_dollars = _cap(agent.max_dollars, max_dollars, "max_dollars")
-        new_wall = _cap(
-            agent.max_wall_seconds, max_wall_seconds, "max_wall_seconds",
-        )
-        if (
-            new_deny == agent.deny_tools
-            and new_risk == agent.max_risk
-            and new_dollars == agent.max_dollars
-            and new_wall == agent.max_wall_seconds
-        ):
-            raise AgentTrustError(
-                "attenuation request does not tighten the current ceiling"
-            )
-
-        entry.update({
-            "deny_tools": sorted(new_deny),
-            "max_risk": new_risk,
-            "max_dollars": new_dollars,
-            "max_wall_seconds": new_wall,
-        })
+        projected = _project_attenuation(agent, extra_deny, max_risk, max_dollars, max_wall_seconds)
+        entry.update(projected)
         clean = {
             key: (sorted(value) if isinstance(value, frozenset) else value)
             for key, value in entry.items()
@@ -865,10 +1106,10 @@ def attenuate_agent(
             if isinstance(persisted_entry, dict) else None
         )
         if persisted is None or (
-            persisted.deny_tools != new_deny
-            or persisted.max_risk != new_risk
-            or persisted.max_dollars != new_dollars
-            or persisted.max_wall_seconds != new_wall
+            sorted(persisted.deny_tools) != projected["deny_tools"]
+            or persisted.max_risk != projected["max_risk"]
+            or persisted.max_dollars != projected["max_dollars"]
+            or persisted.max_wall_seconds != projected["max_wall_seconds"]
         ):
             raise AgentTrustError("attenuated trust entry did not persist")
         return persisted, created_overlay
@@ -912,13 +1153,17 @@ def record_change(action: str, agent_id: str, actor: str | None) -> None:
         raise ChangeNotRecorded("the change could not be recorded in the audit log, so it was not made")
 
 
-def put_agent(entry: dict, *, preserve_existing_identity: bool = False,
-              actor: str | None = None) -> TrustedAgent:
+def put_agent(entry: dict, *, preserve_existing_identity: bool = False, actor: str | None = None,
+              credential_issuance: dict | None = None, enrollment_intent: dict | None = None) -> TrustedAgent:
     """Add or replace a managed agent (by ``id``). Returns the parsed agent.
 
     Validates via :func:`_agent_from_entry`; raises :class:`AgentTrustError` on a
     malformed entry so the CLI surfaces a clear error instead of silently
-    dropping it."""
+    dropping it. A replacement credential and its issuance receipt use one
+    managed document write. New trust with an enrollment intent stays
+    unavailable until that intent is completed."""
+    if _CREDENTIAL_ISSUANCES in entry or _DISCOVERY_ENROLLMENT in entry:
+        raise AgentTrustError("Private audit or enrollment records cannot be edited as trust settings.")
     # CLI/programmatic callers naturally pass optional values as None/empty;
     # canonicalize those to absence before applying strict on-disk parsing.
     entry = {k: v for k, v in entry.items() if v not in (None, "", [], {})}
@@ -935,6 +1180,7 @@ def put_agent(entry: dict, *, preserve_existing_identity: bool = False,
         prior = next((e for e in loaded if str(e.get("id") or "") == agent.id), None)
         clean = {k: v for k, v in entry.items() if v not in (None, "", [], {})}
         clean["id"] = agent.id
+        _update_discovery_enrollment(clean, loaded, prior, enrollment_intent, credential_issuance is not None)
         if prior is None:
             clean.setdefault("allow_legacy_signatures", False)
         else:
@@ -958,6 +1204,24 @@ def put_agent(entry: dict, *, preserve_existing_identity: bool = False,
             # Generic trust edits must not be an unguarded restore path either.
             # Only the explicit revocation workflow may clear this flag.
             clean["revoked"] = True
+        receipts = _entry_issuances(prior)
+        if credential_issuance is not None:
+            issuance = _validate_issuance(credential_issuance, _issuance_workspace())
+            credential_field = _TOKEN_ATTRS[issuance["surface"]]
+            key_hash = clean.get(credential_field)
+            if (issuance["delivered"] or not isinstance(key_hash, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", key_hash)
+                    or (prior is not None and prior.get(credential_field) == key_hash)
+                    or any(receipt["issuance_id"] == issuance["issuance_id"] for receipt in receipts)):
+                raise AgentTrustError("A new access key issuance needs a new credential hash and receipt.")
+            if len(receipts) == _MAX_CREDENTIAL_ISSUANCES:
+                delivered = next((index for index, receipt in enumerate(receipts) if receipt["delivered"]), None)
+                if delivered is None:
+                    raise CredentialIssuancePending("The access key audit is pending. Check issuance before making another key.")
+                receipts.pop(delivered)
+            receipts.append(issuance)
+        if receipts:
+            clean[_CREDENTIAL_ISSUANCES] = receipts
         persisted = _agent_from_entry(clean)
         if persisted is None:
             raise AgentTrustError("updated agent entry is invalid")
@@ -975,12 +1239,18 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
 
     A revoked overlay that shadows a config-defined agent is the revocation of
     that agent; deleting it would restore the config entry as active, so it is
-    refused (as it is when the config cannot be read to tell)."""
+    refused (as it is when the config cannot be read to tell). An entry with
+    undelivered access key audit evidence also stays in the registry."""
     with _managed_locked():
         entries = _load_managed()
         kept = [e for e in entries if str(e.get("id") or "") != agent_id]
         if len(kept) == len(entries):
             return False
+        if any(_enrollment_is_pending(entry) for entry in entries if entry.get("id") == agent_id):
+            raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check it before removing the agent.")
+        if any(not receipt["delivered"] for entry in entries if entry.get("id") == agent_id
+               for receipt in _entry_issuances(entry)):
+            raise CredentialIssuancePending("The access key audit is pending. Check issuance before removing the agent.")
         if any(e.get("revoked") is True for e in entries
                if str(e.get("id") or "") == agent_id) and _config_defines(agent_id):
             raise RevokedAgentRemovalRefused(
@@ -995,10 +1265,15 @@ def remove_agent(agent_id: str, *, actor: str | None = None) -> bool:
 
 def _config_defines(agent_id: str) -> bool:
     """Does ``[agent_trust] agents`` name ``agent_id``? Unreadable config raises."""
-    cfg = _registry_config(None, strict=True) or {}
+    from .config import single_read
+
+    with single_read(fresh=True):
+        cfg = _registry_config(None, strict=True) or {}
     raw = (cfg.get("agent_trust") or {}).get("agents")
+    if raw is not None and not isinstance(raw, list):
+        raise AgentTrustError("agent trust registry authority is unavailable")
     return isinstance(raw, list) and any(
-        isinstance(item, dict) and str(item.get("id") or "") == agent_id for item in raw)
+        isinstance(item, dict) and str(item.get("id") or item.get("origin") or "").strip() == agent_id for item in raw)
 
 
 def set_revoked(agent_id: str, revoked: bool, *, actor: str | None = None) -> bool:
@@ -1008,6 +1283,8 @@ def set_revoked(agent_id: str, revoked: bool, *, actor: str | None = None) -> bo
         found = False
         for e in entries:
             if str(e.get("id") or "") == agent_id:
+                if not revoked and _enrollment_is_pending(e):
+                    raise DiscoveryEnrollmentPending("The agent has an unfinished enrollment. Check it before restoring access.")
                 e["revoked"] = bool(revoked)
                 found = True
         if found:
@@ -1375,6 +1652,7 @@ __all__ = [
     "TrustDecision",
     "agent_trust_enforced",
     "attenuate_agent",
+    "project_attenuation",
     "load_trust_state",
     "load_registry",
     "load_registry_strict",

@@ -1,9 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Approvals · Second Shift{% endblock %}
+{% block title %}{{ "Review approval" if exact_review else "Approvals" }} · Second Shift{% endblock %}
 {% block content %}
   {#- Requests waiting for a person. The page only shows and sends: every rule
       (who may decide, a separate approver, the acknowledgement for a risky
       request, the exact card the person saw) is checked by the server. -#}
+  {% if exact_review %}
+  <h1 class="page-title">Review approval</h1>
+  <p class="page-subtitle"><a href="/approvals">See all waiting approvals</a></p>
+  <p role="status" aria-live="polite" id="ap-status" class="muted"></p>
+  {% if not approvals %}
+  <div class="panel"><p>This approval is not available to review.</p></div>
+  {% endif %}
+  {% else %}
   <h1 class="page-title">Approvals</h1>
   <p class="page-subtitle">A risky action an agent wants to take waits here. Nothing goes ahead until a person approves it, and every decision is recorded.</p>
 
@@ -23,6 +31,7 @@
     </div>
   </div>
   {% endif %}
+  {% endif %}
 
   {% for a in approvals %}
     {% set card = cards.get(a.id) %}
@@ -40,6 +49,7 @@
              data-label="{{ title }}" aria-labelledby="approval-title-{{ a.id }}">
       <h2 id="approval-title-{{ a.id }}" style="margin-top: 0;">{{ title }}</h2>
       <p style="margin: 0 0 var(--space-3);">
+        <span class="badge">Request #{{ a.id }}</span>
         <span class="badge {{ 'failure' if a.risk in ('high', 'critical') else 'pending' }}">{{ a.risk | humanize }} risk</span>
         {% if source %}<span class="badge">{{ source }}</span>{% endif %}
         {% if card_status == 'expired' %}<span class="badge failure">Expired</span>{% endif %}
@@ -48,14 +58,14 @@
       </p>
       <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: 0 0 var(--space-3);">
         {% if from_agent %}<dt class="muted">Agent</dt><dd style="margin: 0;"><a href="/external-agents/{{ from_agent }}">{{ from_agent }}</a></dd>{% endif %}
-        <dt class="muted">Applies to</dt><dd style="margin: 0;">{{ approval_scopes.get(a.id) or 'The item described' }}</dd>
+        <dt class="muted">Applies to</dt><dd data-ap-scope style="margin: 0;">{{ approval_scopes.get(a.id) or 'The item described' }}</dd>
         <dt class="muted">Asked by</dt><dd style="margin: 0;">{% if card %}{{ card.authority.actor | identity }}{% elif a.requested_by %}{{ a.requested_by | identity }}{% else %}Not recorded{% endif %}</dd>
         <dt class="muted">Asked</dt><dd style="margin: 0;">{{ a.requested_at | datetime }}</dd>
         {% if card %}<dt class="muted">Decide by</dt><dd style="margin: 0;">{{ card.expires_at | datetime }}</dd>{% endif %}
-        {% if card and card.target and card.target.label %}<dt class="muted">What it changes</dt><dd style="margin: 0;">{{ card.target.label }}</dd>{% endif %}
+        {% if card and card.target and card.target.label %}<dt class="muted">What it changes</dt><dd data-ap-target style="margin: 0;">{{ card.target.label }}</dd>{% endif %}
         {% if card and card.consequences and card.consequences.irreversible %}<dt class="muted">Can it be undone</dt><dd style="margin: 0;">No. Once done, it cannot be reversed.</dd>{% endif %}
       </dl>
-      <p>{{ approval_details.get(a.id, '') }}</p>
+      <p data-ap-effect>{{ approval_details.get(a.id, '') }}</p>
       {% if card and card.parameters and card.parameters.summary %}
       <ul style="margin: 0 0 var(--space-3); padding-left: 1.2rem;">
         {% for line in card.parameters.summary %}<li>{{ line }}</li>{% endfor %}
@@ -71,5 +81,7 @@
     </article>
   {% endfor %}
 
+{% if approvals or not exact_review %}
 <script defer nonce="{{ csp_script_nonce }}" src="/static/second-shift-approvals.js"></script>
+{% endif %}
 {% endblock %}

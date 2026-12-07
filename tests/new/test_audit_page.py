@@ -19,6 +19,7 @@ from tests.new import signin_kit as kit
 from tests.new.signin_kit import ROLES
 
 MAY_READ = {"admin", "governance_lead", "auditor"}
+COPILOT_ENTRY = "/api/v1/workspace-copilot/audit-entry"
 
 
 @pytest.fixture(scope="module")
@@ -159,7 +160,8 @@ def test_the_only_thing_the_audit_routes_can_change_is_the_record_of_an_export(a
         path = getattr(route, "path", "")
         if path == "/audit" or path.startswith("/audit/"):
             methods[path] = set(route.methods) - {"HEAD"}
-    assert methods == {"/audit": {"GET"}, "/audit/integrity": {"GET"}, "/audit/export": {"POST"}}
+    assert methods == {"/audit": {"GET"}, "/audit/entry/{day}/{row_hash}": {"GET"},
+                       "/audit/integrity": {"GET"}, "/audit/export": {"POST"}}
 
 
 def test_a_person_who_is_not_signed_in_gets_nothing(app, trail):
@@ -192,6 +194,20 @@ def test_the_raw_fields_are_there_on_demand_and_are_what_the_log_holds(person, t
     shown = json.loads(raw.replace("&#34;", '"'))
     stored = next(r for r in _log_rows(trail) if r["kind"] == "approval_decision")
     assert shown == stored  # nothing added, nothing taken away
+
+
+def test_rejection_reason_is_available_as_escaped_text_to_an_auditor(person, installation):
+    _write_day(installation, "2026-01-05", [
+        _row("approval_decision", "2026-01-05", writer="dashboard", approval_id=7,
+             status="denied", reason="Révision <b>reportée</b>", decided_by="user:bob@example.com"),
+    ])
+    audit = person("auditor").get("/audit")
+    assert audit.status_code == 200
+    assert ">Rejection reason</summary>" in audit.text
+    assert "Révision &lt;b&gt;reportée&lt;/b&gt;" in audit.text
+    assert "<b>reportée</b>" not in audit.text
+    forbidden = person("operator").get("/audit")
+    assert forbidden.status_code == 403 and "reportée" not in forbidden.text
 
 
 def test_every_kind_of_event_is_in_a_named_group(person, trail):
@@ -516,6 +532,275 @@ def test_the_check_is_bounded_to_the_newest_days_asked_for(person, installation)
     assert client.get("/audit/integrity", params={"days": 2}).json()["days_total"] == 3
     assert client.get("/audit/integrity", params={"days": 0}).status_code == 400
     assert client.get("/audit/integrity", params={"days": 91}).status_code == 400
+
+
+@pytest.fixture
+def limit_entries(installation):
+    from maverick.audit import audit_event
+
+    for amount in (75.25, 40.75):
+        assert audit_event("control_plane_action", agent="control_plane", verb="attenuate",
+                           principal="agent:helpdesk", actor="user:operator", ok=True,
+                           ceiling={"max_dollars": amount, "max_risk": "low",
+                                    "deny_tools": ["send_email"], "max_wall_seconds": 900})
+    assert audit_event("control_plane_action", agent="control_plane", verb="attenuate",
+                       principal="agent:helpdesk", actor="user:operator", ok=False)
+    assert audit_event("control_plane_action", agent="control_plane", verb="resume",
+                       principal="agent:helpdesk", actor="user:operator", ok=True)
+    path = next((installation / "audit").glob("????-??-??.ndjson"))
+    return path, [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _entry_url(path, row):
+    return f"/audit/entry/{path.stem}/{row['hash']}"
+
+
+def _copilot_entry(client, path, row):
+    return client.get(COPILOT_ENTRY, params={"day": path.stem, "row_hash": row["hash"]})
+
+
+def test_copilot_audit_opens_two_exact_changes_with_only_navigation_fields(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    def must_not_verify(*_args, **_kwargs):
+        pytest.fail("Copilot lookup tried to verify a signed audit day.")
+
+    monkeypatch.setattr(signing, "verify_chain", must_not_verify)
+    path, rows = limit_entries
+    client = person("auditor")
+    before = path.read_bytes()
+    for row in rows[:2]:
+        result = _copilot_entry(client, path, row)
+        when = datetime.fromtimestamp(row["ts"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "private, no-store"
+        assert result.json() == {"label": "Limit change", "agent": "helpdesk", "when": when,
+                                 "href": _entry_url(path, row)}
+    assert _copilot_entry(client, path, rows[2]).status_code == 404
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", sorted(set(ROLES) - MAY_READ))
+def test_copilot_audit_refuses_non_audit_roles_before_accessing_the_log(person, limit_entries, monkeypatch, role):
+    from maverick_dashboard import audit_page
+
+    def must_not_read():
+        pytest.fail("An unauthorized Copilot request tried to read the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", must_not_read)
+    path, rows = limit_entries
+    response = _copilot_entry(person(role), path, rows[0])
+    assert response.status_code == 403 and "helpdesk" not in response.text
+
+
+@pytest.mark.parametrize("settings", ['{"/audit":{"auditor":false}}', "unreadable policy"])
+def test_copilot_audit_respects_hidden_and_unreadable_page_policy(person, limit_entries, settings):
+    from maverick_dashboard import ui_visibility
+
+    visibility = ui_visibility.store_path()
+    visibility.write_text(settings, encoding="utf-8")
+    visibility.chmod(0o600)
+    path, rows = limit_entries
+    answer = _copilot_entry(person("auditor"), path, rows[0])
+    assert answer.status_code == (403 if settings.startswith("{") else 503)
+    assert "helpdesk" not in answer.text
+
+
+def test_copilot_can_offer_audit_as_the_only_available_record_type(person):
+    from maverick_dashboard import ui_visibility
+
+    visibility = ui_visibility.store_path()
+    visibility.write_text('{"/external-agents":{"auditor":false},"/approvals":{"auditor":false},'
+                          '"/models":{"auditor":false}}', encoding="utf-8")
+    visibility.chmod(0o600)
+    page = person("auditor").get("/audit")
+    assert page.status_code == 200
+    assert 'id="workspace-copilot-launch"' in page.text
+    assert "Find audit entry" in page.text
+    assert 'id="workspace-copilot-kind"' not in page.text
+    assert 'id="workspace-copilot-agent-help"' not in page.text
+    assert 'id="workspace-copilot-approval-help"' not in page.text
+    viewer = person("viewer").get("/")
+    assert viewer.status_code == 200 and ">Audit entry</option>" not in viewer.text
+
+
+@pytest.mark.parametrize("params", [
+    {"day": "2026-02-30", "row_hash": "a" * 64},
+    {"day": "2026-02-03", "row_hash": "A" * 64},
+    {"day": "2026-02-03", "row_hash": "a" * 64, "verify": "1"},
+    {"day": ["2026-02-03", "2026-02-04"], "row_hash": "a" * 64},
+    {"day": "2026-02-03", "row_hash": ["a" * 64, "b" * 64]},
+    {"day": "2026-02-03"},
+])
+def test_copilot_audit_requires_one_valid_typed_locator_before_io(person, monkeypatch, params):
+    from maverick_dashboard import audit_page
+
+    def must_not_read():
+        pytest.fail("An invalid Copilot request tried to read the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", must_not_read)
+    assert person("auditor").get(COPILOT_ENTRY, params=params).status_code == 422
+
+
+def test_copilot_audit_fails_closed_when_audit_data_changes_and_recovers_exactly(person, limit_entries):
+    path, rows = limit_entries
+    client = person("auditor")
+    original = path.read_bytes()
+    absent = client.get(COPILOT_ENTRY, params={"day": path.stem, "row_hash": "a" * 64})
+    assert absent.status_code == 404
+    rows[0]["ceiling"]["max_dollars"] = 999
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    changed = _copilot_entry(client, path, rows[0])
+    assert changed.status_code == 409 and "999" not in changed.text and "href" not in changed.json()
+    path.write_bytes(original + b"private incomplete audit data")
+    unavailable = _copilot_entry(client, path, rows[0])
+    assert unavailable.status_code == 503 and "private incomplete audit data" not in unavailable.text
+    path.write_bytes(original)
+    retry = _copilot_entry(client, path, rows[0])
+    assert retry.status_code == 200 and retry.json()["href"] == _entry_url(path, rows[0])
+
+
+def test_two_same_agent_limits_open_exact_distinct_entries_without_verifying(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    path, rows = limit_entries
+    urls = [_entry_url(path, row) for row in rows[:2]]
+    client = person("auditor")
+    before = path.read_bytes()
+    listing = client.get("/audit", params={"agent": "helpdesk"})
+    assert listing.status_code == 200
+    assert all(f'href="{url}"' in listing.text for url in urls)
+    assert all(f'href="{_entry_url(path, row)}"' not in listing.text for row in rows[2:])
+    assert listing.text.count("Open exact entry") == 2
+
+    def verify_only_on_request(*_args, **_kwargs):
+        pytest.fail("Opening an entry verified a day without being asked.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signing, "verify_chain", verify_only_on_request)
+        first = client.get(urls[0])
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "private, no-store"
+    assert "$75.25" in first.text and "40.75" not in first.text
+    assert "Not checked yet" in first.text and f'href="{urls[0]}?verify=1"' in first.text
+
+    checked = client.get(urls[1], params={"verify": 1})
+    assert checked.status_code == 200
+    assert "$40.75" in checked.text and "75.25" not in checked.text
+    assert "Entry verified" in checked.text
+    assert path.read_bytes() == before
+    assert client.get(_entry_url(path, rows[2])).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["operator", "responder", "viewer"])
+def test_exact_audit_path_refuses_roles_without_audit(person, limit_entries, role):
+    path, rows = limit_entries
+    response = person(role).get(_entry_url(path, rows[0]), params={"verify": 1})
+    assert response.status_code == 403 and "75.25" not in response.text
+
+
+def test_exact_entry_inherits_disabled_audit_page(person, limit_entries, monkeypatch):
+    from maverick_dashboard import ui_visibility
+
+    path, rows = limit_entries
+    original = ui_visibility.is_visible
+    audit_page = ui_visibility.page_for("/audit")
+
+    def visible(page, role):
+        return False if page == audit_page else original(page, role)
+
+    monkeypatch.setattr(ui_visibility, "is_visible", visible)
+    response = person("auditor").get(_entry_url(path, rows[0]))
+    assert response.status_code == 403 and "75.25" not in response.text
+
+
+def test_unreadable_page_permissions_refuse_exact_entry(person, limit_entries):
+    from maverick_dashboard import ui_visibility
+
+    path, rows = limit_entries
+    policy = ui_visibility.store_path()
+    policy.write_text("incomplete policy", encoding="utf-8")
+    policy.chmod(0o600)
+    response = person("auditor").get(_entry_url(path, rows[0]))
+    assert response.status_code == 503 and "75.25" not in response.text
+
+
+def test_exact_entry_uses_the_retained_file_day_and_the_current_workspace(person, monkeypatch):
+    from maverick.audit import default_audit_log
+    from maverick.audit.events import AuditEvent
+
+    monkeypatch.setenv("MAVERICK_TENANT", "audit-workspace-first")
+    log = default_audit_log()
+    assert log.record(AuditEvent(ts=_ts("2001-02-03"), kind="control_plane_action", agent="control_plane",
+                                 payload={"verb": "attenuate", "principal": "agent:helpdesk", "ok": True,
+                                          "ceiling": {"max_dollars": 82.75}}))
+    path = next(log.audit_dir.glob("????-??-??.ndjson"))
+    assert path.stem != "2001-02-03"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    url = _entry_url(path, row)
+    client = person("auditor")
+    assert f'href="{url}"' in client.get("/audit").text
+    assert "$82.75" in client.get(url, params={"verify": 1}).text
+    assert _copilot_entry(client, path, row).json()["href"] == url
+
+    monkeypatch.setenv("MAVERICK_TENANT", "audit-workspace-second")
+    unavailable = client.get(url, params={"verify": 1})
+    assert unavailable.status_code == 404 and "82.75" not in unavailable.text
+    copilot = _copilot_entry(client, path, row)
+    assert copilot.status_code == 404 and "helpdesk" not in copilot.text
+
+
+@pytest.mark.parametrize(("day", "row_hash"), [("2026-02-30", "a" * 64), ("2026-02-07", "x" * 64),
+                                                ("2026-02-07", "a" * 63)])
+def test_invalid_entry_locator_is_rejected_before_opening_audit(person, day, row_hash, monkeypatch):
+    from maverick_dashboard import audit_page
+
+    def refuse_read():
+        pytest.fail("An invalid locator tried to open the audit folder.")
+
+    monkeypatch.setattr(audit_page, "audit_dir", refuse_read)
+    assert person("auditor").get(f"/audit/entry/{day}/{row_hash}").status_code == 400
+
+
+def test_missing_and_incomplete_entry_reads_are_distinct(person, limit_entries):
+    path, rows = limit_entries
+    client = person("auditor")
+    missing = client.get(f"/audit/entry/{path.stem}/{'0' * 64}")
+    assert missing.status_code == 404 and "75.25" not in missing.text
+    with path.open("ab") as stream:
+        stream.write(b"incomplete final row")
+    unreadable = client.get(_entry_url(path, rows[0]))
+    assert unreadable.status_code == 503 and "75.25" not in unreadable.text
+    assert unreadable.headers["cache-control"] == "private, no-store"
+
+
+def test_a_changed_record_cannot_pass_or_reopen_under_the_original_link(person, limit_entries):
+    path, rows = limit_entries
+    url = _entry_url(path, rows[0])
+    rows[0]["ceiling"]["max_dollars"] = 999
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    response = person("auditor").get(url)
+    assert response.status_code == 409 and "999" not in response.text
+    assert "Integrity check failed" in response.text
+
+
+def test_failed_verification_reports_an_unchecked_entry_and_can_be_retried(person, limit_entries, monkeypatch):
+    from maverick.audit import signing
+
+    path, rows = limit_entries
+    client = person("auditor")
+    url = _entry_url(path, rows[0])
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("private signing diagnostics")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signing, "verify_chain", unavailable)
+        failed = client.get(url, params={"verify": 1})
+    assert failed.status_code == 200 and "Could not check the entry" in failed.text
+    assert "Entry verified" not in failed.text and "private signing diagnostics" not in failed.text
+    assert "$75.25" in failed.text and f'href="{url}?verify=1"' in failed.text
+    assert "Entry verified" in client.get(url, params={"verify": 1}).text
 
 
 def test_the_page_offers_the_check_as_a_button_and_not_as_a_result(person, installation):

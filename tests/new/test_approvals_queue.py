@@ -1,6 +1,7 @@
 """The approvals queue: a person approves or rejects what an agent has parked."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -85,6 +86,294 @@ def test_postgres_queue_opens_its_encryption_key_once_per_read(records_in_postgr
         assert loaded == [1, 1]
     finally:
         world.close()
+
+
+@pytest.mark.parametrize("locked_review", [False, True], ids=["exact-read", "locked-review"])
+def test_postgres_exact_approval_opens_its_key_once_per_fresh_row(monkeypatch, locked_review):
+    from contextlib import nullcontext
+    from dataclasses import astuple
+    from hashlib import sha256
+    from unittest.mock import Mock, call
+
+    from maverick import crypto_at_rest
+    from maverick.approval_cards import encode_approval_detail
+    from maverick.approval_vote_review import approval_review_identity
+    from maverick.channel_approvals import ChannelApprovalRefused
+    from maverick.world_model_backends import postgres
+    from maverick.world_records import Approval
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    card = _card()
+    approval = Approval(id=19, action="records.update", risk="medium", scope="Synthetic target",
+                        detail=encode_approval_detail(card), provenance=None, status="pending",
+                        requested_at=1.0, decided_at=None, requested_by="user:owner")
+    row = list(astuple(approval))
+    for index, field in ((1, "action"), (3, "scope"), (4, "detail")):
+        row[index] = postgres._seal(row[index], f"approvals.{field}")
+        assert row[index] != getattr(approval, field)
+
+    world = object.__new__(postgres.PostgresWorldModel)
+    cursor = Mock()
+    transaction = Mock(return_value=nullcontext(cursor))
+    monkeypatch.setattr(world, "_tx", transaction)
+    policy = Mock(wraps=crypto_at_rest.at_rest_enabled)
+    load = Mock(wraps=crypto_at_rest._load_existing_key)
+    monkeypatch.setattr(crypto_at_rest, "at_rest_enabled", policy)
+    monkeypatch.setattr(crypto_at_rest, "_load_existing_key", load)
+
+    review = {"actor": "user:reviewer", "approval_id": approval.id, "status": "approved",
+              "event_id": "reviewed-event", "identity": approval_review_identity(approval),
+              "content_owner": approval.requested_by, "binding": card["binding_sha256"]}
+
+    def check_review(values):
+        cursor.fetchone.side_effect = [tuple(row), (0,)]
+        cursor.fetchall.return_value = []
+        world._require_locked_approval_review(cursor, approval.id, "approved", review["actor"],
+                                             review["event_id"], values)
+
+    for _ in range(2):
+        if locked_review:
+            check_review(review)
+        else:
+            cursor.fetchone.return_value = (*row, False)
+            assert world.get_approval(approval.id, strict_tenant=True) == approval
+    assert (policy.call_count, load.call_count) == (2, 2)
+
+    if locked_review:
+        with pytest.raises(ChannelApprovalRefused) as refused:
+            check_review({**review, "binding": "0" * 64})
+        assert refused.value.reason == "stale_card"
+    else:
+        assert transaction.call_args_list == [call(), call()]
+
+
+@pytest.mark.parametrize("pool_size", ["0", "1"], ids=["unpooled", "one-connection-pool"])
+def test_postgres_exact_approval_observes_late_migration_with_its_scoped_read(
+    records_in_postgres, monkeypatch, pool_size,
+):
+    from hashlib import sha256
+
+    import psycopg
+
+    from maverick import paths, world_model
+    from maverick.encryption_migrate import postgres_migration_scope
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "0")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    monkeypatch.setenv("MAVERICK_PG_POOL_SIZE", pool_size)
+    monkeypatch.setenv("MAVERICK_PG_RLS", "0")
+    monkeypatch.setattr(world_model, "_POSTGRES_STORE_POSTURES", {})
+    monkeypatch.setattr(world_model, "_MIGRATED_STORES", set())
+    monkeypatch.setattr(world_model, "_LEGACY_STORES", set())
+
+    with PostgresWorldModel(dsn=records_in_postgres) as world:
+        other = paths.set_tenant("exact-approval-other")
+        try:
+            foreign = world.create_approval("Other workspace action", detail="Other workspace detail")
+        finally:
+            paths.reset_tenant(other)
+
+        tenant = paths.set_tenant("exact-approval-main")
+        try:
+            approval_id = world.create_approval("Encrypted action", scope="Encrypted target", detail="Encrypted detail")
+            sql_tenant = paths.current_tenant_strict()
+            with psycopg.connect(records_in_postgres) as independent:
+                sealed, = independent.execute(
+                    "SELECT action FROM approvals WHERE id = %s AND tenant_id = %s",
+                    (approval_id, sql_tenant),
+                ).fetchone()
+                assert sealed != "Encrypted action"
+                independent.execute(
+                    "UPDATE approvals SET detail = %s WHERE id = %s AND tenant_id = %s",
+                    ("Synthetic pre-migration detail", approval_id, sql_tenant),
+                )
+
+            notes = []
+            original_note = world._note_encryption_posture
+
+            def note(cursor):
+                notes.append(1)
+                original_note(cursor)
+
+            monkeypatch.setattr(world, "_note_encryption_posture", note)
+            old = world.get_approval(approval_id, strict_tenant=True)
+            assert (old.action, old.scope, old.detail) == (
+                "Encrypted action", "Encrypted target", "Synthetic pre-migration detail",
+            )
+            assert world.get_approval(max(approval_id, foreign) + 1, strict_tenant=True) is None
+            assert not world_model.auto_strict_at_rest()
+            assert notes == []
+
+            with psycopg.connect(records_in_postgres) as independent:
+                independent.execute(
+                    "INSERT INTO encryption_migrations (scope, tenant_id, migrated_at) VALUES (%s, %s, %s)",
+                    (postgres_migration_scope(sql_tenant), sql_tenant, time.time()),
+                )
+
+            assert world.get_approval(foreign, strict_tenant=True) is None
+            assert world_model.auto_strict_at_rest()
+            # A pre-migration read may publish its result after a newer read.
+            posture = world._encryption_posture_key()
+            assert posture is not None
+            world._remember_encryption_posture(posture, False)
+            current = world.get_approval(approval_id, strict_tenant=True)
+            assert (current.action, current.scope, current.detail) == (
+                old.action, old.scope, world_model._UNSEALED_WITHHELD,
+            )
+            assert notes == []
+            with world._tx():
+                assert world.get_approval(approval_id, strict_tenant=True) == current
+                assert notes == [1]
+        finally:
+            paths.reset_tenant(tenant)
+
+
+def test_postgres_approval_state_reads_one_scoped_snapshot(request, monkeypatch):
+    from hashlib import sha256
+
+    from maverick import paths
+    from maverick.world_model import _UNSEALED_WITHHELD
+    from maverick.world_model_backends.postgres import PostgresWorldModel
+
+    key = bytes(range(32))
+    monkeypatch.setenv("MAVERICK_ENCRYPT_AT_REST", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPT_STRICT", "1")
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY", key.hex())
+    monkeypatch.setenv("MAVERICK_ENCRYPTION_KEY_DIGEST", "sha256:" + sha256(key).hexdigest())
+    monkeypatch.setenv("MAVERICK_PG_RLS", "0")
+    monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "0")
+    monkeypatch.delenv("MAVERICK_TENANT", raising=False)
+
+    with PostgresWorldModel(dsn=request.getfixturevalue("records_in_postgres")) as world:
+        original = world._tx
+        checkouts = []
+
+        def counted(*args, **kwargs):
+            checkouts.append(1)
+            return original(*args, **kwargs)
+
+        def state(approval_id):
+            before = len(checkouts)
+            result = world.approval_state(approval_id)
+            assert len(checkouts) - before == 1
+            return result
+
+        monkeypatch.setattr(world, "_tx", counted)
+        root = paths.set_tenant(None)
+        try:
+            legacy = world.create_approval("Legacy", detail="Unbound request")
+            world.decide_approval_audited(legacy, "denied", decided_by="user:reviewer")
+            assert state(legacy)["audit_pending_count"] == 1
+
+            tenant = paths.set_tenant("approval-state-workspace")
+            try:
+                assert state(legacy)["audit_pending_count"] == 0
+                monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "1")
+                assert state(legacy) is None
+                approval = world.create_approval("Update", scope="Synthetic target", detail="Review",
+                                                 approvals_required=2, requested_by="user:owner")
+                first = world.decide_approval_audited(approval, "approved", decided_by="user:bob")
+                assert state(approval) == {
+                    "status": "pending", "approvals_required": 2, "approved_count": 1,
+                    "approvers": ["user:bob"], "requested_by": "user:owner",
+                    "audit_pending_count": 1, "effective": False,
+                }
+                second = world.decide_approval_audited(approval, "approved", decided_by="user:alice")
+                assert world.mark_approval_audit_delivered(second.event_id)
+                assert state(approval)["effective"] is False
+                assert world.mark_approval_audit_delivered(first.event_id)
+                final = state(approval)
+                assert final["status"] == "approved"
+                assert final["approvers"] == ["user:bob", "user:alice"]
+                assert final["approved_count"] == 2 and final["audit_pending_count"] == 0
+
+                with world._tx() as cursor:
+                    cursor.execute("UPDATE approvals SET detail = detail || '!' WHERE id = %s", (approval,))
+                details = []
+                decode = world._decode_approval_rows
+
+                def observed(rows):
+                    decoded = decode(rows)
+                    details.extend(row.detail for row in decoded)
+                    return decoded
+
+                monkeypatch.setattr(world, "_decode_approval_rows", observed)
+                assert state(approval) == final
+                assert details == [_UNSEALED_WITHHELD]
+            finally:
+                paths.reset_tenant(tenant)
+
+            other = paths.set_tenant("other-approval-state-workspace")
+            try:
+                assert state(approval) is None
+            finally:
+                paths.reset_tenant(other)
+        finally:
+            paths.reset_tenant(root)
+
+
+@pytest.mark.parametrize("rls", [False, True], ids=["scoped-query", "row-security"])
+def test_postgres_channel_decision_summary_is_exact_and_does_not_open_content(records_in_postgres, monkeypatch, rls):
+    from maverick import paths
+    from maverick.world_model_backends import postgres
+    from tools.load_check import test_database as limited_database
+
+    monkeypatch.setenv("MAVERICK_PG_RLS", "1" if rls else "0")
+    monkeypatch.setenv("MAVERICK_STRICT_TENANT_ISOLATION", "0")
+    tenant = paths.set_tenant("summary-workspace")
+    try:
+        with limited_database(records_in_postgres) as (_, _, dsn), postgres.PostgresWorldModel(dsn=dsn) as world:
+            with world._tx() as cur:
+                cur.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+                assert cur.fetchone() == (False, False)
+            assert world._rls is rls
+            single = world.create_approval("One reviewer", detail="Details are not part of the receipt")
+            vote = world.decide_approval_audited(single, "approved", decided_by="user:reviewer")
+            quorum = world.create_approval("Two reviewers", approvals_required=2)
+            with world._tx() as cur:
+                cur.executemany(
+                    "INSERT INTO approval_signoffs (approval_id, approver, decision, decided_at) VALUES (%s, %s, %s, %s)",
+                    [(quorum, "user:reviewer", "approved", 10), (quorum, "USER:REVIEWER", "approved", 11),
+                     (quorum, "user:denier", "denied", 12)],
+                )
+
+            def summary(approval_id):
+                with monkeypatch.context() as no_content:
+                    no_content.setattr(world, "_decode_approval_rows", lambda *_: pytest.fail("opened full approval"))
+                    no_content.setattr(postgres, "_unseal", lambda *_, **__: pytest.fail("opened sealed fields"))
+                    no_content.setattr(world, "_note_encryption_posture", lambda *_: pytest.fail("read encryption marker"))
+                    return world.approval_decision_summary(approval_id)
+
+            assert summary(single) == {"status": "pending", "approvals_required": 1, "approved_count": 0}
+            assert world.mark_approval_audit_delivered(vote.event_id)
+            assert summary(single) == {"status": "approved", "approvals_required": 1, "approved_count": 1}
+            assert summary(quorum) == {"status": "pending", "approvals_required": 2, "approved_count": 1}
+            assert summary(max(single, quorum) + 1) is None
+
+            other = paths.set_tenant("unrelated-summary-workspace")
+            try:
+                assert summary(single) is None
+            finally:
+                paths.reset_tenant(other)
+            if not rls:
+                unbound = paths.set_tenant(None)
+                try:
+                    legacy = world.create_approval("Unbound approval")
+                    assert summary(legacy) == {"status": "pending", "approvals_required": 1, "approved_count": 0}
+                finally:
+                    paths.reset_tenant(unbound)
+                assert world.approval_state(legacy) is not None
+                assert summary(legacy) is None
+    finally:
+        paths.reset_tenant(tenant)
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
@@ -216,6 +505,92 @@ def test_a_rejected_action_does_not_go_ahead(client, agent):
     assert rejected.status_code == 204, rejected.text
     assert rejected.headers["X-Second-Shift-Approval-State"] == "denied"
     assert _poll(agent, parked)["status"] == "denied"
+
+
+@pytest.mark.parametrize("reason", [42, ["not text"], "x" * 2001, "bad\x00text", "bad\ud800text"])
+def test_rejection_reason_rejects_unusable_input_without_recording_a_vote(client, agent, world, reason):
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    rejected = client.post(f"/api/v1/approvals/{approval_id}/deny",
+                           content=json.dumps({"reason": reason}), headers={"Content-Type": "application/json"})
+    assert rejected.status_code == 400
+    assert rejected.json() == {"detail": "Enter a rejection reason of up to 2,000 characters."}
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
+
+
+def test_native_rejection_keeps_first_redacted_reason_through_pending_audit(client, agent, world, monkeypatch):
+    from maverick import audit
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    secret = "sk-ant-" + "a" * 40  # pragma: allowlist secret
+    attempts = []
+
+    def record(kind, **payload):
+        if payload.get("approval_id") == approval_id:
+            attempts.append((kind, payload))
+            return len(attempts) > 1
+        return True
+
+    monkeypatch.setattr(audit, "record", record)
+    url = f"/api/v1/approvals/{approval_id}/deny"
+    first = client.post(url, json={"reason": f"  Révision\nreportée <b>à revoir</b> 👩‍💻. {secret}  "})
+    assert first.status_code == 202
+    decision_id = first.headers["X-Second-Shift-Decision-Id"]
+    original = world.get_approval_audit_event(decision_id).rejection_reason
+    assert original.startswith("Révision reportée <b>à revoir</b> 👩‍💻. [REDACTED:") and secret not in original
+    assert original not in first.text
+    assert _poll(agent, parked)["status"] == "pending"
+
+    retry = client.post(url, json={"reason": "Text entered during retry"})
+    assert retry.status_code == 204
+    assert retry.headers["X-Second-Shift-Decision-Id"] == decision_id
+    assert world.get_approval_audit_event(decision_id).rejection_reason == original
+    assert [kind for kind, _payload in attempts] == [audit.EventKind.APPROVAL_DECISION] * 2
+    assert [payload["reason"] for _kind, payload in attempts] == [original, original]
+    state = _poll(agent, parked)
+    assert state["status"] == "denied" and original not in str(state)
+
+
+def test_rejection_reason_failure_reports_no_vote_or_private_text(client, agent, world, monkeypatch, caplog):
+    from maverick.safety import secret_detector
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    private_text = "private rejection reason"
+
+    def unavailable(text):
+        raise RuntimeError(text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(secret_detector, "redact", unavailable)
+        rejected = client.post(f"/api/v1/approvals/{approval_id}/deny", json={"reason": private_text})
+    assert rejected.status_code == 503
+    assert private_text not in rejected.text + caplog.text
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
+
+
+def test_rejection_reason_key_failure_reports_no_vote_or_private_text(client, agent, world, monkeypatch, caplog):
+    from maverick.crypto_at_rest import EncryptionUnavailable
+
+    parked = _park(agent)
+    approval_id = parked["approval_id"]
+    private_text = "private rejection reason"
+
+    def unavailable(*_args, **options):
+        assert options["rejection_reason"] == private_text
+        raise EncryptionUnavailable("private key diagnostic")
+
+    monkeypatch.setattr(type(world), "decide_approval_audited", unavailable)
+    rejected = client.post(f"/api/v1/approvals/{approval_id}/deny", json={"reason": private_text})
+    assert rejected.status_code == 503
+    assert rejected.json() == {"detail": "The decision could not be saved. Try again."}
+    assert "private" not in rejected.text
+    assert "private key diagnostic" not in caplog.text
+    assert world.pending_approval_audit_events(approval_id=approval_id) == []
+    assert _poll(agent, parked)["status"] == "pending"
 
 
 def test_a_high_risk_approval_needs_the_person_to_acknowledge_it(client, agent):

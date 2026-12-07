@@ -45,6 +45,9 @@ Payload shapes (kind -> required fields, all events also carry
                      app-managed Agent Trust entry changed; written before the
                      change is saved, so a failed save leaves a record of the
                      attempt with no change.
+  external_run_expiry_recorded: external_agent:str, live_expiry_event_id:str
+                     (a lowercase SHA-256 digest), occurred_at:float (saved
+                     expiry time); goal_id identifies the expired live run.
   privacy_record_changed: event_id:str, occurred_at:float, actor:str, tenant:str,
                      record_type:str, action:str, record_id:str, revision:int,
                      status:str, record_sha256:str (opaque control metadata and
@@ -176,6 +179,10 @@ class EventKind:
     # A LIVE external run opened (goal_id carries the row; the matching
     # close is EXTERNAL_RUN_INGESTED with live=True).
     EXTERNAL_RUN_STARTED = "external_run_started"
+    # Durable evidence for a prepared live start, before the saved run becomes
+    # active. This does not assert that activation happened.
+    EXTERNAL_RUN_START_ADMISSION_RECORDED = "external_run_start_admission_recorded"
+    EXTERNAL_RUN_EXPIRY_RECORDED = "external_run_expiry_recorded"
     # The enforcement tier above screening: Second Shift PERFORMED an outbound
     # action on an external agent's behalf through a governed connector.
     # Payload: external_agent, connector, op, outcome (executed|failed),

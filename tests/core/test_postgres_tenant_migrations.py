@@ -39,62 +39,11 @@ def test_pending_skips_already_applied():
     # sequence (v31), execution principal binding (v32), and the shared-HALT
     # compare-and-delete generation (v33), and the event-admission request
     # digest + sealed contract columns (v41).
-    pending = pg.pending_migrations(1)
-    assert [v for v, _ in pending] == [
-        10, 11, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v10 still needs the remaining upgrades.
-    assert [v for v, _ in pg.pending_migrations(10)] == [
-        11, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v11 still needs the rest of the ladder.
-    assert [v for v, _ in pg.pending_migrations(11)] == [
-        13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v13 still needs goal-domain + projects + artifacts + share/etc.
-    assert [v for v, _ in pg.pending_migrations(13)] == [
-        14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v14 still needs projects + artifacts + share/signoff/origin.
-    assert [v for v, _ in pg.pending_migrations(14)] == [
-        15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v15 still needs artifacts + share/signoff/origin + fact_history.
-    assert [v for v, _ in pg.pending_migrations(15)] == [
-        16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v16 still needs the share/signoff/origin + fact_history migrations.
-    assert [v for v, _ in pg.pending_migrations(16)] == [
-        17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v17 still needs fact_history + rate_events.
-    assert [v for v, _ in pg.pending_migrations(17)] == [
-        18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v18 still needs the rate_events migration.
-    assert [v for v, _ in pg.pending_migrations(18)] == [
-        19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v19 still needs dual-control + halt + provider-spend + facts trust.
-    assert [v for v, _ in pg.pending_migrations(19)] == [
-        21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v21 still needs halt + provider-spend + facts trust.
-    assert [v for v, _ in pg.pending_migrations(21)] == [
-        22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v22 still needs provider-spend + facts trust.
-    assert [v for v, _ in pg.pending_migrations(22)] == [
-        23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v23 still needs the facts provenance migration + the store.
-    assert [v for v, _ in pg.pending_migrations(23)] == [
-        24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-    ]
-    # A DB at v24 still needs the fleet learning store + corpus family.
-    assert [v for v, _ in pg.pending_migrations(24)] == [25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
-    # A DB at v25 still needs the corpus family.
-    assert [v for v, _ in pg.pending_migrations(25)] == [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+    expected = [10, 11, 13, 14, 15, 16, 17, 18, 19, *range(21, 62)]
+    for already_applied in (1, *expected[:14]):
+        assert [v for v, _ in pg.pending_migrations(already_applied)] == [
+            version for version in expected if version > already_applied
+        ]
 
 
 def test_pending_is_ordered_with_custom_ladder():
@@ -135,12 +84,14 @@ def test_schema_version_is_latest_migration():
     # v49 retires the unused message-search index (reviewed in migration
     # governance); v50 adds the per-task question index; v51 records which
     # approval decisions can still be undone; v52 records tenant rebinding.
-    assert pg._PG_SCHEMA_VERSION == 56
+    assert pg._PG_SCHEMA_VERSION == 61
     assert max(v for v, _ in pg.MIGRATIONS) == pg._PG_SCHEMA_VERSION
     ladder = dict(pg.MIGRATIONS)
     # Only the derived search index is retired; authoritative data is untouched.
     assert ladder[49] == ["DROP INDEX IF EXISTS idx_pg_messages_fts"]
     assert ladder[50] == ["CREATE INDEX IF NOT EXISTS idx_pg_questions_goal_id ON questions(goal_id, id)"]
+    assert ladder[60] == [pg.LIVE_START_INDEX]
+    assert ladder[61] == [pg.LIVE_EXPIRY_PENDING_INDEX]
 
 
 @pytest.mark.parametrize("history,version", [
@@ -180,7 +131,7 @@ def test_combined_sqlite_upgrade_preserves_both_draft_histories(
                 old.conn.commit()
 
     with world_model.WorldModel(path=database) as upgraded:
-        assert upgraded.schema_version == 56
+        assert upgraded.schema_version == world_model.SCHEMA_VERSION
         tables = {row[0] for row in upgraded.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
@@ -207,7 +158,7 @@ def test_combined_sqlite_upgrade_preserves_both_draft_histories(
         upgraded.conn.commit()
 
     with world_model.WorldModel(path=database) as reopened:
-        assert reopened.schema_version == 56
+        assert reopened.schema_version == world_model.SCHEMA_VERSION
         assert [tuple(row) for row in reopened.conn.execute(
             "SELECT receipt FROM goal_mutation_receipts WHERE operation_id='upgrade-receipt'"
         ).fetchall()] == [("retained-receipt",)]
@@ -232,7 +183,7 @@ def test_goal_owner_migration_is_additive_and_backfills_legacy_rows():
         "ALTER TABLE goals ADD COLUMN IF NOT EXISTS owner "
         "TEXT NOT NULL DEFAULT '';",
     ]
-    assert [v for v, _ in pg.pending_migrations(27)] == [28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+    assert [v for v, _ in pg.pending_migrations(27)] == list(range(28, 62))
 
 
 def test_erasure_receipt_migration_is_tenant_scoped_and_immutable():
@@ -241,7 +192,7 @@ def test_erasure_receipt_migration_is_tenant_scoped_and_immutable():
     assert "PRIMARY KEY (tenant_id, receipt_id)" in joined
     assert "erasure_receipts_no_update" in joined
     assert "erasure_receipts_no_early_delete" in joined
-    assert [v for v, _ in pg.pending_migrations(28)] == [29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+    assert [v for v, _ in pg.pending_migrations(28)] == list(range(29, 62))
 
 
 def test_goal_execution_principal_migration_is_additive():
@@ -256,13 +207,13 @@ def test_halt_generation_migration_is_additive_and_precedes_attempt_claims():
         "ALTER TABLE halt ADD COLUMN IF NOT EXISTS generation "
         "TEXT NOT NULL DEFAULT '';",
     ]
-    assert [v for v, _ in pg.pending_migrations(32)] == [33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+    assert [v for v, _ in pg.pending_migrations(32)] == list(range(33, 62))
 
 
 def test_event_admission_contract_migration_is_additive():
     statements = dict(pg.MIGRATIONS)[41]
     assert all("ADD COLUMN IF NOT EXISTS" in s or "CREATE INDEX IF NOT EXISTS" in s for s in statements)
-    assert [v for v, _ in pg.pending_migrations(40)] == [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+    assert [v for v, _ in pg.pending_migrations(40)] == list(range(41, 62))
 
 
 def test_provider_operation_attempt_migration_is_global_and_additive():
@@ -541,9 +492,10 @@ def test_owner_aware_claim_uses_exact_tenant_compare_and_swap(monkeypatch):
     assert "FOR UPDATE OF g,o" in cursor.calls[1][0]
     sql, params = cursor.calls[2]
     assert "status='pending' AND owner=%s" in sql
+    assert "NOT EXISTS (SELECT 1 FROM goal_origins" in sql
     assert "tenant_id = %s" in sql
     assert "OR tenant_id IS NULL" not in sql
-    assert params == (123.0, 42, "agent:worker", "tenant-a")
+    assert params == (123.0, 42, "agent:worker", "external_live_start_pending", "tenant-a")
 
 
 def test_list_episodes_combines_owner_goal_and_tenant_scopes(monkeypatch):

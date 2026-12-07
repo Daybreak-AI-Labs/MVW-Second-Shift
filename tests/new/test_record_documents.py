@@ -154,6 +154,47 @@ def test_postgres_refuses_a_path_outside_the_data_folder(records_in_postgres, tm
         record_documents.at(tmp_path.parent / "elsewhere.json").read_text()
 
 
+def test_postgres_batch_resolves_one_data_folder_and_keeps_path_order(home, monkeypatch):
+    from maverick import paths, record_documents
+
+    resolve_home = MagicMock(return_value=home)
+    monkeypatch.setattr(paths, "maverick_home", resolve_home)
+    monkeypatch.setattr(record_documents, "using_postgres", lambda: True)
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [("sample.json", "shared"), ("tenants/t1/sample.json", "tenant")]
+
+    @contextmanager
+    def lease(*, read_statement):
+        assert read_statement is True
+        yield cursor
+
+    monkeypatch.setattr(record_documents, "_transaction", lease)
+    tenant = home / "tenants" / "t1" / "sample.json"
+    assert record_documents.read_texts(tenant, home / "sample.json", home / "missing.json", tenant) == (
+        "tenant", "shared", None, "tenant",
+    )
+    resolve_home.assert_called_once_with()
+    assert cursor.execute.call_args.args[1] == ([
+        "tenants/t1/sample.json", "sample.json", "missing.json", "tenants/t1/sample.json",
+    ],)
+
+
+def test_postgres_batch_refuses_a_symlink_leaving_the_data_folder(tmp_path, monkeypatch):
+    from maverick import paths, record_documents
+
+    home = tmp_path / "data"
+    home.mkdir()
+    link = home / "outside"
+    try:
+        link.symlink_to(tmp_path, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("symbolic links are unavailable")
+    monkeypatch.setattr(paths, "maverick_home", lambda: home)
+    monkeypatch.setattr(record_documents, "using_postgres", lambda: True)
+    with pytest.raises(record_documents.RecordDocumentError, match="data folder"):
+        record_documents.read_texts(home / "sample.json", link / "outside.json")
+
+
 def test_unreachable_database_is_an_error_without_the_address(tmp_path, monkeypatch):
     """Configured but unreachable is a refusal, never a fallback to the folder,
     and the message does not carry the database address or its password."""

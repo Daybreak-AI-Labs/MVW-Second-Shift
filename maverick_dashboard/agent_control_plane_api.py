@@ -10,17 +10,56 @@ deployment answers 403 here.
 
 from __future__ import annotations
 
+import re
+from contextlib import nullcontext
+from hmac import compare_digest
+from threading import Lock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from maverick import agent_control_plane as acp
+from maverick import agent_trust, external_agents
+from maverick.approval_cards import digest
 from maverick.audit import AuditRefused
+from maverick.config import single_read
+from maverick.paths import current_tenant_id_strict
+from maverick.record_documents import using_postgres
+from maverick.revocation import Revocation, RevocationRegistry
+from maverick.revocation import shared as revocations
+from maverick.safety.secret_detector import redact
 
-from .auth import caller_principal, has_permission, require_permission
+from .auth import caller_principal, has_permission, require_page_permission, require_permission
+from .ui_visibility import VisibilityStoreError, display_visibility_reads
+
+_PRIVATE = {"Cache-Control": "private, no-store"}
+_REVIEWED_PG_ADMISSION = Lock()
+_ISOLATION_STALE = "The agent or its isolation changed. Review the current record before trying again."
+_ISOLATION_UNAVAILABLE = "The isolation could not be checked. Try again."
+_ISOLATION_UNCERTAIN = "The isolation may have changed. Check Agent controls and Audit trail before reviewing again."
+_FLEET_STALE = {
+    "contain": "The group or its agents changed. Review the group again.",
+    "release": "The group or its isolations changed. Review the group again.",
+    "resume": "The group or its pauses changed. Review the group again.",
+    "suspend": "The group or its agents changed. Review the group again.",
+}
+_FLEET_EMPTY = {
+    "contain": "No active agents or people match this group.",
+    "release": "No protected isolations match this group.",
+    "resume": "No paused agents or people match this group.",
+    "suspend": "No active agents or people match this group.",
+}
+_TIMED_FLEET_REASON_LIMIT = 500 - len(" [timebox:tb-" + "0" * 24 + "]")
+
+
+def reviewed_control_admission():
+    # Queue reviewed calls before they lease principal records. Workers share an
+    # effect fence, but each has its own pool for the holder's dependent writes.
+    return _REVIEWED_PG_ADMISSION if using_postgres() else nullcontext()
+
 
 Principal = Annotated[
     str,
@@ -54,6 +93,43 @@ class PrincipalReasonIn(ReasonIn):
     principal: OpaquePrincipal
 
 
+ReviewRevision = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-f0-9]{64}$")]
+
+
+class PrincipalResumeIn(PrincipalIn):
+    review_revision: ReviewRevision | None = None
+
+
+class PrincipalSuspendIn(PrincipalReasonIn):
+    review_revision: ReviewRevision | None = None
+
+
+class IsolationReviewIn(PrincipalIn):
+    verb: Literal["contain", "release"]
+    reason: Reason | None = None
+    selection_revision: ReviewRevision | None = None
+
+    @model_validator(mode="after")
+    def check_reason(self):
+        if self.verb == "contain" and not (self.reason or "").strip():
+            raise ValueError("isolation requires a reason")
+        if self.verb == "release" and self.reason is not None:
+            raise ValueError("end isolation does not accept a reason")
+        return self
+
+
+class IsolationApplyIn(IsolationReviewIn):
+    review_revision: ReviewRevision
+
+
+class UnenrolledReleaseIn(PrincipalIn):
+    unenrolled_only: Literal[True] | None = None
+
+
+class UnenrolledContainIn(UnenrolledReleaseIn):
+    reason: Reason
+
+
 class AttenuateIn(_StrictModel):
     deny_tools: list[ToolName] = Field(default_factory=list, max_length=64)
     max_risk: str | None = Field(default=None, pattern=r"^(low|medium|high)$")
@@ -84,6 +160,7 @@ SnapshotDigest = Annotated[
     str,
     StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$"),
 ]
+FleetReviewVerb = Literal["contain", "release", "resume", "suspend"]
 IdempotencyKey = Annotated[
     str,
     StringConstraints(
@@ -100,6 +177,10 @@ class BulkSelectIn(_StrictModel):
 
     tenant: SelectionText | None = None
     platform: SelectionText | None = None
+    verb: FleetReviewVerb | None = None
+    reason: Reason | None = None
+    release_after_seconds: float | None = Field(default=None, gt=0, le=31 * 24 * 60 * 60)
+    idempotency_key: IdempotencyKey | None = None
 
     @model_validator(mode="after")
     def require_tenant_or_platform(self):
@@ -110,6 +191,11 @@ class BulkSelectIn(_StrictModel):
                 raise ValueError(f"{field_name} selection must be exact printable text")
         if self.platform == "":
             raise ValueError("platform selection must be non-empty printable text")
+        if (self.verb in {"suspend", "contain"}) != (self.reason is not None):
+            raise ValueError("only Fleet Pause and Isolate reviews require a reason")
+        if self.release_after_seconds is not None or self.idempotency_key is not None:
+            if self.verb != "contain" or self.release_after_seconds is None or self.idempotency_key is None:
+                raise ValueError("only a timed Fleet Isolate review requires a duration and idempotency key")
         return self
 
 
@@ -124,6 +210,7 @@ class BulkSelectionIn(_StrictModel):
     principals: list[OpaquePrincipal] = Field(min_length=1, max_length=500)
     snapshot_sha256: SnapshotDigest
     captured_at: float = Field(gt=0)
+    verb: FleetReviewVerb | None = None
 
     @model_validator(mode="after")
     def require_canonical_selection(self):
@@ -146,12 +233,13 @@ class BulkSelectionIn(_StrictModel):
             principals=tuple(self.principals),
             snapshot_sha256=self.snapshot_sha256,
             captured_at=self.captured_at,
+            verb=self.verb,
         )
 
 
 class BulkActionIn(_StrictModel):
     selection: BulkSelectionIn
-    verb: Literal["suspend", "resume", "contain", "release"]
+    verb: FleetReviewVerb
     reason: Reason | None = None
     release_after_seconds: float | None = Field(
         default=None,
@@ -334,61 +422,14 @@ def _result_response(result: acp.ControlResult):
     return JSONResponse(status_code=status_code, content=payload)
 
 
-async def _bulk_mutation_call(
-    operation: str,
-    selection: acp.BulkSelection,
-    function,
-    *args,
-    **kwargs,
-):
-    """Run a fleet verb without laundering an audit refusal into a no-op.
-
-    Bulk operations can have several already-applied rows when their terminal
-    audit is refused.  Re-reading a roster cannot reconstruct every outcome,
-    so the response intentionally says that a reviewed subset may have changed
-    and gives the caller the snapshot digest to reconcile through the ledger.
-    """
-
-    try:
-        return await _call(function, *args, **kwargs)
-    except AuditRefused as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "bulk_control_action_audit_refused",
-                "message": (
-                    "one or more reviewed control actions may have changed state, "
-                    "but the required audit was refused; reconcile from the ledger "
-                    "before retrying"
-                ),
-                "operation": operation,
-                "selection_sha256": selection.snapshot_sha256,
-                "target_count": len(selection.principals),
-                "applied": "unknown",
-            },
-        ) from exc
-
-
-def _bulk_result_response(result: acp.BulkControlResult):
-    """Preserve per-principal outcomes, including a partial fleet failure."""
-
-    payload = result.to_dict()
-    if result.ok:
-        return payload
-    failure_codes = {item.code for item in result.results if not item.ok}
-    # A dependency gap or a per-row exception can leave an earlier restrictive
-    # action applied, so expose the body with a retry-safe non-success status.
-    status_code = 503 if failure_codes & {"action_error", "dependency_unavailable"} else 409
-    return JSONResponse(status_code=status_code, content=payload)
-
-
 def _timeboxed_result_response(result: acp.TimeboxedContainment):
     payload = result.to_dict()
     inner = result.result
+    if inner.audit_written is not True or inner.code in {"dependency_unavailable", "schedule_unavailable"}:
+        return JSONResponse(status_code=503, content=payload, headers=_PRIVATE)
     if inner.ok:
         return payload
-    status_code = 503 if inner.code == "dependency_unavailable" else 409
-    return JSONResponse(status_code=status_code, content=payload)
+    return JSONResponse(status_code=409, content=payload, headers=_PRIVATE)
 
 
 def _timebox_projection(records: list[dict]) -> list[dict]:
@@ -407,6 +448,394 @@ def _timebox_projection(records: list[dict]) -> list[dict]:
         "error_code",
     )
     return [{field: record[field] for field in visible if field in record} for record in records]
+
+
+def _require_control_page_access(request: Request, permission: str, *, write: bool = False) -> None:
+    from .app import _require_same_origin, require_page_visible
+
+    try:
+        require_permission(request, permission)
+        if write:
+            _require_same_origin(request)
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/agent-control-plane")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.", headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+
+
+def _read_schedule_records(request: Request) -> list[dict]:
+    _require_control_page_access(request, "audit")
+    return acp.timeboxed_containments()
+
+
+def _admitted_schedule(request: Request, function, *args, **kwargs):
+    # Permissions and page visibility may change while the worker waits.
+    with reviewed_control_admission(), single_read(fresh=True):
+        _require_control_page_access(request, "admin", write=True)
+        if (reason := kwargs.get("reason")) is not None:
+            reason = reason.strip()
+            if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+                raise HTTPException(422, "Enter an isolation reason without private values or control characters.",
+                                    headers=_PRIVATE)
+            kwargs["reason"] = reason
+        kwargs["actor"] = _actor(request)
+        return function(*args, **kwargs)
+
+
+def _admitted_due_release_check(request: Request) -> list[acp.ControlResult]:
+    with reviewed_control_admission():
+        with single_read(fresh=True):
+            _require_control_page_access(request, "admin", write=True)
+            actor = _actor(request)
+        # Do not pin the configuration across due targets. Each checked
+        # release must see deployment controls added after the preceding one.
+        return acp.sweep_timeboxed_releases(actor=actor)
+
+
+def _fleet_permission(verb: FleetReviewVerb) -> str:
+    return "admin" if verb in {"contain", "release"} else "respond"
+
+
+def _reviewed_fleet_reason(reason: str | None, verb: FleetReviewVerb, seconds: float | None) -> str | None:
+    if verb not in {"suspend", "contain"}:
+        return None
+    reason = (reason or "").strip()
+    prompt = "a pause" if verb == "suspend" else "an isolation"
+    if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+        raise HTTPException(422, f"Enter {prompt} reason without private values or control characters.", headers=_PRIVATE)
+    if seconds is not None and len(reason) > _TIMED_FLEET_REASON_LIMIT:
+        raise HTTPException(
+            422, f"Enter an isolation reason of at most {_TIMED_FLEET_REASON_LIMIT} characters when scheduling release.",
+            headers=_PRIVATE,
+        )
+    return reason
+
+
+def _review_fleet_action(request: Request, body: BulkSelectIn, verb: FleetReviewVerb) -> acp.BulkSelection:
+    with single_read(fresh=True):
+        _require_control_page_access(request, _fleet_permission(verb), write=True)
+        if not acp.enabled(strict=True):
+            raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
+        try:
+            reason = _reviewed_fleet_reason(body.reason, verb, body.release_after_seconds)
+            kwargs = {"reason": reason} if reason is not None else {}
+            if body.release_after_seconds is not None:
+                kwargs.update(release_after_seconds=body.release_after_seconds, idempotency_key=body.idempotency_key)
+            return acp.select_bulk(tenant=body.tenant, platform=body.platform, verb=verb, actor=_actor(request), **kwargs)
+        except acp.ControlPlaneStaleSelection:
+            raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
+        except LookupError:
+            raise HTTPException(404, _FLEET_EMPTY[verb], headers=_PRIVATE) from None
+
+
+def _run_fleet_action(
+    request: Request, selection: acp.BulkSelection, body: BulkActionIn,
+) -> acp.BulkControlResult:
+    # A queued apply must recheck the operator before it can change any target.
+    with reviewed_control_admission():
+        with single_read(fresh=True):
+            _require_control_page_access(request, _fleet_permission(body.verb), write=True)
+            if not acp.enabled(strict=True):
+                raise HTTPException(403, "Agent controls is turned off.", headers=_PRIVATE)
+            actor = _actor(request)
+        # Don't pin configuration across effects. A later target must see a
+        # deployment pin added after an earlier target was processed.
+        reason = _reviewed_fleet_reason(body.reason, body.verb, body.release_after_seconds)
+        timing = {} if body.release_after_seconds is None else {
+            "release_after_seconds": body.release_after_seconds, "idempotency_key": body.idempotency_key,
+        }
+        return acp.bulk_action(selection, verb=body.verb, actor=actor, reason=reason, **timing)
+
+
+def _fleet_action_uncertain(selection: acp.BulkSelection, verb: FleetReviewVerb) -> HTTPException:
+    targets = "isolations" if verb in {"contain", "release"} else "pauses"
+    return HTTPException(503, {
+        "code": f"bulk_{verb}_needs_review",
+        "message": f"Some {targets} may have changed. Check Agent controls and the Audit trail before reviewing again.",
+        "operation": f"bulk-{verb}",
+        "selection_sha256": selection.snapshot_sha256,
+        "target_count": len(selection.principals),
+        "applied": "unknown",
+    }, headers=_PRIVATE)
+
+
+def _fleet_action_receipt(
+    result: acp.BulkControlResult, selection: acp.BulkSelection, verb: FleetReviewVerb, seconds: float | None,
+) -> JSONResponse:
+    if (result.verb != verb or result.selection != selection or result.audit_written is not True
+            or tuple(item.principal for item in result.results) != selection.principals):
+        raise _fleet_action_uncertain(selection, verb)
+    changed = {"contain": "Isolated.", "release": "Isolation ended.", "resume": "Pause ended.", "suspend": "Paused."}[verb]
+    action = {"contain": "isolation", "suspend": "pause"}.get(verb, verb)
+    timed = seconds is not None
+    items = []
+    for item in result.results:
+        if (item.verb != verb or item.audit_written is not True
+                or (item.ok is not True and (item.ok is not False or item.code != "stale_selection"))):
+            raise _fleet_action_uncertain(selection, verb)
+        detail = changed if item.ok else f"This target changed. No {action} was applied to it."
+        timing = {}
+        if timed:
+            if item.release_scheduled is not item.ok:
+                raise _fleet_action_uncertain(selection, verb)
+            timing["release_scheduled"] = item.release_scheduled
+            if item.ok:
+                detail = ("Already isolated. The reviewed release remains scheduled." if item.code == "idempotent_replay"
+                          else "Isolated. Scheduled release is eligible after the reviewed wait.")
+        items.append({
+            "verb": verb, "principal": item.principal, "ok": item.ok,
+            "code": None if item.ok else "stale_selection",
+            "audit_written": True, "notes": [],
+            "detail": detail, **timing,
+        })
+    ok = all(item["ok"] for item in items)
+    if result.ok is not ok:
+        raise _fleet_action_uncertain(selection, verb)
+    return JSONResponse(status_code=200 if ok else 409, content={
+        "verb": verb, "selection": selection.to_dict(), "results": items,
+        "ok": ok, "audit_written": True, "notes": [],
+        **({"release_after_seconds": seconds} if timed else {}),
+    }, headers=_PRIVATE)
+
+
+async def _apply_fleet_action(
+    request: Request, selection: acp.BulkSelection, body: BulkActionIn,
+) -> JSONResponse:
+    verb = body.verb
+    await run_in_threadpool(_require_control_page_access, request, _fleet_permission(verb), write=True)
+    if selection.verb != verb:
+        raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE)
+    try:
+        result = await run_in_threadpool(_run_fleet_action, request, selection, body)
+    except acp.ControlPlaneStaleSelection:
+        raise HTTPException(409, _FLEET_STALE[verb], headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+    except Exception:  # noqa: BLE001 -- a dependency or audit failure can follow an applied row
+        raise _fleet_action_uncertain(selection, verb) from None
+    return _fleet_action_receipt(result, selection, verb, body.release_after_seconds)
+
+
+def _release_check_uncertain(code: str) -> dict:
+    return {"code": code, "applied": "unknown", "message": (
+        "An isolation may have changed. Check scheduled releases and the Audit trail before running another check."
+    )}
+
+
+def _release_check_response(results: list[acp.ControlResult]) -> JSONResponse:
+    summary = {"released": 0, "already_ended": 0, "superseded": 0}
+    items = []
+    needs_review = False
+    for result in results:
+        if result.audit_written is not True or (not result.ok and result.code != "superseded"):
+            needs_review = True
+            message = "The scheduled release could not be confirmed."
+        elif result.code == "superseded":
+            summary["superseded"] += 1
+            message = "The isolation or its controls changed. No release was applied."
+        elif result.code == "already_released":
+            summary["already_ended"] += 1
+            message = "The original isolation had already ended."
+        else:
+            summary["released"] += 1
+            message = "The scheduled isolation ended."
+        # Keep the receipt shape, but never expose lower-level audit or storage details.
+        items.append({"verb": result.verb, "principal": result.principal, "ok": result.ok,
+                      "code": result.code, "audit_written": result.audit_written, "detail": message, "notes": []})
+    payload = {"items": items, "count": len(items)}
+    if needs_review:
+        payload["detail"] = _release_check_uncertain("timebox_release_needs_review")
+        return JSONResponse(status_code=503, content=payload, headers=_PRIVATE)
+    if items:
+        payload["summary"] = summary
+    return JSONResponse(content=payload, headers=_PRIVATE)
+
+
+def _reviewed_external_control(
+    request: Request, principal: str, verb: str, revision: str, *, reason: str | None = None,
+):
+    """Hold the native principal authority from confirmation check to mutation."""
+    from maverick.agent_trust import valid_agent_id
+    from maverick.revocation import shared
+
+    from .workspace_copilot import require_current_control_review
+
+    if not acp.is_external(principal) or not valid_agent_id(principal[len(acp.EXTERNAL_PREFIX):]):
+        raise HTTPException(422, "Choose an enrolled outside agent for a reviewed change.")
+    agent_id = principal[len(acp.EXTERNAL_PREFIX):]
+    actor = _actor(request)
+    with shared().containment_authority(principal):
+        require_current_control_review(request, agent_id, verb, revision)
+        if verb == "suspend":
+            return acp.suspend(principal, reason=reason, actor=actor, reviewed=True)
+        return acp.resume(principal, actor=actor)
+
+
+def _require_isolation_access(request: Request, *, copilot: bool = False) -> None:
+    from .api import halt_status
+    from .app import require_page_visible
+
+    require_permission(request, "admin")
+    if copilot:
+        require_page_permission(request, "/external-agents")
+    try:
+        with display_visibility_reads(strict=True):
+            require_page_visible(request, "/agent-control-plane")
+            if copilot:
+                require_page_visible(request, "/external-agents")
+    except VisibilityStoreError:
+        raise HTTPException(503, "Page permissions could not be read. Try again.") from None
+    # Agent controls still governs enrolled identities with the gateway off.
+    if not acp.enabled(strict=True) or (copilot and not external_agents.enabled()):
+        raise HTTPException(409, _ISOLATION_STALE)
+    halt_status(request)
+
+
+def _isolation_state(enrollment: dict, trust: agent_trust.TrustedAgent, prior: Revocation | None) -> list:
+    enrolled_at = enrollment.get("enrolled_at")
+    generations = [enrollment.get(key) for key in ("enrollment_generation", "control_generation")]
+    if type(enrolled_at) not in (int, float) or not 0 < enrolled_at < 253402300800 or any(
+        value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value))
+        for value in generations
+    ):
+        raise HTTPException(503, _ISOLATION_UNAVAILABLE)
+    return [
+        enrolled_at, generations, enrollment.get("platform"), enrollment.get("description"),
+        enrollment.get("external_ref"), enrollment.get("contained"),
+        agent_trust._entry_from_agent(trust),
+        [prior.revoked_at, prior.generation, prior.protected] if prior else None,
+    ]
+
+
+def _isolation_verb(prior: Revocation | None) -> Literal["contain", "release"]:
+    if prior is None or not prior.protected:
+        return "contain"
+    if not re.fullmatch(r"[a-f0-9]{32}", prior.generation):
+        raise HTTPException(409, _ISOLATION_STALE)
+    return "release"
+
+
+def _copilot_selection_revision(principal: str, verb: str, actor: str, state: list) -> str:
+    return digest(["second-shift.copilot-isolation.selection.v1", current_tenant_id_strict(),
+                   actor, principal, verb, *state])
+
+
+def isolation_card_action(request: Request, agent_id: str, enrollment: dict) -> dict | None:
+    """Offer an administrator an exact selection for the enrollment on this card."""
+    try:
+        if not has_permission(request, "admin"):
+            return None
+        _require_isolation_access(request, copilot=True)
+        principal = acp.EXTERNAL_PREFIX + agent_id
+        trust = agent_trust.load_registry_strict().get(agent_id)
+        if trust is None:
+            return None
+        prior = revocations().revoked().get(principal)
+        verb = _isolation_verb(prior)
+        state = _isolation_state(enrollment, trust, prior)
+        selection = _copilot_selection_revision(principal, verb, _actor(request), state)
+        return {"principal": principal, "verb": verb, "selection_revision": selection}
+    except Exception:  # noqa: BLE001 -- an unreadable optional control must not become an allowed one
+        return None
+
+
+def _isolation_revision(
+    principal: str, verb: str, reason: str, actor: str, registry: RevocationRegistry,
+    *, selection: str | None,
+) -> tuple[str, Revocation | None]:
+    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
+    enrollment = external_agents.find_enrollment(agent_id)
+    trust = agent_trust.load_registry_strict().get(agent_id)
+    prior = registry.revoked().get(principal)
+    if enrollment is None or trust is None or verb != _isolation_verb(prior):
+        raise HTTPException(409, _ISOLATION_STALE)
+    state = _isolation_state(enrollment, trust, prior)
+    if selection is not None:
+        current_selection = _copilot_selection_revision(principal, verb, actor, state)
+        if not compare_digest(selection, current_selection):
+            raise HTTPException(409, _ISOLATION_STALE)
+        # A Copilot confirmation is not valid as an unbound native review.
+        return digest(["second-shift.copilot-isolation.review.v1", current_selection, reason]), prior
+    return digest(["second-shift.isolation.v1", current_tenant_id_strict(),
+                   actor, principal, verb, reason, *state]), prior
+
+
+def _reviewed_isolation(request: Request, body: IsolationReviewIn, *, revision: str | None) -> dict:
+    from .app import _require_same_origin
+
+    applying = False
+    try:
+        require_permission(request, "admin")
+        _require_same_origin(request)
+        principal = body.principal
+        if not acp.is_external(principal) or not agent_trust.valid_agent_id(principal.removeprefix(acp.EXTERNAL_PREFIX)):
+            raise HTTPException(422, "Choose an exact enrolled outside agent.")
+        reason = (body.reason or "").strip()
+        if reason and (not reason.isprintable() or redact(reason)[0] != reason):
+            raise HTTPException(422, "Enter an isolation reason without private values or control characters.")
+        actor = _actor(request)
+        registry = revocations()
+        # Native EDR acquires the revocation writer before projecting to trust.
+        # Do not hold the effect fence here, which would invert that lock order.
+        with reviewed_control_admission(), registry.containment_authority(principal), single_read(fresh=True):
+            _require_isolation_access(request, copilot=body.selection_revision is not None)
+            current, prior = _isolation_revision(principal, body.verb, reason, actor, registry,
+                                                  selection=body.selection_revision)
+            receipt = {"principal": principal, "verb": body.verb}
+            if revision is None:
+                return {**receipt, "review_revision": current}
+            if not compare_digest(revision, current):
+                raise HTTPException(409, _ISOLATION_STALE)
+
+            applying = True
+            if body.verb == "contain":
+                result = acp.contain(principal, reason=reason, actor=actor, expected_revocation=prior)
+            else:
+                assert prior is not None  # only an existing protected generation can be reviewed for release
+                result = acp.release(principal, actor=actor, expected_generation=prior.generation)
+            if not result.ok or not result.audit_written:
+                raise HTTPException(503, _ISOLATION_UNCERTAIN)
+            return {**receipt, "ok": True, "audit_written": True}
+    except acp.ControlPlaneStaleSelection:
+        raise HTTPException(409, _ISOLATION_STALE, headers=_PRIVATE) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_PRIVATE}
+        raise
+    except Exception:  # noqa: BLE001 -- never reflect private diagnostics from authorities or the audit sink
+        raise HTTPException(503, _ISOLATION_UNCERTAIN if applying else _ISOLATION_UNAVAILABLE,
+                            headers=_PRIVATE) from None
+
+
+def _unenrolled_isolation(request: Request, principal: str, *, reason: str | None = None) -> acp.ControlResult:
+    from .app import _require_same_origin
+
+    _require_same_origin(request)
+    agent_id = principal.removeprefix(acp.EXTERNAL_PREFIX)
+    if not acp.is_external(principal) or not agent_trust.valid_agent_id(agent_id):
+        raise HTTPException(422, "Choose an exact trust-only agent.", headers=_PRIVATE)
+    registry = revocations()
+    with reviewed_control_admission(), registry.containment_authority(principal), single_read(fresh=True):
+        _require_isolation_access(request)
+        # This is the supported legacy path for trust-only roster entries. A
+        # later enrollment must not be affected by a stale roster's legacy call.
+        # Keep orphaned revocations releasable through their visible roster row.
+        if external_agents.containment_state(agent_id) is not None or (
+            agent_id not in agent_trust.load_registry_strict()
+            and not (reason is None and registry.is_revoked(principal))
+        ):
+            raise HTTPException(409, _ISOLATION_STALE, headers=_PRIVATE)
+        actor = _actor(request)
+        if reason is None:
+            return acp.release(principal, actor=actor)
+        reason = reason.strip()
+        if not reason or not reason.isprintable() or redact(reason)[0] != reason:
+            raise HTTPException(422, "Enter an isolation reason without private values or control characters.",
+                                headers=_PRIVATE)
+        return acp.contain(principal, reason=reason, actor=actor)
 
 
 def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-local authority gates
@@ -445,9 +874,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         )
 
     @router.post("/bulk/select")
-    async def bulk_select(request: Request, body: BulkSelectIn):
+    async def bulk_select(request: Request, response: Response, body: BulkSelectIn):
         """Materialize an exact roster snapshot before any fleet mutation."""
 
+        if body.verb is not None:
+            response.headers.update(_PRIVATE)
+            try:
+                selection = await _call(_review_fleet_action, request, body, body.verb)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **_PRIVATE}
+                raise
+            return selection.to_dict()
         require_permission(request, "respond")
         selection = await _call(
             acp.select_bulk,
@@ -460,28 +897,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def bulk_actions(request: Request, body: BulkActionIn):
         """Apply one verb only to an exact, still-current reviewed selection."""
 
-        if body.verb in {"contain", "release"}:
-            require_permission(request, "admin")
-        else:
-            require_permission(request, "respond")
         selection = body.selection.to_core()
-        result = await _bulk_mutation_call(
-            f"bulk-{body.verb}",
-            selection,
-            acp.bulk_action,
-            selection,
-            verb=body.verb,
-            actor=_actor(request),
-            reason=body.reason,
-            release_after_seconds=body.release_after_seconds,
-            idempotency_key=body.idempotency_key,
-        )
-        return _bulk_result_response(result)
+        return await _apply_fleet_action(request, selection, body)
 
     @router.get("/timeboxes")
-    async def timeboxes(request: Request):
-        require_permission(request, "audit")
-        records = await _call(acp.timeboxed_containments)
+    async def timeboxes(request: Request, response: Response):
+        response.headers.update(_PRIVATE)
+        try:
+            records = await _call(_read_schedule_records, request)
+        except HTTPException as exc:
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
         items = _timebox_projection(records)
         return {"items": items, "count": len(items)}
 
@@ -489,28 +915,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
     async def sweep_timeboxes(request: Request):
         """Run due releases using server time; this cannot advance a clock."""
 
-        require_permission(request, "admin")
+        await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
         try:
-            results = await _call(
-                acp.sweep_timeboxed_releases,
-                actor=_actor(request),
-            )
-        except AuditRefused as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "code": "timebox_release_audit_refused",
-                    "message": (
-                        "a due containment release may have changed state, but its "
-                        "required audit was refused; reconcile from the ledger"
-                    ),
-                    "applied": "unknown",
-                },
-            ) from exc
-        payload = {"items": [result.to_dict() for result in results], "count": len(results)}
-        if any(not result.ok for result in results):
-            return JSONResponse(status_code=503, content=payload)
-        return payload
+            results = await _call(_admitted_due_release_check, request)
+        except AuditRefused:
+            raise HTTPException(503, _release_check_uncertain("timebox_release_audit_refused"), headers=_PRIVATE) from None
+        except HTTPException as exc:
+            if exc.status_code == 503:
+                raise HTTPException(503, _release_check_uncertain("timebox_release_needs_review"), headers=_PRIVATE) from None
+            exc.headers = {**(exc.headers or {}), **_PRIVATE}
+            raise
+        return _release_check_response(results)
 
     # Opaque-principal transport.  Identity-provider subjects can contain
     # slashes, pipes, spaces and Unicode, so new clients keep them out of URL
@@ -527,8 +942,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return {"principal": principal, "items": rows, "count": len(rows)}
 
     @router.post("/principals/suspend")
-    async def opaque_suspend(request: Request, body: PrincipalReasonIn):
+    async def opaque_suspend(request: Request, body: PrincipalSuspendIn):
         require_permission(request, "respond")
+        if body.review_revision is not None:
+            from .app import _require_same_origin
+
+            _require_same_origin(request)
+            result = await _mutation_call(
+                "suspend", body.principal, _reviewed_external_control,
+                request, body.principal, "suspend", body.review_revision, reason=body.reason,
+            )
+            return _result_response(result)
         result = await _mutation_call(
             "suspend",
             body.principal,
@@ -540,8 +964,17 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return _result_response(result)
 
     @router.post("/principals/resume")
-    async def opaque_resume(request: Request, body: PrincipalIn):
+    async def opaque_resume(request: Request, body: PrincipalResumeIn):
         require_permission(request, "respond")
+        if body.review_revision is not None:
+            from .app import _require_same_origin
+
+            _require_same_origin(request)
+            result = await _mutation_call(
+                "resume", body.principal, _reviewed_external_control,
+                request, body.principal, "resume", body.review_revision,
+            )
+            return _result_response(result)
         result = await _mutation_call(
             "resume",
             body.principal,
@@ -551,9 +984,23 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         )
         return _result_response(result)
 
+    @router.post("/principals/isolation-review")
+    def review_isolation(request: Request, response: Response, body: IsolationReviewIn) -> dict:
+        response.headers.update(_PRIVATE)
+        return _reviewed_isolation(request, body, revision=None)
+
+    @router.post("/principals/isolation-apply")
+    def apply_isolation(request: Request, response: Response, body: IsolationApplyIn) -> dict:
+        response.headers.update(_PRIVATE)
+        return _reviewed_isolation(request, body, revision=body.review_revision)
+
     @router.post("/principals/contain")
-    async def opaque_contain(request: Request, body: PrincipalReasonIn):
+    async def opaque_contain(request: Request, body: UnenrolledContainIn):
         require_permission(request, "admin")
+        if body.unenrolled_only:
+            result = await _mutation_call("contain", body.principal, _unenrolled_isolation,
+                                          request, body.principal, reason=body.reason)
+            return _result_response(result)
         result = await _mutation_call(
             "contain",
             body.principal,
@@ -565,23 +1012,28 @@ def create_agent_control_plane_router() -> APIRouter:  # noqa: C901 - route-loca
         return _result_response(result)
 
     @router.post("/principals/contain-timeboxed")
-    async def opaque_contain_timeboxed(request: Request, body: TimeboxedContainIn):
-        require_permission(request, "admin")
+    async def opaque_contain_timeboxed(request: Request, response: Response, body: TimeboxedContainIn):
+        await run_in_threadpool(_require_control_page_access, request, "admin", write=True)
+        response.headers.update(_PRIVATE)
         result = await _mutation_call(
             "timeboxed-contain",
             body.principal,
+            _admitted_schedule,
+            request,
             acp.contain_timeboxed,
             body.principal,
             reason=body.reason,
             release_after_seconds=body.release_after_seconds,
             idempotency_key=body.idempotency_key,
-            actor=_actor(request),
         )
         return _timeboxed_result_response(result)
 
     @router.post("/principals/release")
-    async def opaque_release(request: Request, body: PrincipalIn):
+    async def opaque_release(request: Request, body: UnenrolledReleaseIn):
         require_permission(request, "admin")
+        if body.unenrolled_only:
+            result = await _mutation_call("release", body.principal, _unenrolled_isolation, request, body.principal)
+            return _result_response(result)
         result = await _mutation_call(
             "release",
             body.principal,

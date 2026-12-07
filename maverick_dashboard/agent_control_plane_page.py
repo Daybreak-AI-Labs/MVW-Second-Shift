@@ -8,6 +8,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from maverick.external_agents import PLATFORMS
+
 from .auth import has_global_permission, has_permission, require_permission
 
 PAGE_PATH = "/agent-control-plane"
@@ -93,6 +95,7 @@ def create_agent_control_plane_page_router(templates: Jinja2Templates) -> APIRou
                 "acp_halt_scope": acp_halt_scope,
                 "acp_workspace_scope_known": acp_workspace_scope_known,
                 "acp_workspace_scope": acp_workspace_scope,
+                "acp_fleet_platforms": PLATFORMS,
             },
         )
         for name, value in _HEADERS.items():

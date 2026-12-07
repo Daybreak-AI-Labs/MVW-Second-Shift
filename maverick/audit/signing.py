@@ -47,10 +47,12 @@ import logging
 import os
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from ..file_lock import (
@@ -811,6 +813,12 @@ def _chain_safe_payload(event: dict) -> dict:
     return payload
 
 
+def canonical_row_hash(row: dict) -> str:
+    """Compute the digest covered by an audit row's signature."""
+    body = {key: value for key, value in row.items() if key not in ("hash", "sig")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 class AuditSigner:
     """Sign + chain audit log lines.
 
@@ -930,82 +938,70 @@ class AuditSigner:
         anchor makes ``verify_anchors`` report that day for good. The audit
         log asks for it and writes the row to today's file instead.
         """
-        with self._lock:
-            try:
-                from .writer import (
-                    _file_append_lock,
-                    _locked_event_identity_exists,
-                )
+        try:
+            from .writer import (
+                _file_append_lock,
+                _locked_event_identity_exists,
+            )
 
-                # A deleted/replaced live file is integrity state loss. Do not
-                # recreate it at genesis; require an existing private regular
-                # file on every append.
-                ensure_private_directory(self._path.parent)
-                # Whole-file rewriters (GDPR erase, reanchor_file) replace this
-                # path via os.replace, which swaps the inode out from under any
-                # handle already opened on it. The append lock below is held on
-                # that handle, so it cannot serialize against them: a signer
-                # that opened the old inode appends into an orphaned file and
-                # the row is lost while write() still reports True. This
-                # sidecar-keyed lock is the one both sides can share -- take it
-                # BEFORE opening, so the handle we get is the surviving inode.
-                # Ordering is always sidecar -> append lock; rewriters take only
-                # the sidecar, so the two cannot deadlock.
-                with cross_process_lock(self._path):
-                    if refuse_anchored_day and self._day_is_anchored():
-                        return False
-                    ensure_private_file(self._path, 0o600)
-                    with open(self._path, "a+b") as f, _file_append_lock(f):
-                        # The append lock still covers tail read, hash/sign, and
-                        # append as one transaction for independent signers that
-                        # may have cached the same old tip and would otherwise
-                        # append a cryptographically valid but structurally
-                        # forked pair of rows.
-                        actual_tail = self._locked_tail_hash(f)
-                        payload = _chain_safe_payload(event)
-                        if (
-                            idempotency_identity is not None
-                            and _locked_event_identity_exists(
-                                f,
-                                payload,
-                                idempotency_identity,
-                            )
-                        ):
-                            self._last_hash = actual_tail
-                            return True
-                        payload["prev_hash"] = actual_tail
-                        payload["key_id"] = self._key_id
-                        row_bytes = json.dumps(
-                            payload, sort_keys=True, default=str
-                        ).encode("utf-8")
-                        row_hash = hashlib.sha256(row_bytes).hexdigest()
-                        payload["hash"] = row_hash
-                        payload["sig"] = self._signer.sign(
-                            bytes.fromhex(row_hash)
-                        ).hex()
-                        line = (json.dumps(payload, default=str) + "\n").encode(
-                            "utf-8"
+            # Require an existing private file on each append, never restart
+            # a missing live file at genesis. Rewriters may replace the inode,
+            # so take the stable day sidecar before opening the append handle.
+            # Strict callers already hold that sidecar. Taking it before the
+            # signer mutex in every path keeps the same lock order.
+            ensure_private_directory(self._path.parent)
+            with cross_process_lock(self._path), self._lock:
+                if refuse_anchored_day and self._day_is_anchored():
+                    return False
+                ensure_private_file(self._path, 0o600)
+                with open(self._path, "a+b") as f, _file_append_lock(f):
+                    # Independent signers can cache the same old tip. Read
+                    # the current tail, sign and append under the handle lock.
+                    actual_tail = self._locked_tail_hash(f)
+                    payload = _chain_safe_payload(event)
+                    if (
+                        idempotency_identity is not None
+                        and _locked_event_identity_exists(
+                            f,
+                            payload,
+                            idempotency_identity,
                         )
-                        # Switching an update-mode stream from reading to writing
-                        # requires an intervening seek. O_APPEND still guarantees
-                        # that the bytes land at the physical end of the file.
-                        f.seek(0, os.SEEK_END)
-                        f.write(line)
-                        # fsync so a power loss can't lose committed audit rows
-                        # (or leave a torn line that breaks chain resume). The
-                        # audit log is the trust anchor; durability matters more
-                        # than the small write cost here.
-                        f.flush()
-                        os.fsync(f.fileno())
+                    ):
+                        self._last_hash = actual_tail
+                        return True
+                    payload["prev_hash"] = actual_tail
+                    payload["key_id"] = self._key_id
+                    row_bytes = json.dumps(
+                        payload, sort_keys=True, default=str
+                    ).encode("utf-8")
+                    row_hash = hashlib.sha256(row_bytes).hexdigest()
+                    payload["hash"] = row_hash
+                    payload["sig"] = self._signer.sign(
+                        bytes.fromhex(row_hash)
+                    ).hex()
+                    line = (json.dumps(payload, default=str) + "\n").encode(
+                        "utf-8"
+                    )
+                    # Switching an update-mode stream from reading to writing
+                    # requires an intervening seek. O_APPEND still guarantees
+                    # that the bytes land at the physical end of the file.
+                    f.seek(0, os.SEEK_END)
+                    f.write(line)
+                    # fsync so a power loss can't lose committed audit rows
+                    # (or leave a torn line that breaks chain resume). The
+                    # audit log is the trust anchor; durability matters more
+                    # than the small write cost here.
+                    f.flush()
+                    os.fsync(f.fileno())
                 ensure_private_file(self._path, 0o600)
                 # Only advance the in-memory chain head AFTER the row is
                 # durably on disk; otherwise a crash between write and this
                 # line would chain the next row on a hash that isn't there.
                 self._last_hash = row_hash
                 return True
-            except OSError as e:
-                log.warning("audit signer: write failed: %s", e)
-                return False
+        except OSError as e:
+            log.warning("audit signer: write failed: %s", e)
+            return False
 
     @property
     def public_key_hex(self) -> str:
@@ -1023,6 +1019,51 @@ def _segment_text(path: Path) -> str:
     return segment_text(path, fail_soft=False)
 
 
+@lru_cache(maxsize=32_768)
+def _verify_live_finish_signature(public_key: bytes, signature: bytes, signed_hash: bytes) -> None:
+    """Memoize only this pure Ed25519 check. A raised failure is never cached."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    Ed25519PublicKey.from_public_bytes(public_key).verify(signature, signed_hash)
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifiedLiveFinishPrefix:
+    byte_length: int
+    text_length: int
+    digest: bytes
+    trust: bytes
+    line_no: int = 0
+    tip: str = ""
+
+
+_LIVE_FINISH_PREFIX_LIMIT = 128
+_live_finish_prefixes: OrderedDict[Path, _VerifiedLiveFinishPrefix] = OrderedDict()
+_live_finish_prefix_lock = threading.Lock()
+
+
+def _match_live_finish_prefix(
+    path: Path, text: str, trust: bytes,
+) -> tuple[str, str, int, _VerifiedLiveFinishPrefix]:
+    """Retain no bytes or file metadata. Hash the actual newline-ended snapshot."""
+    encoded = memoryview(text.encode("utf-8"))
+    with _live_finish_prefix_lock:
+        saved = _live_finish_prefixes.get(path)
+    hasher = hashlib.sha256()
+    offset, line_no, tip = 0, 0, ""
+    if saved is not None and saved.trust == trust and saved.byte_length <= len(encoded):
+        hasher.update(encoded[:saved.byte_length])
+        if hasher.digest() == saved.digest:
+            offset, line_no, tip = saved.text_length, saved.line_no, saved.tip
+            hasher.update(encoded[saved.byte_length:])
+        else:
+            hasher = hashlib.sha256(encoded)
+    else:
+        hasher.update(encoded)
+    observed = _VerifiedLiveFinishPrefix(len(encoded), len(text), hasher.digest(), trust)
+    return text[offset:], tip, line_no, observed
+
+
 def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     path: Path,
     pubkey_hex: str | None = None,
@@ -1030,6 +1071,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     segment: str | None = None,
     lines: Iterable[str] | None = None,
     max_breaks: int | None = None,
+    _reuse_live_finish_signatures: bool = False,
+    _reuse_live_finish_prefix: bool = False,
 ) -> list[ChainBreak]:
     """Walk every line; verify chain links + signatures.
 
@@ -1042,6 +1085,10 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     the exact same immutable bytes rather than reading the file twice. ``lines``
     supports bounded caller-owned snapshot iteration; its read failures propagate
     so the caller cannot turn a partial scan into an intact-chain result.
+
+    The strict live-finish writer may reuse completed proof of an exact
+    newline-ended prefix under its segment lock. Each verification still
+    reads the source bytes and independently resolves present key trust.
     """
     if max_breaks is not None and (type(max_breaks) is not int or not 1 <= max_breaks <= 1000):
         raise ValueError("max_breaks must be an integer from 1 to 1000")
@@ -1060,7 +1107,7 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     if not path.exists():
         return [ChainBreak(0, "missing_file", str(path))]
     prev = ""
-    pubkey_cache: dict[str, ed25519.Ed25519PublicKey] = {}
+    pubkey_cache: dict[str, tuple[bytes, ed25519.Ed25519PublicKey]] = {}
     registry: dict[str, str] | None = None
 
     def _load_pubkey(key_id: str):
@@ -1082,8 +1129,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
             obj = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
         except (OSError, ValueError):
             return None
-        pubkey_cache[key_id] = obj
-        return obj
+        pubkey_cache[key_id] = raw_pub, obj
+        return pubkey_cache[key_id]
 
     if lines is not None and segment is not None:
         raise ValueError("supply audit segment or lines, not both")
@@ -1096,8 +1143,28 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
     else:
         text = segment
 
+    start_line = 0
+    observed_prefix: _VerifiedLiveFinishPrefix | None = None
+    if _reuse_live_finish_prefix and lines is None and max_breaks is None and text.endswith("\n"):
+        try:
+            if pubkey_hex is None:
+                current_registry = dict(trusted_audit_public_keys())
+                keys = json.dumps(current_registry, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                trust = hashlib.sha256(b"registry\0" + keys).digest()
+                registry = current_registry
+            else:
+                trust = hashlib.sha256(b"explicit\0" + bytes.fromhex(pubkey_hex)).digest()
+            path_key = path.absolute()
+            text, prev, start_line, observed_prefix = _match_live_finish_prefix(path_key, text, trust)
+        except (OSError, ValueError, TypeError):
+            # No current attestation available. The ordinary validation below
+            # still determines whether the segment and its keys are readable.
+            pass
+
+    line_no = start_line
     with (nullcontext(lines) if lines is not None else io.StringIO(text)) as f:
-        for n, line in enumerate(f, start=1):
+        for n, line in enumerate(f, start=start_line + 1):
+            line_no = n
             if max_breaks is not None and len(breaks) >= max_breaks:
                 break  # nonempty failure result; never claim the remaining scan passed
             if not line.strip():
@@ -1159,11 +1226,8 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                         f"row prev={row_prev[:12]}... expected {prev[:12] or '(empty)'}",
                     )
                 )
-            payload_for_hash = {k: v for k, v in data.items() if k not in ("hash", "sig")}
             try:
-                expected_hash = hashlib.sha256(
-                    json.dumps(payload_for_hash, sort_keys=True, default=str).encode("utf-8")
-                ).hexdigest()
+                expected_hash = canonical_row_hash(data)
             except (ValueError, RecursionError, UnicodeError) as e:
                 breaks.append(ChainBreak(n, "malformed", str(e)))
                 continue
@@ -1174,7 +1238,14 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                 breaks.append(ChainBreak(n, "no_pubkey", f"key_id {key_id!r}"))
             else:
                 try:
-                    pub.verify(bytes.fromhex(sig), bytes.fromhex(row_hash))
+                    public_key, verifier = pub
+                    signature_bytes, signed_hash = bytes.fromhex(sig), bytes.fromhex(row_hash)
+                    if ((_reuse_live_finish_signatures or _reuse_live_finish_prefix)
+                            and row_prev == prev and expected_hash == row_hash
+                            and len(signature_bytes) == 64 and len(signed_hash) == 32):
+                        _verify_live_finish_signature(public_key, signature_bytes, signed_hash)
+                    else:
+                        verifier.verify(signature_bytes, signed_hash)
                 except InvalidSignature:
                     breaks.append(ChainBreak(n, "bad_signature", "Ed25519 verify failed"))
                 except ValueError as e:
@@ -1184,6 +1255,12 @@ def verify_chain(  # noqa: C901 - linear forensic checks stay auditable together
                     # a tamper-evidence tool should do).
                     breaks.append(ChainBreak(n, "bad_signature", f"malformed sig/hash: {e}"))
             prev = row_hash
+    if observed_prefix is not None and not breaks:
+        with _live_finish_prefix_lock:
+            _live_finish_prefixes[path_key] = replace(observed_prefix, line_no=line_no, tip=prev)
+            _live_finish_prefixes.move_to_end(path_key)
+            if len(_live_finish_prefixes) > _LIVE_FINISH_PREFIX_LIMIT:
+                _live_finish_prefixes.popitem(last=False)
     return breaks
 
 

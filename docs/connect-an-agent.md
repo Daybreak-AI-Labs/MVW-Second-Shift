@@ -28,19 +28,44 @@ agents Second Shift found there, or enter its details manually. Choosing a
 discovery fills in its name and the platform record, plus the description and
 owner address when the platform supplies them. Review those details, choose a
 starter rule set or set your own limits, then check the owner and department.
-Nothing is enrolled until you confirm with **Add agent**.
+Review the agent ID and selected approval threshold before confirming with
+**Add agent**.
+
+To open the same review from Copilot, select **Platform discovery** and
+enter the platform record shown on the watched agent's row. Select
+**Open enrollment review** to start with that exact record. Agents with
+the same name have separate platform records. When an agent ID is already
+in use, the wizard proposes an available one.
+If the cached discovery or its proposed ID changes, refresh Outside agents
+and review the record again before adding it.
+
+To edit an agent you already enrolled, enter its exact agent ID and continue
+to **Review changes**. Check the current and proposed platform and record
+before selecting **Update agent**. Leaving the platform record blank keeps
+the current link. If the enrollment changes during review, refresh Outside
+agents and review the current record before saving.
 
 For Foundry, Second Shift uses the latest agent version's description and
 reads the optional owner email from a metadata entry named `owner_email`.
 [Foundry agent versions](https://ai.azure.com/api-reference/llm/agents/list-agents.md)
 
 Administrators can choose **Add all found agents**, review the displayed list,
-and apply one starter rule set. These are the discoveries shown on the page.
-If an enrollment fails, the page keeps the remaining agents available to review
-and retry. Each added agent has its own connection guide.
+and apply one starter rule set. The review lists the proposed agent ID and
+exact platform record for each discovery. The batch pauses at the first
+unconfirmed enrollment and shows how many were added.
+
+If the reply is interrupted or the enrollment is still saving its records, select
+**Check enrollment** for that exact agent. This works for a new manually entered
+agent and for a discovered agent. Keep the same tab to check after a refresh.
+If the enrollment is still pending when you reopen Outside agents with the same
+account and workspace, use **Enrollment to check** to select the saved attempt.
+After the check confirms it, you can open its connection guide or review and
+confirm the rest of the batch. If the page finds no matching result, refresh
+Outside agents and review the current record before trying again.
 
 After you add an agent (or press **Connect it** on its row) the page opens
-three steps without leaving the page:
+three steps without leaving the page. You can also enter an enrolled agent's
+exact ID in Copilot and choose **Open connection guide**.
 
 1. **Create the access key.** It is shown once. Paste it where your platform
    keeps secrets, never into the agent's instructions. Creating another key
@@ -53,6 +78,23 @@ three steps without leaving the page:
 
 The question the page asks needs the view permission and returns only the
 agent's level, when it was last heard from and what that call was.
+
+Only an administrator can create an access key. If the installation requires
+approval for this action, choose **Open approval** with the request number.
+It opens just that request for review. An eligible approver must decide it.
+Return to the same tab to check the decision, then review
+the agent ID, the connection type and the effect on the old key before
+confirming. Refreshing the page checks the request without issuing a key.
+
+If issuance is interrupted, select **Check key result** in the same tab to
+look up that issuance and finish recording its audit entry. A committed
+rotation replaces the old key at once. Second Shift displays the new key
+once, in the original response after its audit entry is confirmed. If that
+response was lost or the audit was pending, complete the audit and confirm
+a new rotation for a replacement.
+
+Request a fresh approval for a key request opened before this version, so
+the decision identifies the current enrollment.
 
 ## What to do on each platform
 
@@ -74,8 +116,62 @@ key.
    the screening address and waits for an answer; when a task ends it reports
    the run.
 
-The Python runtime and client kits are coming. Until then the connection file
-and these notes are the way in. Not tested in a real Foundry project.
+The client kits wrap the same screening and run APIs for custom agents.
+Foundry setup still needs verification in a real project.
+[TypeScript kit](../kits/typescript/README.md) · [.NET kit](../kits/dotnet/README.md)
+
+#### Live runs and check-ins
+
+Wait for HTTP 201 before treating a run as active. Second Shift confirms the
+start in its Audit trail before returning a run ID. If the reply is lost or
+the server returns HTTP 503, the run may still be waiting for confirmation.
+Do not treat that response as permission to begin work.
+
+To recover safely, generate a unique non-secret `idempotency_key` for each
+new live run and keep it with the original request. Use 1 to 128 letters,
+numbers, dots, underscores, hyphens or tildes. On an uncertain reply, retry
+the same request with that same key. An exact retry can return the original
+run if it is still active. HTTP 409 means the request no longer matches an
+available live run. Do not send a new key for the same work. Requests without
+a key still work, but a lost reply for one cannot be recovered this way.
+
+When an agent opens a live run, keep sending heartbeats at the interval in
+the reply, even while waiting for a decision or doing a long step. If a
+heartbeat says to stop, cancel running work where possible. The agent's
+runtime handles cancellation. Second Shift does not cancel work on another
+platform. Screening is still required before each action.
+
+The default idle window is 60 seconds. Set `SECOND_SHIFT_ORPHAN_RECLAIM_SECONDS`
+or `[world_model] orphan_reclaim_seconds` to choose a different window.
+Zero turns off idle expiry, not containment or other stop decisions. Leave
+room for network delays and the per-agent limit of 240 check-ins per minute
+across all of its live runs. An unreadable window never authorizes a check-in.
+
+When a run misses its deadline, the next check-in or first finish is refused.
+The dashboard also saves overdue stops even if the agent never calls again.
+In **Outside agents**, open the exact agent and look under **Live run status**.
+Expired runs are not counted as completed tasks or charged as completed
+runs. A previously recorded finish can still return its original result.
+
+The saved stop takes effect before delivery to **Audit**. If audit storage
+is temporarily unavailable, the run remains stopped and Second Shift retries
+the same audit record. An auditor sees when the run expired separately from
+when the record was written. Turning off idle expiry stops new expiry checks
+but does not cancel delivery of stops already saved.
+
+To try the flow locally, open a disposable live run with a sample agent and
+leave it idle without taking any actions. After the check-in window, find
+that agent in **Outside agents** or Copilot and check **Live run status**.
+An auditor can filter **Audit** to the same agent under **Outside agents**.
+Open **Exact entry** on the signed **Run expired** result to see its task,
+expiry time and recording time. Save the address or paste it into Copilot's
+**Audit entry** lookup from the same workspace. The exact entry is available
+only to people who can open Audit. [Audit trail](home-and-audit-trail.md#audit-trail)
+
+Finish in-flight runs before upgrading from a version that did not mark
+live runs. An older run without a saved live-run mark is not assumed to
+be live and is not changed by the idle timer. Check its Operating Record
+before reporting work separately.
 
 ### Microsoft Copilot Studio
 

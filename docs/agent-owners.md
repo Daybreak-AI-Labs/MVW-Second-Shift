@@ -8,9 +8,10 @@ its settings.
 
 ## What an owner sees
 
-Anyone who is signed in and can view Second Shift can open **My agents**
-(`/my-agents`, under AI oversight). For each agent they own it shows:
+If your sign-in and role allow **My agents**, open that page under AI oversight.
+Each card shows information about an agent you own.
 
+- the exact **Agent ID**, even when another agent has the same name
 - its level: **Watched**, **Added** or **Connected**, and when Second Shift last
   heard from it;
 - whether it is active, paused or blocked;
@@ -34,6 +35,12 @@ pausing and resuming (respond), and the agent's own page for everything an
 administrator can do (admin). Everyone else sees the page read-only, and it
 says that an administrator can change the agent. Someone who owns no agents
 sees a short explanation of how an agent comes to be theirs.
+
+To get back to one card, open **Copilot** and select **Agent I own**. Enter
+the **Agent ID** shown on that card, choose **Find my agent**, then **Open in
+My agents**. Second Shift reads your current ownership again when it opens
+the page. If you're no longer the owner, the card won't appear. Finding and
+opening a card does not run a check or change anything.
 
 ## How ownership is matched
 

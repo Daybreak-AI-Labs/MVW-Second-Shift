@@ -15,14 +15,16 @@ import logging
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import unquote
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -33,13 +35,18 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__ as _dashboard_version
 from . import auth_metrics as _auth_metrics
+from ._request_memo import is_read_only_display_page
 from ._shared import _world
 from ._shared import dashboard_token as _dashboard_token
+from .api import external_enrollment_actor, external_enrollment_browser_scope
 from .api import router as api_router
 from .auth import (
     PUBLIC_STATIC_PATHS,
     SELF_AUTH_SIGNIN_RECOVERY_PATHS,
     SELF_AUTH_WEBHOOK_PATHS,
+    _authenticate_request,
+    _check_display_page_access,
+    _verify_and_bind_identity,
     caller_role,
     constant_time_equals,
     has_global_permission,
@@ -72,7 +79,7 @@ log = logging.getLogger(__name__)
 
 
 class _CallbackAccessLogFilter(logging.Filter):
-    """Remove callback queries before Uvicorn handlers or formatters see them."""
+    """Remove sensitive queries before Uvicorn handlers or formatters see them."""
 
     _second_shift_callback_redaction = True
 
@@ -84,9 +91,12 @@ class _CallbackAccessLogFilter(logging.Filter):
         if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
             path, separator, _query = args[2].partition("?")
             # Suffix matching also covers an application mounted under a prefix.
-            # Login can carry a nested callback query in its return_to parameter.
+            # Login can carry a nested callback query. Free-form model names
+            # and unvalidated owned-agent IDs can contain private pasted text.
+            # Exact approval review IDs can identify private employee work.
             if separator and unquote(path).rstrip("/").endswith(
-                ("/connections", "/auth/login", "/auth/callback", "/flow/approve")
+                ("/connections", "/auth/login", "/auth/callback", "/flow/approve", "/api/v1/workspace-copilot/model",
+                 "/api/v1/workspace-copilot/owned-agent", "/approvals")
             ):
                 record.args = (*args[:2], f"{path}?[redacted]", *args[3:])
         return True
@@ -233,6 +243,7 @@ def _nav_context(request: Request) -> dict:
 def _nav_context_now(request: Request) -> dict:
     from . import ui_visibility
     from .halt_policy import shared_halt_backend as _shared_halt_backend
+    from .my_agents_page import request_identity
 
     role = _page_role(request)
     scope_roles = {"global": _page_role(request, global_scope=True)}
@@ -243,6 +254,15 @@ def _nav_context_now(request: Request) -> dict:
         """In-page links to another screen appear only for people that screen admits."""
         page = ui_visibility.page_for(path.split("#")[0].split("?")[0])
         return page is not None and page["path"] in finder_hrefs
+
+    # Offer the lookup only when native My agents can use a verified identity.
+    # Record ownership is read only if the person later submits a lookup.
+    copilot_owned_agents = False
+    if can_open_page("/my-agents") and request_identity(request):
+        from maverick.external_agents import enabled as outside_agents_enabled
+
+        copilot_owned_agents = outside_agents_enabled()
+
     # The emergency stop follows the API's own rule, so the shell never offers
     # a control the API would refuse.
     try:
@@ -263,11 +283,17 @@ def _nav_context_now(request: Request) -> dict:
         viewer_global_admin = has_global_permission(request, "admin")
     except Exception:  # pragma: no cover -- shell rendering stays fail-closed
         viewer_global_admin = False
+    try:
+        viewer_admin = has_permission(request, "admin")
+    except Exception:  # pragma: no cover -- shell rendering stays fail-closed
+        viewer_admin = False
     return {
+        "viewer_admin": viewer_admin,
         "viewer_global_admin": viewer_global_admin,
         "nav_groups": groups,
         "finder_pages": finder,
         "can_open_page": can_open_page,
+        "copilot_owned_agents": copilot_owned_agents,
         "can_halt": can_halt,
         "show_logout": show_logout,
         "nav_where": _nav_where(request, groups, finder),
@@ -442,6 +468,91 @@ async def _expiry_reminder_loop() -> None:
         await asyncio.sleep(300)
 
 
+_LIVE_RUN_EXPIRY_MAX_DELAY = 15.0
+_LIVE_RUN_EXPIRY_AUDIT_BATCH_DELAY = 3.0
+
+
+def _sweep_live_runs_once() -> float:
+    """Sweep only the deployment workspace and return the next check delay."""
+    from maverick import external_agents
+    from maverick.paths import current_tenant_id_strict, reset_tenant, set_tenant
+
+    # A process timer never borrows a browser's workspace selection.
+    inherited = set_tenant(None)
+    try:
+        if not external_agents.enabled():
+            return _LIVE_RUN_EXPIRY_MAX_DELAY
+        from maverick.live_run_expiry import live_expiry_signing_required, live_run_window_seconds
+
+        deployment = set_tenant(current_tenant_id_strict())
+        try:
+            window = live_run_window_seconds()
+            if window is None or window == 0:
+                return _LIVE_RUN_EXPIRY_MAX_DELAY
+            # Use the initialized dashboard store, so a routine tick does not
+            # reconnect and repeat its backend schema/readiness checks.
+            _world()._expire_live_external_goals(
+                window=window, limit=50, expiry_signing_required=live_expiry_signing_required(),
+            )
+        finally:
+            reset_tenant(deployment)
+        return min(_LIVE_RUN_EXPIRY_MAX_DELAY, max(1.0, window / 4.0))
+    finally:
+        reset_tenant(inherited)
+
+
+async def _live_run_expiry_loop() -> None:
+    """Give overdue outside work a bounded check under the existing timer lease."""
+    from maverick.control_plane_lease import finish_background_call
+
+    while True:
+        delay = _LIVE_RUN_EXPIRY_MAX_DELAY
+        try:
+            delay = await finish_background_call(_sweep_live_runs_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("scheduled live-run expiry check failed")
+        await asyncio.sleep(delay)
+
+
+def _drain_live_expiry_audits_once(after: tuple[int, str] | None) -> tuple[int, str] | None:
+    """Deliver saved evidence in the deployment workspace, even when expiry is off."""
+    from maverick.live_run_expiry import drain_live_expiry_audits
+    from maverick.paths import current_tenant_id_strict, reset_tenant, set_tenant
+
+    inherited = set_tenant(None)
+    try:
+        deployment = set_tenant(current_tenant_id_strict())
+        try:
+            return drain_live_expiry_audits(_world(), after=after)
+        finally:
+            reset_tenant(deployment)
+    finally:
+        reset_tenant(inherited)
+
+
+async def _live_run_expiry_audit_loop() -> None:
+    """Audit delivery may wait for the sink, but must not delay saving new stops."""
+    from functools import partial
+
+    from maverick.control_plane_lease import finish_background_call
+
+    await asyncio.sleep(1.0)
+    after = None
+    while True:
+        delay = _LIVE_RUN_EXPIRY_MAX_DELAY
+        try:
+            after = await finish_background_call(partial(_drain_live_expiry_audits_once, after))
+            if after is not None:
+                delay = _LIVE_RUN_EXPIRY_AUDIT_BATCH_DELAY
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("scheduled live-run expiry audit delivery could not read pending work")
+        await asyncio.sleep(delay)
+
+
 async def _owner_note_loop() -> None:
     """Send each agent owner the weekly note of what needs them.
 
@@ -525,7 +636,10 @@ async def _lifespan(app: FastAPI):
             warn_if_alerts_cannot_reach_anyone()
         except Exception:  # pragma: no cover -- a warning must never block startup
             pass
-        factories = (_drift_check_loop, _platform_check_loop, _expiry_reminder_loop, _owner_note_loop, delivery_loop)
+        factories = (
+            _drift_check_loop, _platform_check_loop, _expiry_reminder_loop,
+            _live_run_expiry_loop, _live_run_expiry_audit_loop, _owner_note_loop, delivery_loop,
+        )
         if root is None:
             async with timers(factories):
                 yield
@@ -653,6 +767,48 @@ async def enforce_expected_workspace_tenant(
         )
 
 
+_DISPLAY_POLICY_ENDPOINTS: list[Callable[[Request], HTMLResponse]] = []
+
+
+def _checks_policy_before_render(request: Request) -> bool:
+    endpoint = request.scope.get("endpoint")
+    return (is_read_only_display_page(request.scope)
+            and any(endpoint is checked for checked in _DISPLAY_POLICY_ENDPOINTS))
+
+
+def _display_page_with_policy(render: Callable[[Request], HTMLResponse]) -> Callable[[Request], HTMLResponse]:
+    """Guard a read-only GET before it reads data or renders its template."""
+    # Keep a Request-only signature so page-specific input validation stays
+    # behind the policy check. Preserve the name for reverse routing.
+    def checked(request: Request) -> HTMLResponse:
+        if _checks_policy_before_render(request):
+            _check_display_page_access(request, request.state.display_policy_principal, enforce_page_visibility)
+        return render(request)
+
+    checked.__name__ = render.__name__
+    checked.__qualname__ = render.__qualname__
+    checked.__doc__ = render.__doc__
+    _DISPLAY_POLICY_ENDPOINTS.append(checked)
+    return checked
+
+
+async def _require_dashboard_access(
+    request: Request = None,  # type: ignore[assignment]
+    websocket: WebSocket = None,  # type: ignore[assignment]
+) -> None:
+    if request is not None and is_read_only_display_page(request.scope):
+        if _checks_policy_before_render(request):
+            request.state.display_policy_principal = await _verify_and_bind_identity(request, websocket)
+            return
+        # These GETs have no expected-workspace write check. Both current
+        # policy reads can run in order on one worker after the tenant is pinned.
+        await _authenticate_request(request, websocket, page_check=enforce_page_visibility)
+        return
+    await require_principal_in_request_context(request, websocket)
+    await enforce_expected_workspace_tenant(request)
+    await _page_visibility(request)
+
+
 app = FastAPI(
     title="Second Shift Dashboard + REST API",
     docs_url=None,
@@ -664,13 +820,8 @@ app = FastAPI(
     # Global authentication dependency, applied to every route. It composes
     # proxy/OIDC/SAML/invite sessions and the static dashboard bearer, while
     # preserving same-origin loopback mode only when authentication is genuinely
-    # off. `enforce_page_visibility` runs second so role-based page policy sees
-    # the established principal.
-    dependencies=[
-        Depends(require_principal_in_request_context),
-        Depends(enforce_expected_workspace_tenant),
-        Depends(_page_visibility),
-    ],
+    # off. Page visibility runs after identity and workspace policy.
+    dependencies=[Depends(_require_dashboard_access)],
     lifespan=_lifespan,
 )
 app.include_router(api_router)
@@ -692,6 +843,12 @@ app.include_router(agent_watch_router)
 from .m365_copilot_api import router as m365_copilot_router  # noqa: E402
 
 app.include_router(m365_copilot_router)
+from .workspace_copilot import router as workspace_copilot_router  # noqa: E402
+
+app.include_router(workspace_copilot_router)
+from .workspace_copilot_approvals import router as workspace_copilot_approvals_router  # noqa: E402
+
+app.include_router(workspace_copilot_approvals_router)
 from .directory_api import router as directory_router  # noqa: E402
 
 app.include_router(directory_router)
@@ -770,8 +927,9 @@ app.include_router(models_router)
 app.include_router(models_agent_router)
 app.include_router(create_models_page_router(templates))
 from .settings_api import router as settings_router  # noqa: E402
-from .settings_page import create_settings_page_router  # noqa: E402
+from .settings_page import SETTINGS_LINK_GROUPS, create_settings_page_router  # noqa: E402
 
+templates.env.globals["copilot_settings_links"] = SETTINGS_LINK_GROUPS
 app.include_router(settings_router)
 app.include_router(create_settings_page_router(templates))
 from .spend_api import create_spend_router  # noqa: E402
@@ -1516,12 +1674,37 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """422 for browser nav becomes 400 with the branded error page."""
     path = route_path(request)
-    if (path == "/webhook/teams" or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
-                                                     "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
+    route_template = getattr(request.scope.get("route"), "path", None)
+    if route_template in {
+        "/api/v1/external-agents/{agent_id}/credentials",
+        "/api/v1/external-agents/{agent_id}/credentials/recover",
+    }:
+        return JSONResponse({"detail": "Check the access key request fields."}, status_code=422,
+                            headers={"Cache-Control": "private, no-store"})
+    if path in {"/api/v1/settings/agent_keys.expiry_warning_days/review", "/api/v1/settings/agent_keys.expiry_warning_days/apply"}:
+        return JSONResponse({"detail": "Check the warning-days value and confirmation."}, status_code=422,
+                            headers={"Cache-Control": "private, no-store"})
+    private_control_request = path in {
+        "/api/v1/agent-control-plane/principals/isolation-review",
+        "/api/v1/agent-control-plane/principals/isolation-apply",
+        "/api/v1/agent-control-plane/principals/contain-timeboxed",
+        "/api/v1/agent-control-plane/bulk/select",
+        "/api/v1/agent-control-plane/bulk/actions",
+    }
+    if (private_control_request or route_template == "/api/v1/external-agents/{agent_id}/enrollment/recover"
+            or path in {"/webhook/teams", "/api/v1/external-agents",
+                  "/api/v1/workspace-copilot/approval/reject",
+                  "/api/v1/workspace-copilot/approval/approve",
+                  "/api/v1/workspace-copilot/agent-limit/review",
+                  "/api/v1/workspace-copilot/agent-limit/apply",
+                  "/api/v1/agent-control-plane/principals/contain",
+                  "/api/v1/agent-control-plane/principals/release"}
+            or path.startswith(("/api/v1/external/", "/copilot-studio/", "/api/v1/teams/",
+                                "/api/v1/settings/platform-checks/", "/api/v1/agent-watch/"))):
         from .request_validation import fixed_validation_errors
 
         return JSONResponse({"detail": fixed_validation_errors(exc)}, status_code=422,
-                            headers={"Cache-Control": "no-store"})
+                            headers={"Cache-Control": "private, no-store" if private_control_request else "no-store"})
     if _wants_html(request):
         return templates.TemplateResponse(
             request,
@@ -1646,6 +1829,16 @@ async def world_backend_refused_handler(request: Request, exc: _WorldBackendUnre
     return JSONResponse({"detail": detail, "code": "records_database_refused"}, status_code=503)
 
 
+_EXACT_APPROVAL_REVIEW_HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _is_exact_approval_review_get(request: Request, path: str) -> bool:
+    # Include the router's trailing-slash redirect, and malformed review values
+    # too: the bookmark can carry an approval ID even when no card is shown.
+    return (request.method == "GET" and path in {"/approvals", "/approvals/"}
+            and bool(request.scope.get("query_string")) and "review" in request.query_params)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Catch-all so we never serve the default white "Internal Server Error"."""
@@ -1659,6 +1852,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
               reference, occurred_at, request.method, route,
               exc_info=(type(exc), exc, exc.__traceback__))
     headers = {"Cache-Control": "private, no-store", "X-Second-Shift-Failure-Reference": reference}
+    # Starlette emits catch-all responses outside the security middleware.
+    if _is_exact_approval_review_get(request, route_path(request)):
+        headers.update(_EXACT_APPROVAL_REVIEW_HEADERS)
     from maverick.service_status import READ_ONLY_REFUSAL, database_refusal, is_read_only_error
 
     # A write refused by a read-only database says what broke, that
@@ -1694,7 +1890,10 @@ def _set_security_headers(request: Request, headers: MutableHeaders, script_nonc
     """Apply the response's security policy and keep explicit route headers."""
     headers.setdefault("X-Frame-Options", "DENY")
     headers.setdefault("X-Content-Type-Options", "nosniff")
-    # "same-origin", NOT "no-referrer": under no-referrer the Fetch spec makes
+    path = route_path(request)
+    if _is_exact_approval_review_get(request, path):
+        headers.update(_EXACT_APPROVAL_REVIEW_HEADERS)
+    # Keep "same-origin" as the default. Under no-referrer the Fetch spec makes
     # browsers send "Origin: null" on same-origin form POST navigations, which
     # the CSRF guard (_is_same_origin) must reject — so every native form save
     # in the dashboard 403'd in a real browser ("cross-site request blocked")
@@ -1742,7 +1941,6 @@ def _set_security_headers(request: Request, headers: MutableHeaders, script_nonc
     #   - object-src 'none', base-uri 'none' → kill plugin + <base> tricks
     # This matters because the dashboard renders agent-produced text;
     # if any of it ever reaches an HTML sink, CSP is the backstop.
-    path = route_path(request)
     if path == "/redoc":
         csp = _DOCS_CSP.format(script_nonce=script_nonce)
     else:
@@ -1835,9 +2033,8 @@ app.add_middleware(_TenantPinningMiddleware)
 
 
 @app.get("/external-agents", response_class=HTMLResponse)
-def external_agents_page(
-    request: Request, level: str = "", platform: str = "", add: str = "", connect: str = "",
-) -> HTMLResponse:
+@_display_page_with_policy
+def external_agents_page(request: Request) -> HTMLResponse:
     """Outside-agent console: one roster of agents found on other platforms,
     added here and connected, with the add form, access keys and the guided
     connect path. ``level`` and ``platform`` filter the roster; ``add`` is the
@@ -1846,9 +2043,18 @@ def external_agents_page(
     from maverick import connect_guide, entra_directory, outside_roster, starter_rules
     from maverick import external_agents as xa
 
+    query = request.query_params
+    level, platform = query.get("level", ""), query.get("platform", "")
+    add, connect = query.get("add", ""), query.get("connect", "")
     enabled = xa.enabled()
     agents = xa.roster()
     claimed = frozenset(str(agent.get("external_ref") or "").casefold() for agent in agents) - {""}
+    can_manage = enabled and has_permission(request, "admin")
+    pending_enrollments = []
+    if can_manage:
+        actor = external_enrollment_actor(request)
+        reserved, pending_enrollments = xa.pending_discovery_enrollments(actor)
+        claimed |= reserved
     checks = _platform_checks_view(claimed) if enabled else None
     found = (checks or {}).get("not_enrolled") or []
     roster = outside_roster.build(agents, found, level=level, platform=platform)
@@ -1856,14 +2062,13 @@ def external_agents_page(
         row["gate"] = connect_guide.gate_for(row["platform_key"], str(row.get("external_ref") or ""))
     connect_agent = next((dict(a, gate=connect_guide.gate_for(a["platform"], str(a.get("external_ref") or "")))
                           for a in agents if a["id"] == connect), None)
-    can_manage = enabled and has_permission(request, "admin")
     enrollment = None
     prefill = None
     enrollment_refs: set[str] = set()
     if can_manage:
         check_status = (checks or {}).get("status", {})
         running = {row["name"] for row in check_status.get("platforms", [])} if check_status.get("enabled") else set()
-        available = [entry for entry in found if entry["platform"] in running]
+        available = outside_roster.eligible_discoveries(checks)
         enrollment_refs = {entry["external_ref"] for entry in available}
         selected = next((entry for entry in available if entry["external_ref"] == add), None)
         prefill = outside_roster.enrollment_fields(selected) if selected else None
@@ -1872,6 +2077,8 @@ def external_agents_page(
             "prefill": add if prefill else "",
             "checks": sorted({outside_roster.CHECK_PLATFORMS.get(name, "custom") for name in running}),
             "ids": [agent["id"] for agent in agents],
+            "receipt_scope": external_enrollment_browser_scope(actor),
+            "pending_enrollments": pending_enrollments,
         }
     return templates.TemplateResponse(
         request,
@@ -1921,14 +2128,15 @@ def _platform_checks_view(claimed: frozenset[str]) -> dict | None:
     then (its reference is in ``claimed``) is left out without waiting for the
     next one."""
     try:
-        from maverick import agent_watch
+        from maverick import agent_watch, outside_roster
 
         status, found = agent_watch.dashboard_snapshot()
-        waiting = [entry for entry in found if entry["external_ref"].casefold() not in claimed]
+        waiting = [entry for entry in found if (ref := outside_roster.safe_discovery_ref(entry))
+                   and ref.casefold() not in claimed]
         status["not_enrolled_count"] = max(0, status["not_enrolled_count"] - (len(found) - len(waiting)))
         return {"status": status, "not_enrolled": waiting}
     except Exception:
-        log.warning("platform check record unavailable", exc_info=True)
+        log.warning("platform check record unavailable")
         return None
 
 
@@ -2010,25 +2218,28 @@ def _approval_source(provenance: str | None) -> str | None:
     return None
 
 
-def _approval_viewer_context(request: Request | None, approvals: list) -> dict:
-    """Who is looking at the queue, so a card can say "your own request", and
-    -- when the enforced rules keep that person from approving it -- why."""
+def _approval_viewer_context(request: Request | None, approvals: list, world) -> dict:
+    """Prepare the viewer's notes and progress from the same policy answers."""
     if request is None:
-        return {"approval_viewer": "", "own_request_notes": {}}
+        return {"approval_viewer": "", "own_request_notes": {}, "approval_progress": {}}
     from .api import _supervisor
     from .approval_decisions import own_request_note
 
     viewer = _supervisor(request)
-    world = _world()
+    world = _world() if world is None else world
     notes = {}
     for approval in approvals:
         note = own_request_note(world, approval, viewer)
         if note:
             notes[approval.id] = note
-    return {"approval_viewer": viewer, "own_request_notes": notes}
+    return {
+        "approval_viewer": viewer,
+        "own_request_notes": notes,
+        "approval_progress": _approval_progress(approvals, request, world, viewer, notes),
+    }
 
 
-def _approval_progress(approvals: list, request: Request) -> dict:
+def _approval_progress(approvals: list, request: Request, world, who: str, own_request_notes: dict) -> dict:
     """Each pending card's approval progress, in the words the card shows.
 
     The same facts ``GET /api/v1/approvals/{id}/state`` returns, rendered with
@@ -2039,13 +2250,8 @@ def _approval_progress(approvals: list, request: Request) -> dict:
     """
     if not has_permission(request, "approve"):
         return {}
-    from maverick.safety.dual_control import allow_self_approval, distinct_people, includes_person
+    from maverick.safety.dual_control import distinct_people, includes_person
 
-    from .api import _supervisor
-    from .approval_decisions import own_request_note
-
-    who = _supervisor(request)
-    world = _world()
     try:
         signoffs = world.pending_approval_signoffs([approval.id for approval in approvals])
     except Exception:  # noqa: BLE001 - the card keeps its server-side checks
@@ -2061,15 +2267,9 @@ def _approval_progress(approvals: list, request: Request) -> dict:
         recorded = includes_person(approvers, who)
         if recorded:
             words.append("Your approval is recorded.")
-        elif approval.requested_by and approval.requested_by == who:
-            # The words follow what is enforced: one approver may be the person
-            # who asked; under two-person approval their vote may not count.
-            # When another approver must decide, the card already says why.
-            if own_request_note(world, approval, who):
-                pass
-            elif required > 1 and not allow_self_approval():
-                words.append("You asked for this, so other people must approve it.")
-            elif required <= 1:
+        elif approval.requested_by and approval.requested_by == who and approval.id not in own_request_notes:
+            # The card already explains when someone else must approve it.
+            if required <= 1:
                 words.append("You asked for this, so approving it approves your own request.")
             else:
                 words.append("You asked for this; your approval counts as one of them.")
@@ -2081,7 +2281,7 @@ from maverick.safety.secret_detector import reuse_display_scans  # noqa: E402
 
 
 @reuse_display_scans
-def _approval_queue_context(approvals: list, request: Request | None = None) -> dict:
+def _approval_queue_context(approvals: list, request: Request | None = None, *, world=None) -> dict:
     """Build the exact-operation review context shared by approval surfaces."""
 
     from maverick.approval_cards import ApprovalCardError, decode_approval_detail
@@ -2147,12 +2347,37 @@ def _approval_queue_context(approvals: list, request: Request | None = None) -> 
         "approval_actions": approval_actions,
         "approval_scopes": approval_scopes,
         "assessment_ids": assessment_ids,
-        "approval_progress": _approval_progress(approvals, request) if request is not None else {},
-        **_approval_viewer_context(request, approvals),
+        **_approval_viewer_context(request, approvals, world),
     }
 
 
+def _exact_approval_review(request: Request) -> HTMLResponse:
+    """Open exactly one current card after the Approvals page checks pass."""
+    from .content_access import can_read_approval
+
+    values = request.query_params.getlist("review")
+    approvals = []
+    context = {"exact_review": True, "approvals": approvals}
+    if len(values) == 1 and re.fullmatch(r"[1-9][0-9]{0,18}", values[0]):
+        approval_id = int(values[0])
+        if approval_id <= 2**63 - 1:
+            world = _world()
+            # Both reads use the active workspace's normal store scope, including
+            # its legacy compatibility. Never replace it with an unscoped read.
+            candidate = world.get_approval(approval_id)
+            if candidate is not None and candidate.status == "pending" and can_read_approval(request, candidate, world):
+                approvals.append(candidate)
+                context.update(_approval_queue_context(approvals, request, world=world))
+    return templates.TemplateResponse(
+        request, "approvals.html", context, status_code=200 if approvals else 404,
+        # The bookmark contains an exact request ID. Keep it out of subrequest
+        # referrers. Native approval decisions use a same-origin fetch.
+        headers=_EXACT_APPROVAL_REVIEW_HEADERS,
+    )
+
+
 @app.get("/approvals", response_class=HTMLResponse)
+@_display_page_with_policy
 def approvals_page(request: Request) -> HTMLResponse:
     """Actions waiting for a person to approve or reject.
 
@@ -2161,6 +2386,8 @@ def approvals_page(request: Request) -> HTMLResponse:
     as the API the page calls.
     """
     require_permission(request, "approve")
+    if "review" in request.query_params:
+        return _exact_approval_review(request)
     from .content_access import readable_approvals
 
     world = _world()
@@ -2172,13 +2399,14 @@ def approvals_page(request: Request) -> HTMLResponse:
         {
             "approvals": approvals,
             "private_count": len(pending) - len(approvals),
-            **_approval_queue_context(approvals, request),
+            **_approval_queue_context(approvals, request, world=world),
         },
         headers={"Cache-Control": "private, no-store"},
     )
 
 
 @app.get("/", response_class=HTMLResponse)
+@_display_page_with_policy
 def home(request: Request) -> HTMLResponse:
     """What needs the signed-in person today (see ``home_page``)."""
     from .home_page import build
@@ -2246,6 +2474,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Second Shift web app")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--per-worker-listeners", action="store_true",
+                        help="Try a separate listening socket for each worker on Linux.")
     args = parser.parse_args()
 
     if not _is_loopback_host(args.host) and not _dashboard_token():
@@ -2270,8 +2500,23 @@ def main() -> None:
 
     count = worker_count()
     with supervisor(count):
+        if args.per_worker_listeners:
+            from .worker_listener import WorkerListenerError, serve
+
+            try:
+                serve("maverick_dashboard.app:app", host=args.host, port=args.port,
+                      count=count, log_level="info", **proxy_kwargs)
+            except WorkerListenerError as exc:
+                raise SystemExit(str(exc)) from None
+            return
         target = app if count == 1 else "maverick_dashboard.app:app"
-        uvicorn.run(target, host=args.host, port=args.port, log_level="info", workers=count, **proxy_kwargs)
+        server_options = {"log_level": "info", **proxy_kwargs}
+        if count > 1 and sys.platform == "linux":
+            with suppress(ImportError):
+                from .shared_http import SharedTCPProtocol
+
+                server_options["http"] = SharedTCPProtocol
+        uvicorn.run(target, host=args.host, port=args.port, workers=count, **server_options)
 
 
 # This must remain after every route declaration so lazy included-router

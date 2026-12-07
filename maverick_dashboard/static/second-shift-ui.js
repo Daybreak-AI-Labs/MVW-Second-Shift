@@ -258,9 +258,9 @@
       };
       // Collect a small set of typed fields in a modal form (replaces per-value
       // window.prompt chains). fields: [{key,label,type,required,default,options,
-      // placeholder,help}] where type is text|number|date|bool|select. Resolves to
-      // a {key:value} object, or null if cancelled. Falls back to sequential
-      // prompts where <dialog> is unsupported.
+      // placeholder,help}] where type is text|textarea|number|date|bool|select.
+      // Resolves to a {key:value} object, or null if cancelled. Falls back to
+      // sequential prompts where <dialog> is unsupported.
       var fdlg = document.getElementById('mv-form');
       function productText(source, values) {
         return window.SecondShiftI18n ? window.SecondShiftI18n.text(source, values) : source;
@@ -324,7 +324,10 @@
         var titleElement = document.getElementById('mv-form-title');
         if (!title || opts.productCopy) productSet(titleElement, String(title || 'Details'));
         else { titleElement.textContent = String(title); titleElement.lang = 'und'; titleElement.dir = 'auto'; }
-        productSet(document.getElementById('mv-form-ok'), opts.okText || 'OK');
+        var submit = document.getElementById('mv-form-ok');
+        productSet(submit, opts.okText || 'OK');
+        submit.classList.toggle('btn--danger', !!opts.danger);
+        submit.classList.toggle('btn--primary', !opts.danger);
         body.textContent = ''; errEl.textContent = '';
         var controls = [];
         fields.forEach(function (f) {
@@ -350,12 +353,18 @@
               });
               if (f.default != null) ctl.value = String(f.default);
             } else {
-              ctl = document.createElement('input');
-              ctl.type = f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
-              if (f.type === 'number') ctl.step = 'any';
+              if (f.type === 'textarea') {
+                ctl = document.createElement('textarea'); ctl.rows = 3;
+              } else {
+                ctl = document.createElement('input');
+                ctl.type = f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
+                if (f.type === 'number') ctl.step = 'any';
+              }
               ctl.className = 'input';
               if (f.default != null) ctl.value = String(f.default);
               if (f.placeholder) ctl.placeholder = f.placeholder;
+              if (Number.isInteger(f.maxlength) && f.maxlength > 0) ctl.maxLength = f.maxlength;
+              if (f.autocomplete) ctl.autocomplete = f.autocomplete;
             }
             ctl.id = id;
             ctl.required = !!f.required;
@@ -395,6 +404,7 @@
             form.removeEventListener('submit', onSubmit);
             cancelBtn.removeEventListener('click', onCancel);
             fdlg.removeEventListener('cancel', onCancel);
+            body.textContent = '';
             if (fdlg.open) fdlg.close();
             if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
             resolve(val);
@@ -405,7 +415,7 @@
           cancelBtn.addEventListener('click', onCancel);
           fdlg.addEventListener('cancel', onCancel);   // Esc / backdrop
           fdlg.showModal();
-          var first = body.querySelector('input, select'); if (first) first.focus();
+          var first = body.querySelector('input, textarea, select'); if (first) first.focus();
         });
       };
       // Copy text to the clipboard with a toast; falls back for old browsers.
@@ -1073,13 +1083,18 @@
       // needs a page reload; silently switching authorities in a live tab would
       // make the same control mean two different things.
       let haltScope = null;
+      let reviewing = false;
       let pending = false;
+      let statusRevision = 0;
       // Every status read owns a generation.  A later-started poll or the
       // post-mutation verification supersedes every older in-flight read, so a
       // slow interval request cannot repaint stale state over newer evidence.
       let refreshGeneration = 0;
       function knownState() {
         return haltState === 'armed' || haltState === 'clear';
+      }
+      function updateActionAvailability() {
+        pill.setAttribute('aria-disabled', (!canHalt || !knownState() || reviewing || pending) ? 'true' : 'false');
       }
       // The red banner every page shows while work is stopped. The pill alone
       // is easy to miss; the banner names the state and offers the resume
@@ -1097,6 +1112,7 @@
         if (resume) resume.addEventListener('click', function (ev) { ev.preventDefault(); pill.click(); });
       }
       function render(state, detail) {
+        if (state !== haltState) statusRevision += 1;
         haltState = state;
         const armed = state === 'armed';
         const known = state === 'armed' || state === 'clear';
@@ -1122,7 +1138,7 @@
         } else {
           pill.removeAttribute('aria-pressed');
         }
-        pill.setAttribute('aria-disabled', (!canHalt || !known || pending) ? 'true' : 'false');
+        updateActionAvailability();
       }
       function renderVerifiedPayload(payload) {
         if (!payload || typeof payload.active !== 'boolean' ||
@@ -1197,33 +1213,46 @@
           mvToast(productText('You do not have permission to stop or resume this work.'), { error: true });
           return;
         }
-        if (pending || !knownState()) {
+        if (reviewing || pending) return;
+        if (!knownState()) {
           mvToast(productText('Emergency stop status is unavailable. Retry after the dashboard can verify it.'), { error: true });
           return;
         }
         const wasArmed = haltState === 'armed';
+        const reviewedScope = haltScope;
+        const reviewedRevision = statusRevision;
+        const consequence = wasArmed
+          ? reviewedScope === 'cluster'
+            ? 'Resume work across connected workers? This turns off the emergency stop, and agents allowed by policy can start working again.'
+            : 'Resume work on this server? This turns off the emergency stop, and agents allowed by policy can start working again.'
+          : reviewedScope === 'cluster'
+            ? 'Stop work across connected workers? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.'
+            : 'Stop work on this server? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.';
+        reviewing = true;
+        updateActionAvailability();
         let responseCompleted = false;
         try {
-          let requestOptions;
-          if (wasArmed) {
-            pending = true;
-            refreshGeneration += 1;
-            render(haltState, 'Resuming…');
-            requestOptions = {method: 'DELETE'};
-          } else {
-            const consequence = haltScope === 'cluster'
-              ? 'Stop work across connected workers? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.'
-              : 'Stop work on this server? Work covered by this emergency stop pauses at its next step and waits for an authorized resume.';
-            if (!(await mvConfirm(consequence, { productCopy: true, okText: 'Stop work' }))) return;
-            pending = true;
-            refreshGeneration += 1;
-            render(haltState, 'Stopping…');
-            requestOptions = {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({reason: 'manual via dashboard'}),
-            };
+          if (!(await mvConfirm(consequence, {
+            productCopy: true, okText: wasArmed ? 'Resume work' : 'Stop work', danger: !wasArmed,
+          }))) return;
+          // Confirmation can sit open while another operator changes the stop.
+          // Do not act on the earlier UI state or substitute a different action.
+          if (!(await refresh())) {
+            mvToast(productText('Second Shift could not verify the emergency stop. No change was sent. Check its status and try again.'), { error: true });
+            return;
           }
+          if (statusRevision !== reviewedRevision || haltScope !== reviewedScope) {
+            mvToast(productText('The emergency stop changed during review. No change was sent. Check its status and review again.'), { error: true });
+            return;
+          }
+          pending = true;
+          refreshGeneration += 1;
+          render(haltState, wasArmed ? 'Resuming…' : 'Stopping…');
+          const requestOptions = wasArmed ? {method: 'DELETE'} : {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({reason: 'manual via dashboard'}),
+          };
           const result = await requestHalt(requestOptions, async function(response) {
             if (response.ok) return null;
             try { return await response.json(); } catch (parseError) { return null; }
@@ -1249,7 +1278,9 @@
           render('unknown');
           mvToast(productText('Emergency stop change failed. Second Shift is not responding. Check your connection and try again.'), { error: true });
         } finally {
+          reviewing = false;
           pending = false;
+          updateActionAvailability();
         }
         // A transport timeout has an ambiguous server outcome.  Do not let an
         // immediate read certify the old pre-request state; a later independent
@@ -2452,4 +2483,77 @@ window.mvReveal = function (element, options) {
   // the browser does not scroll the page to reach a control out of view.
   document.addEventListener('keydown', function (event) { if (event.key === 'Tab' && event.shiftKey) tuck(false); }, true);
   if (typeof phone.addEventListener === 'function') phone.addEventListener('change', function () { if (!phone.matches) tuck(false); });
+})();
+
+// Workspace Copilot demand loader. The signed shell owns opening the panel;
+// the protected controller registers its toggle only for this script attempt.
+(function () {
+  'use strict';
+  var launch = document.getElementById('workspace-copilot-launch');
+  var src = launch && launch.dataset.workspaceCopilotSrc;
+  if (!src) return;
+  var label = launch.querySelector('.mv-copilot__fab-label');
+  var idleLabel = label && label.textContent;
+  var icon = launch.querySelector('use');
+  var idleIcon = icon && icon.getAttribute('href');
+  var pending = null, toggle = null, invalidated = false;
+
+  function busy(active) {
+    if (active) launch.setAttribute('aria-busy', 'true');
+    else launch.removeAttribute('aria-busy');
+    if (label) label.textContent = active ? 'Opening…' : idleLabel;
+    if (idleIcon) icon.setAttribute('href', active ? '#i-clock' : idleIcon);
+  }
+  function failure() {
+    window.mvToast('Copilot could not open. Select Copilot to try again.', {error: true});
+  }
+  function reopen() {
+    window.mvToast('Your access or workspace changed. Reopen the page to use Copilot.', {error: true});
+  }
+  function clear(attempt) {
+    if (pending !== attempt) return false;
+    pending = null;
+    clearTimeout(attempt.timer);
+    delete attempt.script.registerWorkspaceCopilot;
+    attempt.script.remove();
+    busy(false);
+    return true;
+  }
+  function invalidate() {
+    invalidated = true;
+    if (pending && clear(pending)) reopen();
+  }
+  document.addEventListener('second-shift:copilot-context-changed', invalidate);
+  window.addEventListener('second-shift:context-changed', invalidate);
+
+  launch.addEventListener('click', function (event) {
+    event.stopImmediatePropagation();
+    if (toggle && launch.getAttribute('aria-expanded') === 'true') { toggle(); return; }
+    if (invalidated) { reopen(); return; }
+    if (toggle) { toggle(); return; }
+    if (pending) return;
+    // Only the one bundled relative path (optionally fingerprinted) can load.
+    if (!/^\/static\/second-shift-workspace-copilot\.js(?:\?v=[0-9a-f]{8})?$/.test(src)) { failure(); return; }
+    var script = document.createElement('script');
+    var attempt = {script: script, timer: null, toggle: null};
+    pending = attempt;
+    busy(true);
+    script.registerWorkspaceCopilot = function (handler) {
+      if (pending !== attempt || invalidated || typeof handler !== 'function') return;
+      attempt.toggle = handler;
+      clearTimeout(attempt.timer);
+    };
+    function failed() { if (clear(attempt)) failure(); }
+    script.addEventListener('error', failed, {once: true});
+    script.addEventListener('load', function () {
+      if (!clear(attempt)) return;
+      if (invalidated) return;
+      if (!attempt.toggle) { failure(); return; }
+      toggle = attempt.toggle;
+      toggle();
+    }, {once: true});
+    attempt.timer = setTimeout(failed, 8000);
+    script.src = src;
+    document.head.appendChild(script);
+  }, true);
 })();

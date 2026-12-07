@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -556,9 +557,13 @@ def test_submitting_creates_an_approval_that_shows_on_the_approvals_page(person,
     assert submit(alice, out.json()).status_code == 409
 
 
-def test_the_person_who_last_changed_or_submitted_it_cannot_approve_it(person, model, world):
-    # alice made and tested it; bob saved the last change and submitted it; alice may not approve (she did not change last, but
-    # the rule is about who changed it LAST and who submitted), bob may not; erin, who did neither, may.
+@pytest.mark.parametrize("required", [1, 2])
+def test_the_person_who_last_changed_or_submitted_it_cannot_approve_it(person, model, world, monkeypatch, required):
+    from maverick.approval_cards import encode_operation_approval_detail
+
+    monkeypatch.setenv("MAVERICK_APPROVALS_REQUIRED", str(required))
+    monkeypatch.setenv("MAVERICK_ALLOW_SELF_APPROVAL", "true")
+    # Bob saved the last edit. Alice submitted that exact version. Neither may approve a release.
     alice, bob = person("alice"), person("bob")
     agent = agent_with_passing_tests(alice, model)
     bob.put(f"/api/v1/factory/agents/{agent['id']}/definition", json={"parts": {"description": "Bob's change"}, "base_version": 1, "base_revision": 1})
@@ -566,16 +571,64 @@ def test_the_person_who_last_changed_or_submitted_it_cannot_approve_it(person, m
     assert tip(agent)["last_changed_by"] == "user:bob"
     submitted = submit(alice, agent)
     approval_id = tip(submitted.json())["approval"]["id"]
+    ordinary_detail = encode_operation_approval_detail(
+        action="records.update", summary="Update the travel record", target_label="Travel record", target={"id": "travel"},
+        parameters={}, parameter_summary=["Save the new text."], actor="user:alice", role="operator",
+        known_effects=["Updates the record."], unresolved_assumptions=[], before="Original text", after="New text",
+        irreversible=False,
+    )
+    ordinary_id = world.create_approval("records.update", risk="medium", detail=ordinary_detail,
+                                        requested_by="user:alice", approvals_required=required)
+
+    def exact_card(page, request_id):
+        assert page.status_code == 200
+        return re.search(fr'<article\b[^>]*\bid="approval-{request_id}"[^>]*>(.*?)</article>', page.text, re.S)[1]
+
+    def check_actions(card, *, barred):
+        for action, disabled in (("approve", barred), ("deny", False)):
+            button = re.search(fr'<button\b[^>]*\bdata-ap-decide="{action}"[^>]*>', card)[0]
+            assert (" disabled" in button) is disabled
+            assert ('aria-disabled="true"' in button) is disabled
+
+    note = "You changed or submitted this version, so someone else must approve it."
     for name in ("alice", "bob"):  # alice submitted it; bob changed it last. Both hold the operate role, which implies approve.
-        denied = approve(person(name), world, approval_id)
+        client = person(name)
+        card = exact_card(client.get("/approvals"), approval_id)
+        check_actions(card, barred=True)
+        assert note in card
+        state = client.get(f"/api/v1/approvals/{approval_id}/state")
+        assert state.status_code == 200 and state.json()["own_request_note"] == note
+        assert state.json()["requested_by_you"] is (name == "alice")
+        assert state.json()["self_approval_counts"] is False
+        denied = approve(client, world, approval_id)
         assert denied.status_code == 403, (name, denied.text)
-        assert "someone else must approve" in denied.json()["detail"]
+        assert denied.json()["detail"] == note
     assert world.get_approval(approval_id).status == "pending"
-    page = person("alice").get("/approvals").text
-    assert "someone else must approve" in page or "disabled" in page
-    assert approve(person("erin"), world, approval_id).status_code == 204
+    erin = person("erin")
+    erin_page = erin.get("/approvals")
+    independent_card = exact_card(erin_page, approval_id)
+    check_actions(independent_card, barred=False)
+    assert note not in independent_card and f'id="approval-{ordinary_id}"' not in erin_page.text
+    state = erin.get(f"/api/v1/approvals/{approval_id}/state").json()
+    assert state["own_request_note"] == "" and state["requested_by_you"] is False and state["self_approval_counts"] is True
+    assert person("dave").get("/approvals").status_code == 403
+    assert person("dave").get(f"/api/v1/approvals/{approval_id}/state").status_code == 403
+    assert erin.get(f"/api/v1/approvals/{ordinary_id}/state").status_code == 403
+
+    check_actions(exact_card(alice.get("/approvals"), ordinary_id), barred=False)
+    state = alice.get(f"/api/v1/approvals/{ordinary_id}/state").json()
+    assert state["own_request_note"] == "" and state["requested_by_you"] is True and state["self_approval_counts"] is True
+    assert approve(alice, world, ordinary_id).status_code == 204
+    assert world.approval_state(ordinary_id)["approvers"] == ["user:alice"]
+
+    assert approve(erin, world, approval_id).status_code == 204
+    approved = ["user:erin"]
+    if required == 2:
+        assert world.get_approval(approval_id).status == "pending"
+        assert approve(person("carol"), world, approval_id).status_code == 204
+        approved.append("user:carol")
     done = alice.get(f"/api/v1/factory/agents/{agent['id']}").json()
-    assert tip(done)["state"] == "released" and tip(done)["approval"]["approved_by"] == ["user:erin"]
+    assert tip(done)["state"] == "released" and tip(done)["approval"]["approved_by"] == approved
 
 
 def test_approving_enrolls_the_agent_with_its_skills_ratings_and_limits_and_releases_the_version(person, model, world):

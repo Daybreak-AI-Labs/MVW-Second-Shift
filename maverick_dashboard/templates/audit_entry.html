@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_back_link.html" import back_link with context %}
+{% block title %}Audit entry · Second Shift{% endblock %}
+{% block content %}
+  <p>{{ back_link('/audit', 'Audit trail') }}</p>
+  <h1 class="page-title">Audit entry</h1>
+
+  {% if entry %}
+  <section class="panel" aria-labelledby="audit-entry-summary">
+    <div class="section-head"><h2 id="audit-entry-summary" dir="auto">{{ entry.what }}</h2></div>
+    <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0;">
+      {% if entry.is_expiry %}
+      <dt>Run</dt><dd style="margin: 0;">Task #{{ entry.expiry.task }}</dd>
+      <dt>Expired</dt><dd style="margin: 0;">{{ entry.expiry.when }}</dd>
+      <dt>Recorded</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% elif entry.is_isolation %}
+      <dt>Recorded</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% else %}
+      <dt>When</dt><dd style="margin: 0;">{{ entry.when }}</dd>
+      {% endif %}
+      {% if not entry.is_isolation %}
+      <dt>Who</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.who }}</dd>
+      {% endif %}
+      <dt>Agent</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ entry.agent }}</dd>
+    </dl>
+    {% if entry.is_isolation %}<p class="muted">This entry records an isolation. It does not show the agent's current state.</p>{% endif %}
+    {% if entry.limits %}
+    <h3>Limits after this change</h3>
+    <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0;">
+      {% for label, value in entry.limits %}
+      <dt>{{ label }}</dt><dd dir="auto" style="margin: 0; overflow-wrap: anywhere;">{{ value }}</dd>
+      {% endfor %}
+    </dl>
+    {% endif %}
+    {% if not entry.is_expiry and not entry.is_isolation %}
+    <details style="margin-top: var(--space-3);">
+      <summary class="muted">Raw fields</summary>
+      <pre style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ entry.raw }}</pre>
+    </details>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% set status = {
+    'not_checked': ('Not checked yet', 'pending'),
+    'intact': ('Entry verified', 'active'),
+    'broken': ('Integrity check failed', 'failure'),
+    'unreadable': ('Could not check the entry', 'failure'),
+    'missing': ('Entry unavailable', 'failure'),
+  }.get(state, ('Could not check the entry', 'failure')) %}
+  <section class="panel" aria-labelledby="audit-entry-integrity">
+    <div class="section-head"><h2 id="audit-entry-integrity">Integrity check</h2></div>
+    <p style="margin: 0;"><span class="badge {{ status[1] }}">{{ status[0] }}</span>{% if message %} {{ message }}{% endif %}</p>
+    {% if entry and entry_href %}
+    <p class="mv-row__actions" style="margin: var(--space-3) 0 0;">
+      <a class="btn btn--primary" href="{{ entry_href }}?verify=1">Check this entry</a>
+    </p>
+    {% endif %}
+  </section>
+{% endblock %}
